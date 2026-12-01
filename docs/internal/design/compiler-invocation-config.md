@@ -148,8 +148,10 @@ parsers, import checks, dependency walk, merged prelude, warning passes and
 invalidation trace use that snapshot. The clean prelude verdict binds the
 same target in its memo identity and persistent namespace. A host callback
 during a check can read or refresh the caller's parser and cache settings.
-Proof and package scans, other CLI verbs, and final artifact generation still
-use their compatibility entry points.
+The prover passes the captured flags to its obligation parser. The WASI solver
+receives those flags in its run plan. Building that program, package scans,
+other CLI verbs, and final artifact generation still use their compatibility
+entry points.
 
 ## In-memory typechecking
 
