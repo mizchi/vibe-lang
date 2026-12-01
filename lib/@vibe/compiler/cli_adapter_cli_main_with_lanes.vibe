@@ -778,36 +778,76 @@ fn adapter_command_component_edit(input_path: String, message: String) -> String
   "build --component \{input_path}: \{message}; a command module exports exactly `export fn vibe_command(args: String) -> String` and returns the `vibe-command-result-v1` frame (`command_ok` / `command_result` in @vibe/command)"
 }
 
-/// #2499: the component-producing tools of the positional protocol. The
-/// selectors are still read in `cli_main_with_lanes`, in the same place as
-/// before, so the derived selector order does not move. What runs for one is
-/// a parameter of `cli_main_with_lanes`, like the lane tables (#2497): the
-/// full CLI installs `component_tools_full`; the compile-only artifact installs
-/// `component_tools_none`, which names none of the adapters. The module-source
-/// DCE rooted at `main_compile_only` then drops the WIT generator, the serve /
-/// command lifts and the vfs wraps (measured in #2504), while the async
-/// component composition that user programs reach stays.
-enum cli_adapter_ComponentTool {
+fn adapter_grep_list_files(input_path: String, output_path: String) -> Int with Fs + Env {
+  handle {
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(String::concat(grep_file_list_banner(), String::concat("\n", grep_list_files(input_path))))))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+fn adapter_grep_scan(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env + Profiler {
+  handle {
+    // `VIBE_GREP_FILE_LIST` names a file of newline-separated paths: ONE
+    // chunk of a partitioned sweep. Absent, the list is the whole walk of
+    // `input_path`, which is the unchanged single-process behaviour.
+    //
+    // ONE call site for both, because two of them let `VIBE_GREP_RESUME` be
+    // honoured on one path and SILENTLY IGNORED on the other -- which is
+    // what the first version did, and what the budget gate's self-test
+    // caught by mutating the flag on and seeing nothing change. A switch
+    // that does nothing in one mode and everything in the other is the
+    // shape this repo ranks above crashing.
+    let chunk_list = Env::get("VIBE_GREP_FILE_LIST")
+    let sweep_files = if chunk_list != "" {
+      grep_read_file_list(chunk_list)
+    } else {
+      grep_collect_files(input_path)
+    }
+    let resume_out = if Env::get("VIBE_GREP_RESUME") == "1" {
+      String::concat(output_path, ".resume")
+    } else {
+      ""
+    }
+    let (text, warnings) = grep_scan_files_report(files = sweep_files, pattern = Env::get("VIBE_GREP_PATTERN"), wheres = adapter_split_nonempty_lines(Env::get("VIBE_GREP_WHERE")), where_rows = adapter_split_nonempty_lines(Env::get("VIBE_GREP_WHERE_ROW")), only = Env::get("VIBE_GREP_ONLY"), json = Env::get("VIBE_GREP_JSON") == "1", named_files = adapter_grep_named_files(input_path), resume_out = resume_out, checked_error_row = checked_error_row)
+    // #2133: both are line-oriented (`path:line:col: <match>` one per line,
+    // and one warning per line), so both terminate their last record. JSON
+    // mode gets the trailing newline too, which is conventional and which no
+    // JSON reader notices.
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(text)))
+    Fs::write_bytes(String::concat(output_path, ".warn"), bytes = adapter_string_to_bytes(cli_adapter_line_terminated(warnings)))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+/// Full CLI tools for the positional protocol. The dispatcher reads each
+/// selector in precedence order. The compile-only table refers only to the
+/// diagnostic, so these handlers and their private dependencies drop out.
+enum cli_adapter_PositionalTool {
   ToolEmitWit;
   ToolServeComponent;
-  ToolBuildComponent
+  ToolBuildComponent;
+  ToolGrepListFiles;
+  ToolGrep
 }
 
 /// The switch that selected the tool, as the caller spelled it.
-fn component_tool_switch(_ tool: cli_adapter_ComponentTool) -> String {
+fn positional_tool_switch(_ tool: cli_adapter_PositionalTool) -> String {
   match tool {
     ToolEmitWit => "VIBE_EMIT_WIT=1",
     ToolServeComponent => "VIBE_SERVE_COMPONENT=1",
-    ToolBuildComponent => "VIBE_BUILD_COMPONENT=1"
+    ToolBuildComponent => "VIBE_BUILD_COMPONENT=1",
+    ToolGrepListFiles => "VIBE_GREP_LIST_FILES=1",
+    ToolGrep => "VIBE_GREP=1"
   }
 }
 
-/// Every component tool the full CLI serves.
-fn component_tools_full(tool: cli_adapter_ComponentTool, input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+fn positional_tools_full(tool: cli_adapter_PositionalTool, input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env + Profiler {
   match tool {
     ToolEmitWit => adapter_emit_wit(input_path = input_path, output_path = output_path),
     ToolServeComponent => adapter_serve_component(input_path = input_path, output_path = output_path, checked_error_row = checked_error_row),
-    ToolBuildComponent => adapter_command_component(input_path = input_path, output_path = output_path, checked_error_row = checked_error_row)
+    ToolBuildComponent => adapter_command_component(input_path = input_path, output_path = output_path, checked_error_row = checked_error_row),
+    ToolGrepListFiles => adapter_grep_list_files(input_path = input_path, output_path = output_path),
+    ToolGrep => adapter_grep_scan(input_path = input_path, output_path = output_path, checked_error_row = checked_error_row)
   }
 }
 
@@ -815,12 +855,10 @@ fn compile_only_tool_message(_ switch: String) -> String {
   "this compiler is the compile-only build and has no tool for \{switch}; unset it, or run the same command with the full CLI build (stage2.wasm from scripts/generations.sh)"
 }
 
-/// The compile-only artifact's component tools: none. A request is refused by
-/// its switch, with no output written, rather than falling through to an
-/// ordinary core compile that a caller could mistake for the component.
-fn component_tools_none(tool: cli_adapter_ComponentTool, input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+/// Report the selected switch in the diagnostic sidecar.
+fn positional_tools_none(tool: cli_adapter_PositionalTool, input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env + Profiler {
   let _ = input_path
-  emit_compile_diag(output_path = output_path, msg = compile_only_tool_message(component_tool_switch(tool)))
+  emit_compile_diag(output_path = output_path, msg = compile_only_tool_message(positional_tool_switch(tool)))
 }
 
 // #2149 `vibe fmt`: format a source file and write the result. Same
@@ -932,7 +970,7 @@ fn configure_typing_dependency_env_reuse_policy() -> Unit with Exception + Env {
 /// The env-mode CLI body keeps the selector order shared between both
 /// artifacts. The compile-only entry installs the production lanes and tool
 /// refusals, leaving tool implementations out of its reachability graph.
-fn cli_main_with_lanes(fs_lanes: (cli_adapter_FsLane, String, String, Bool, Bool) -> (Bytes, String) with Exception + Fs + Env, ss_lanes: (cli_adapter_SsLane, String, String, Bool, String, Bool, Bool) -> Bytes with Exception, component_tools: (cli_adapter_ComponentTool, String, String, Bool) -> Int with Fs + Env, format_tool: (String, String, Bool) -> Int with Fs + Env, lsp_tool: (Bool, Bool) -> Int with Stdin + Console + Env + Fs + Stderr + Process) -> Int with Exception + Fs + Env + Profiler + Stdin + Console + Stderr + Process {
+fn cli_main_with_lanes(fs_lanes: (cli_adapter_FsLane, String, String, Bool, Bool) -> (Bytes, String) with Exception + Fs + Env, ss_lanes: (cli_adapter_SsLane, String, String, Bool, String, Bool, Bool) -> Bytes with Exception, positional_tools: (cli_adapter_PositionalTool, String, String, Bool) -> Int with Fs + Env + Profiler, format_tool: (String, String, Bool) -> Int with Fs + Env, lsp_tool: (Bool, Bool) -> Int with Stdin + Console + Env + Fs + Stderr + Process) -> Int with Exception + Fs + Env + Profiler + Stdin + Console + Stderr + Process {
   // Typing-dependency env reuse (TDRE10) is the default on every lane, the
   // compile lanes included (#2728). `VIBE_DISABLE_TYPING_DEPENDENCY_ENV_REUSE=1`
   // opts out, and an invalidation trace forces it off so the trace stays
@@ -2058,43 +2096,10 @@ fn cli_main_with_lanes(fs_lanes: (cli_adapter_FsLane, String, String, Bool, Bool
   // across processes without re-deriving the skip policy (see grep_list_files).
   // Checked before the sweep itself so it never runs one.
   if Env::get("VIBE_GREP_LIST_FILES") == "1" {
-    return handle {
-      Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(String::concat(grep_file_list_banner(), String::concat("\n", grep_list_files(input_path))))))
-      0
-    } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+    return positional_tools(ToolGrepListFiles, input_path, output_path, checked_error_row)
   }
   if Env::get("VIBE_GREP") == "1" {
-    return handle {
-      // `VIBE_GREP_FILE_LIST` names a file of newline-separated paths: ONE
-      // chunk of a partitioned sweep. Absent, the list is the whole walk of
-      // `input_path`, which is the unchanged single-process behaviour.
-      //
-      // ONE call site for both, because two of them let `VIBE_GREP_RESUME` be
-      // honoured on one path and SILENTLY IGNORED on the other -- which is
-      // what the first version did, and what the budget gate's self-test
-      // caught by mutating the flag on and seeing nothing change. A switch
-      // that does nothing in one mode and everything in the other is the
-      // shape this repo ranks above crashing.
-      let chunk_list = Env::get("VIBE_GREP_FILE_LIST")
-      let sweep_files = if chunk_list != "" {
-        grep_read_file_list(chunk_list)
-      } else {
-        grep_collect_files(input_path)
-      }
-      let resume_out = if Env::get("VIBE_GREP_RESUME") == "1" {
-        String::concat(output_path, ".resume")
-      } else {
-        ""
-      }
-      let (text, warnings) = grep_scan_files_report(files = sweep_files, pattern = Env::get("VIBE_GREP_PATTERN"), wheres = adapter_split_nonempty_lines(Env::get("VIBE_GREP_WHERE")), where_rows = adapter_split_nonempty_lines(Env::get("VIBE_GREP_WHERE_ROW")), only = Env::get("VIBE_GREP_ONLY"), json = Env::get("VIBE_GREP_JSON") == "1", named_files = adapter_grep_named_files(input_path), resume_out = resume_out, checked_error_row = checked_error_row)
-      // #2133: both are line-oriented (`path:line:col: <match>` one per line,
-      // and one warning per line), so both terminate their last record. JSON
-      // mode gets the trailing newline too, which is conventional and which no
-      // JSON reader notices.
-      Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(text)))
-      Fs::write_bytes(String::concat(output_path, ".warn"), bytes = adapter_string_to_bytes(cli_adapter_line_terminated(warnings)))
-      0
-    } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+    return positional_tools(ToolGrep, input_path, output_path, checked_error_row)
   }
   // `vibe diagnostics`: collect ALL syntax errors (recovering parser) or the
   // single located type error, one per line. A report, not a failure — always
@@ -2195,7 +2200,7 @@ fn cli_main_with_lanes(fs_lanes: (cli_adapter_FsLane, String, String, Bool, Bool
   // world imports). Same (input, output) interface; imports resolved from FS.
   // Contract: docs/internal/design/effect-wit-mapping.md.
   if Env::get("VIBE_EMIT_WIT") == "1" {
-    return component_tools(ToolEmitWit, input_path, output_path, checked_error_row)
+    return positional_tools(ToolEmitWit, input_path, output_path, checked_error_row)
   }
   // #537 `vibe serve` artifact step: validate the wasi-http P3 handler
   // contract, compile the file, and wrap it into a component exporting
@@ -2204,14 +2209,14 @@ fn cli_main_with_lanes(fs_lanes: (cli_adapter_FsLane, String, String, Bool, Bool
   // the P3 HTTP adapter and launches `wasmtime serve` — artifact generation
   // stays in the compiler, serving stays in the runner.
   if Env::get("VIBE_SERVE_COMPONENT") == "1" {
-    return component_tools(ToolServeComponent, input_path, output_path, checked_error_row)
+    return positional_tools(ToolServeComponent, input_path, output_path, checked_error_row)
   }
   // `vibe build --component` (docs/internal/design/component-lazy-dispatch.md).
   // Immediately after the serve wrap: both produce a component from a library
   // build, and keeping them adjacent keeps the launcher's derived clear list
   // for the two identical but for each other.
   if Env::get("VIBE_BUILD_COMPONENT") == "1" {
-    return component_tools(ToolBuildComponent, input_path, output_path, checked_error_row)
+    return positional_tools(ToolBuildComponent, input_path, output_path, checked_error_row)
   }
   let source = Fs::read_file(input_path)
   // ADR-0068 gate for the SINGLE-SOURCE lane. `VIBE_TEST_BACKEND=gc` and
@@ -2442,7 +2447,7 @@ export fn cli_main() -> Int with Exception + Fs + Env + Stdin + Console + Stderr
         perceus_selfcheck_set_exempt(names = String::split(exempt, sep = ","))
       }
     }
-    let code = cli_main_with_lanes(fs_lanes = fs_lane_compile_full, ss_lanes = ss_lane_compile_full, component_tools = component_tools_full, format_tool = adapter_format, lsp_tool = lsp_main)
+    let code = cli_main_with_lanes(fs_lanes = fs_lane_compile_full, ss_lanes = ss_lane_compile_full, positional_tools = positional_tools_full, format_tool = adapter_format, lsp_tool = lsp_main)
     if selfcheck_out != "" {
       refuse_rc_selfcheck_destination_conflict(selfcheck_out)
       Fs::write_file(selfcheck_out, contents = perceus_selfcheck_report())
@@ -2515,7 +2520,7 @@ export fn cli_main_compile_only() -> Int with Exception + Fs + Env + Profiler + 
   } else {
     ()
   }
-  cli_main_with_lanes(fs_lanes = fs_lane_compile_production, ss_lanes = ss_lane_compile_production, component_tools = component_tools_none, format_tool = format_tool_unavailable, lsp_tool = lsp_tool_unavailable)
+  cli_main_with_lanes(fs_lanes = fs_lane_compile_production, ss_lanes = ss_lane_compile_production, positional_tools = positional_tools_none, format_tool = format_tool_unavailable, lsp_tool = lsp_tool_unavailable)
 }
 
 export fn main_compile_only() -> Unit with Exception + Fs + Env + Process + Profiler + Stdin + Console + Stderr {

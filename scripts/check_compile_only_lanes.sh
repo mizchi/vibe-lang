@@ -15,13 +15,14 @@
 #      unchecked, not safe.
 #      Since #2499 the same holds for the component tools of the positional
 #      protocol (WIT emission, the serve and command lifts, the vfs wraps),
-#      plus formatter and LSP server code. The async component composition
+#      plus the formatter, LSP server, and AST grep. The async component composition
 #      that user programs reach must still be PRESENT, as must the shared
 #      JSON diagnostics.
 #   2. REFUSAL. Each switch that selects a dropped lane (VIBE_BACKEND=gc,
 #      VIBE_DEBUG_BREAK=1, VIBE_DEBUG=1, VIBE_RC=shadow, VIBE_COVERAGE=1,
 #      VIBE_CODEGEN_BODY_CACHE=on) or a dropped tool (VIBE_EMIT_WIT=1,
-#      VIBE_SERVE_COMPONENT=1, VIBE_BUILD_COMPONENT=1, VIBE_FMT=1, VIBE_LSP=1)
+#      VIBE_SERVE_COMPONENT=1, VIBE_BUILD_COMPONENT=1, VIBE_FMT=1, VIBE_LSP=1,
+#      VIBE_GREP=1, VIBE_GREP_LIST_FILES=1)
 #      produces no artifact and a diagnostic that names the switch. LSP
 #      reports on stderr before the positional output path is read. Silently
 #      compiling on another lane, or writing a core module where a component
@@ -138,7 +139,7 @@ ABSENT_PATTERNS='emit_shadow_mark_freed|emit_str_operand_guard|codegen_gc_backen
 # #2497: measured replay, relocation and harvest code. Cache constructors and
 # layout fingerprints remain shared with production; they are not cache replay.
 ABSENT_PATTERNS="$ABSENT_PATTERNS|codegen_body_cache_(replay|record|filter_fold_sigs|find_at|find_named|set_fold_table)|lc_src_edit_(of|reindex|replayable)|lc_relocate_replayed_strings|lc_string_remap|lc_(types|structs|effects)_agree"
-# #2499: the component tools only the full CLI installs (component_tools_full,
+# #2499: the component tools only the full CLI installs (positional_tools_full,
 # cli_adapter_cli_main_with_lanes.vibe): the three adapters, the WIT generator,
 # the serve / command lifts and the vfs wraps they alone reach (#2504's
 # inventory of what those arms held).
@@ -146,6 +147,9 @@ ABSENT_PATTERNS="$ABSENT_PATTERNS|(^| )adapter_(emit_wit|serve_component|command
 # #2499: the formatter and LSP server. The LSP package also defines shared
 # JSON diagnostics, so match server entry points instead of its module path.
 ABSENT_PATTERNS="$ABSENT_PATTERNS|(^| )adapter_format|compiler_fmt_|(^| )format_source|(^| )lsp_(main|step|dispatch_request|run_with_handler)"
+# The grep matcher and traversal live in query/grep*.vibe. Shared parsing
+# and diagnostics have their own module paths.
+ABSENT_PATTERNS="$ABSENT_PATTERNS|compiler_query_grep_|(^| )adapter_grep_|(^| )grep_(scan_files_report|list_files)"
 # What must stay: the async component composition the production compile lanes
 # reach for a user program (`maybe_wrap_async_component`,
 # `maybe_wrap_stdin_provider_core`). Each pattern must match at least one
@@ -263,9 +267,10 @@ compile_input_mode() { # <FS 0/1> <source> <label> <env assignments...>
   PROBE_OUT="$WORK/$label.wasm"
   PROBE_DIAG=""
   rm -f "$PROBE_OUT" "$PROBE_OUT.diag"
+  PROBE_STATUS=0
   env $CLEAR_ARGS -u VIBE_RC -u VIBE_CODEGEN_BODY_CACHE -u VIBE_CFG -u VIBE_UNSTABLE -u VIBE_INTERNAL_TRUSTED_SOURCE "$@" VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_FS_COMPILE="$fs_mode" VIBE_IMPORT_ABI=raw VIBE_SKIP_RUN_INIT=1 VIBE_RUNNER_EXIT_WITH_RESULT=1 \
     bash scripts/run_wasm_vibe_host_runner.sh --invoke "$ENTRY" "$ARTIFACT" \
-    "$source" "$PROBE_OUT" main >"$WORK/$label.log" 2>&1 || true
+    "$source" "$PROBE_OUT" main >"$WORK/$label.log" 2>&1 || PROBE_STATUS=$?
   if [ -f "$PROBE_OUT.diag" ]; then
     PROBE_DIAG="$(cat "$PROBE_OUT.diag")"
   fi
@@ -295,14 +300,16 @@ refuse() { # <switch NAME=VALUE>
     *) fail "$switch produced no wasm but the diagnostic does not name it: '${PROBE_DIAG:-<none>}'" ;;
   esac
 }
-# The formatter and component tools come after the FS compile arm. Select
-# them without FS compile and check their positional diagnostic sidecar.
+# Select tools through the positional protocol and read the diagnostic sidecar.
 refuse_tool() { # <switch NAME=VALUE>
   local switch="$1"
-  compile_input_mode 0 "$WORK/probe.vibe" "refuse_${switch%%=*}" "$switch"
-  if [ -s "$PROBE_OUT" ]; then
+  shift
+  compile_input_mode 0 "$WORK/probe.vibe" "refuse_${switch%%=*}" "$switch" "$@"
+  if [ -e "$PROBE_OUT" ]; then
     fail "$switch was ACCEPTED by $ARTIFACT (invoke $ENTRY): it wrote an artifact instead of refusing the tool"
   fi
+  [ "$PROBE_STATUS" = 1 ] || fail "$switch exited with $PROBE_STATUS instead of 1"
+  [ ! -e "$PROBE_OUT.warn" ] && [ ! -e "$PROBE_OUT.resume" ] || fail "$switch wrote a grep sidecar"
   case "$PROBE_DIAG" in
     *"has no tool for $switch"*) ;;
     *) fail "$switch produced no output but the diagnostic does not name it: '${PROBE_DIAG:-<none>}'" ;;
@@ -329,8 +336,11 @@ refuse_tools() {
   for sw in VIBE_EMIT_WIT=1 VIBE_SERVE_COMPONENT=1 VIBE_BUILD_COMPONENT=1 VIBE_FMT=1; do
     refuse_tool "$sw"
   done
+  refuse_tool VIBE_GREP=1 VIBE_GREP_PATTERN=37 VIBE_GREP_RESUME=1
+  refuse_tool VIBE_GREP_LIST_FILES=1
+  refuse_tool VIBE_GREP_LIST_FILES=1 VIBE_GREP=1 VIBE_GREP_PATTERN=37
   refuse_lsp
-  echo "compile-only-lanes: tool refusal ok (3 component tools, fmt and LSP refused by name)"
+  echo "compile-only-lanes: tool refusal ok (3 component tools, fmt, LSP, grep and its file list refused by name)"
 }
 if [ "$TOOLS_ONLY" = 1 ]; then
   refuse_tools

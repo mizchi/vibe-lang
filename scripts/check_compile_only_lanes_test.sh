@@ -165,6 +165,8 @@ check_leak codegen_body_cache_replay
 check_leak adapter_serve_component
 check_leak format_source
 check_leak lsp_main
+check_leak grep_scan_files_report
+check_leak grep_list_files
 check_leak ingestion_pipeline_telemetry_json
 check_leak scheduler_trace_project
 check_leak scheduler_trace_step
