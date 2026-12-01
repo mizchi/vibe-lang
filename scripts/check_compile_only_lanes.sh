@@ -15,14 +15,14 @@
 #      unchecked, not safe.
 #      Since #2499 the same holds for the component tools of the positional
 #      protocol (WIT emission, the serve and command lifts, the vfs wraps),
-#      plus the formatter, LSP server, and AST grep. The async component composition
+#      plus package, source-emission, editor and analysis tools. The async component composition
 #      that user programs reach must still be PRESENT, as must the shared
 #      JSON diagnostics.
 #   2. REFUSAL. Each switch that selects a dropped lane (VIBE_BACKEND=gc,
 #      VIBE_DEBUG_BREAK=1, VIBE_DEBUG=1, VIBE_RC=shadow, VIBE_COVERAGE=1,
 #      VIBE_CODEGEN_BODY_CACHE=on) or a dropped tool (VIBE_EMIT_WIT=1,
 #      VIBE_SERVE_COMPONENT=1, VIBE_BUILD_COMPONENT=1, VIBE_FMT=1, VIBE_LSP=1,
-#      VIBE_GREP=1, VIBE_GREP_LIST_FILES=1)
+#      VIBE_GREP=1 and the other selectors in refuse_tools)
 #      produces no artifact and a diagnostic that names the switch. LSP
 #      reports on stderr before the positional output path is read. Silently
 #      compiling on another lane, or writing a core module where a component
@@ -150,6 +150,10 @@ ABSENT_PATTERNS="$ABSENT_PATTERNS|(^| )adapter_format|compiler_fmt_|(^| )format_
 # The grep matcher and traversal live in query/grep*.vibe. Shared parsing
 # and diagnostics have their own module paths.
 ABSENT_PATTERNS="$ABSENT_PATTERNS|compiler_query_grep_|(^| )adapter_grep_|(^| )grep_(scan_files_report|list_files)"
+# The production checker still needs diagnostics, the ownership planner, and
+# package loading. Match the report entry points and the full-only wrappers.
+ABSENT_PATTERNS="$ABSENT_PATTERNS|(^| )adapter_(hash|missing_vpkg_scan|deps_missing_scan|fill_pins|publish_check|normalize|inspect_update|type_at|doc_at|binding_at|symbols|escapes|rc_classify|rc_plan|rc_validate|allocs|deps|emit_(coverage_driver_source|merged_source|module_source))(_|$)"
+ABSENT_PATTERNS="$ABSENT_PATTERNS|(^| )(normalize_source|compute_updated_source|type_at_fs|doc_at_source|binding_occurrences|symbol_spans_fs_report|escape_spans_strict|rc_classify_source|rc_plan_source|rc_validate_source|alloc_spans|find_missing_vpkg_dirs|find_deps_missing|publish_check_fs|write_generated_hash_fs|coverage_driver_program_source_fs)(_exp_|_dep_|$)"
 # What must stay: the async component composition the production compile lanes
 # reach for a user program (`maybe_wrap_async_component`,
 # `maybe_wrap_stdin_provider_core`). Each pattern must match at least one
@@ -333,14 +337,22 @@ refuse_lsp() {
   [ ! -s "$WORK/lsp.stdout" ] || fail "VIBE_LSP=1 wrote unexpected stdout"
 }
 refuse_tools() {
-  for sw in VIBE_EMIT_WIT=1 VIBE_SERVE_COMPONENT=1 VIBE_BUILD_COMPONENT=1 VIBE_FMT=1; do
+  for sw in VIBE_EMIT_WIT=1 VIBE_SERVE_COMPONENT=1 VIBE_BUILD_COMPONENT=1 VIBE_FMT=1 \
+      VIBE_NORMALIZE=1 VIBE_INSPECT_UPDATE=1 VIBE_TYPE_AT=1 VIBE_DOC_AT=1 VIBE_BINDING_AT=1 \
+      VIBE_SYMBOLS=1 VIBE_ESCAPES=1 VIBE_RC_CLASSIFY=1 VIBE_RC_PLAN=1 VIBE_RC_VALIDATE=1 VIBE_ALLOCS=1 VIBE_DEPS=1 \
+      VIBE_HASH=1 VIBE_HASH_WRITE=1 VIBE_MISSING_VPKG_SCAN=1 VIBE_DEPS_MISSING_SCAN=1 VIBE_FILL_PINS=1 VIBE_PUBLISH_CHECK=1 \
+      VIBE_EMIT_COVERAGE_DRIVER_SOURCE=1 VIBE_EMIT_MERGED_SOURCE=1 VIBE_EMIT_MODULE_SOURCE=1; do
     refuse_tool "$sw"
   done
   refuse_tool VIBE_GREP=1 VIBE_GREP_PATTERN=37 VIBE_GREP_RESUME=1
   refuse_tool VIBE_GREP_LIST_FILES=1
   refuse_tool VIBE_GREP_LIST_FILES=1 VIBE_GREP=1 VIBE_GREP_PATTERN=37
+  # Earlier selectors must still win when a caller sends conflicting modes.
+  refuse_tool VIBE_HASH=1 VIBE_NORMALIZE=1
+  refuse_tool VIBE_TYPE_AT=1 VIBE_SYMBOLS=1
+  refuse_tool VIBE_EMIT_COVERAGE_DRIVER_SOURCE=1 VIBE_EMIT_MERGED_SOURCE=1
   refuse_lsp
-  echo "compile-only-lanes: tool refusal ok (3 component tools, fmt, LSP, grep and its file list refused by name)"
+  echo "compile-only-lanes: tool refusals and selector precedence ok"
 }
 if [ "$TOOLS_ONLY" = 1 ]; then
   refuse_tools
@@ -603,6 +615,34 @@ cmp -s "$DEFAULT_OUT" "$PROBE_OUT" && fail "the default and VIBE_RC=0 outputs ar
 got="$(bash scripts/run_wasm_vibe_host_runner.sh "$DEFAULT_OUT" 2>/dev/null | tail -1 | tr -d '[:space:]')"
 [ "$got" = "42" ] || fail "the default lane's output printed '$got', expected 42"
 echo "compile-only-lanes: acceptance ok (RC and bump lanes compile, default runs)"
+
+# Exercise the protocols a worker coordinator uses to discover and check
+# modules and publish their environments.
+worker="$WORK/worker"
+mkdir -p "$worker/job"
+printf 'export fn dep() -> Int { 37 }\n' > "$worker/dep.vibe"
+printf 'import ./dep.vibe { dep }\nfn main() -> Int { dep() }\n' > "$worker/root.vibe"
+compile_input_mode 0 "$worker/root.vibe" list_deps VIBE_LIST_DEPS=1
+printf '%s\n' "$worker/dep.vibe" > "$worker/expected-deps"
+[ "$PROBE_STATUS" = 0 ] && cmp -s "$PROBE_OUT" "$worker/expected-deps" && cmp -s "$PROBE_OUT.src" "$worker/root.vibe" \
+  || fail "VIBE_LIST_DEPS returned different dependencies or ingested source"
+compile_input_mode 0 "$worker/root.vibe" module_plan VIBE_MODULE_PLAN=1
+printf 'version\t1\nmodule\t0\t0\t%s\nmodule\t1\t1\t%s\ndep\t1\t%s\n' \
+  "$worker/dep.vibe" "$worker/root.vibe" "$worker/dep.vibe" > "$worker/expected-plan"
+[ "$PROBE_STATUS" = 0 ] && cmp -s "$PROBE_OUT" "$worker/expected-plan" && cmp -s "$PROBE_OUT.0.src" "$worker/dep.vibe" && cmp -s "$PROBE_OUT.1.src" "$worker/root.vibe" \
+  || fail "VIBE_MODULE_PLAN did not return the ordered modules and their sources"
+
+printf 'version\t1\npath\t%s\n' "$worker/dep.vibe" > "$worker/job/job.txt"
+cp "$worker/dep.vibe" "$worker/job/source.vibe"
+compile_input_mode 0 "$worker/job" module_job VIBE_MODULE_JOB_DIR=1
+[ "$PROBE_STATUS" = 0 ] && [ "$(cat "$worker/job/outcome.txt")" = ok ] && [ -s "$worker/job/fingerprint.out" ] \
+  || fail "VIBE_MODULE_JOB_DIR failed to check the leaf module: $PROBE_DIAG"
+printf '%s\tenv.out\tcache.out\n' "$(cat "$worker/job/fingerprint.out")" > "$worker/job/manifest.txt"
+compile_input_mode 0 "$worker/job" publish_env VIBE_PUBLISH_ENV_CACHE=1 VIBE_BUILD_CACHE_DIR="$worker/cache"
+tail -n +2 "$worker/job/cache.out" > "$worker/expected-cache"
+[ "$PROBE_STATUS" = 0 ] && [ -s "$worker/expected-cache" ] && cmp -s "$worker/expected-cache" "$worker/cache"/vibe_selfhost_type_env_*.tsv \
+  || fail "VIBE_PUBLISH_ENV_CACHE did not publish the worker's checked product: $PROBE_DIAG"
+echo "compile-only-lanes: worker discovery, module job and cache publication ok"
 
 # The editor protocol and positional JSON diagnostics share an encoder. A
 # malformed program must still produce structured diagnostics without LSP.

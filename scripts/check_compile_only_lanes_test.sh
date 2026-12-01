@@ -167,6 +167,9 @@ check_leak format_source
 check_leak lsp_main
 check_leak grep_scan_files_report
 check_leak grep_list_files
+check_leak rc_plan_source
+check_leak write_generated_hash_fs
+check_leak coverage_driver_program_source_fs
 check_leak ingestion_pipeline_telemetry_json
 check_leak scheduler_trace_project
 check_leak scheduler_trace_step
@@ -219,6 +222,24 @@ check_lost
 # fails before, so the tool half is asked on its own.
 expect_fail accepted "VIBE_BACKEND=gc was ACCEPTED" --artifact "$STAGE2" --entry cli_main
 expect_fail accepted_tool "VIBE_EMIT_WIT=1 was ACCEPTED" --artifact "$STAGE2" --entry cli_main --tools-only
+
+# The ordinary positional entry and the public launcher must both still serve
+# the query. Poison the public invocation with earlier and later selectors.
+cat > "$TMP/symbols.vibe" <<'VIBE'
+/// The document text.
+export fn answer(x: Int) -> Int {
+  let xs = [x, 37]
+  Array::length(xs) + x
+}
+VIBE
+printf 'answer 12 33 39 The document text.\n' > "$TMP/expected-symbols"
+env VIBE_SYMBOLS=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
+  bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$STAGE2" \
+  "$TMP/symbols.vibe" "$TMP/positional-symbols" answer >/dev/null
+VIBE_HASH=1 VIBE_BUILD_COMPONENT=1 VIBE_RUNNER="$ROOT_DIR/scripts/viberun_node.sh" VIBE_CLI_WASM="$STAGE2" \
+  bash runtime/vibe symbols "$TMP/symbols.vibe" > "$TMP/public-symbols"
+cmp "$TMP/expected-symbols" "$TMP/positional-symbols" && cmp "$TMP/expected-symbols" "$TMP/public-symbols" \
+  || { echo "check_compile_only_lanes_test: FAIL: full CLI symbols changed" >&2; exit 1; }
 
 # 4b. telemetry: the generation's stage2 keeps the counters, so it publishes
 # the sidecar the compile-only artifact must refuse.

@@ -6,6 +6,26 @@ This document fixes the first machine-checked slice of the host ABI requested by
 `bash scripts/vibe_run.sh scripts/check_host_runtime_contract.vibex` after
 changing an emitter or runner.
 
+## Compiler entry points
+
+The full stage2 accepts CLI verbs and the positional compiler protocol. In the
+positional form, the runner supplies the input path, output path and entry
+name. It selects a tool with a `VIBE_*` variable. The public launcher clears
+inherited tool selectors before dispatching a verb.
+
+The compile-only entry (`cli_main_compile_only`) supports production bump and
+reference-counted compilation, checking and diagnostics (including JSON).
+Build workers can still request a module plan, list direct dependencies,
+process a module job directory and publish its checked environment.
+
+Use the full stage2 for package hashes, dependency declaration scans, pin
+updates, publish checks, formatting, normalization, inspect updates, editor
+queries, escape and allocation reports, RC queries, grep, source emission,
+and WIT or component tools. A selected tool unavailable in the compile-only
+image returns status 1 and names its selector in `<output>.diag`. The LSP
+server reports on stderr because it runs before positional paths are read.
+The compiler uses component composition internally when compiling async code.
+
 ## Three boundaries, not one
 
 ### Raw core-Wasm imports

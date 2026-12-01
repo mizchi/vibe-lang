@@ -43,10 +43,10 @@ ENV_RUNNER="$TMP_DIR/env-runner"
 # output path.
 printf '%s\n' \
   '#!/usr/bin/env bash' \
-  'if [ -n "${VIBE_HASH:-}${VIBE_GREP:-}${VIBE_GREP_LIST_FILES:-}" ]; then exit 41; fi' \
+  'if [ -n "${VIBE_HASH:-}${VIBE_GREP:-}${VIBE_GREP_LIST_FILES:-}${VIBE_BUILD_COMPONENT:-}" ]; then exit 41; fi' \
   'printf "main array 0\n"' > "$ENV_RUNNER"
 chmod +x "$ENV_RUNNER"
-VIBE_HASH=1 VIBE_GREP=1 VIBE_GREP_LIST_FILES=1 VIBE_RUNNER="$ENV_RUNNER" VIBE_CLI_WASM="$CLI" \
+VIBE_HASH=1 VIBE_GREP=1 VIBE_GREP_LIST_FILES=1 VIBE_BUILD_COMPONENT=1 VIBE_RUNNER="$ENV_RUNNER" VIBE_CLI_WASM="$CLI" \
   bash "$ROOT_DIR/runtime/vibe" allocs "$SRC" > "$OUT" 2> "$ERR"
 if [ "$(cat "$OUT")" != "main array 0" ]; then
   echo "[vibe-allocs-launcher] FAIL: an inherited adapter selector reached the allocs query" >&2
