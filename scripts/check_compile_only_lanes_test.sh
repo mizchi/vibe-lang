@@ -237,7 +237,7 @@ export fn answer(x: Int) -> Int {
 }
 VIBE
 printf 'answer 12 33 39 The document text.\n' > "$TMP/expected-symbols"
-env "${selector_clears[@]}" VIBE_SYMBOLS=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
+VIBE_SYMBOLS_WITH_PATH=1 env "${selector_clears[@]}" VIBE_SYMBOLS=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
   bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$STAGE2" \
   "$TMP/symbols.vibe" "$TMP/positional-symbols" answer >/dev/null
 VIBE_HASH=1 VIBE_BUILD_COMPONENT=1 VIBE_RUNNER="$ROOT_DIR/scripts/viberun_node.sh" VIBE_CLI_WASM="$STAGE2" \
