@@ -1,8 +1,12 @@
+import @vibe/parser {
+  cfg_ambient_flags_snapshot
+}
+
 import @vibe/compiler/config {
   Config, target_cfg_capture
 }
 import @vibe/compiler/config {
-  TargetCfg, target_cfg_ambient, target_cfg_flags, target_cfg_identity, target_cfg_namespace
+  TargetCfg, target_cfg_ambient, target_cfg_identity, target_cfg_namespace
 }
 
 import @vibe/compiler/lowering/effects/evidence {
@@ -40,7 +44,7 @@ import @vibe/compiler/checker {
   detect_redundant_namespace_imports,
   detect_top_level_let_star,
   detect_unbound_nonunit_returns,
-  detect_unreachable_match_arms,
+  detect_unreachable_match_arms_with_cfg,
   detect_unused_imports,
   report_unknown_type_names_deferred_validation,
   validate_derives
@@ -113,7 +117,7 @@ import @vibe/compiler/module_graph {
 }
 
 import @vibe/compiler/syntax {
-  Token, lex_with_offsets, lex_with_offsets_recovering, offset_to_line_col, parse_program_recovering, token_to_string
+  Token, lex_with_offsets, lex_with_offsets_recovering, offset_to_line_col, parse_program_recovering_with_cfg, token_to_string
 }
 
 import @vibe/compiler/runtime/eval_loader {
@@ -690,8 +694,12 @@ export fn collect_all_diagnostics_with_unstable(source: String, allow_unstable: 
 /// `extract_require_pins` blanks to spaces and preserves byte length, so the
 /// positions this scan reports stay exact.
 export fn collect_all_diagnostics_with_unstable_for_path(input_path: String, source: String, allow_unstable: Bool, checked_error_row: Bool) -> Array[String] with Exception {
-  let msgs = collect_all_diagnostics_for_path_with_error_row(input_path = input_path, source = source, checked_error_row = checked_error_row)
-  let extra = collect_unstable_import_diagnostics_for_path(input_path = input_path, source = source, allow_unstable = allow_unstable)
+  collect_diagnostics_for_path_with_cfg(input_path = input_path, source = source, allow_unstable = allow_unstable, checked_error_row = checked_error_row, flags = cfg_ambient_flags_snapshot().0)
+}
+
+export fn collect_diagnostics_for_path_with_cfg(input_path: String, source: String, allow_unstable: Bool, checked_error_row: Bool, flags: Array[String]) -> Array[String] with Exception {
+  let msgs = collect_diagnostics_for_path_phases(input_path = input_path, source = source, checked_error_row = checked_error_row, syntax_only = false, flags = flags)
+  let extra = collect_unstable_import_diagnostics_for_path_with_cfg(input_path = input_path, source = source, allow_unstable = allow_unstable, flags = flags)
   let mut i = 0
   while i < Array::length(extra) {
     Array::push(msgs, value = Array::get(extra, at = i))
@@ -705,6 +713,10 @@ export fn collect_all_diagnostics_with_unstable_for_path(input_path: String, sou
 /// embedded language server pairs it with diagnostics it does not take from
 /// this lane (#4013).
 export fn collect_unstable_import_diagnostics_for_path(input_path: String, source: String, allow_unstable: Bool) -> Array[String] {
+  collect_unstable_import_diagnostics_for_path_with_cfg(input_path = input_path, source = source, allow_unstable = allow_unstable, flags = cfg_ambient_flags_snapshot().0)
+}
+
+fn collect_unstable_import_diagnostics_for_path_with_cfg(input_path: String, source: String, allow_unstable: Bool, flags: Array[String]) -> Array[String] {
   if allow_unstable {
     array_empty()
   } else {
@@ -722,7 +734,7 @@ export fn collect_unstable_import_diagnostics_for_path(input_path: String, sourc
     // the lexer's own diagnostics -- the ones the reader needs first -- survive.
     handle {
       let (_pins, pin_blanked) = extract_require_pins(source)
-      unstable_import_diagnostics(input_path = input_path, detected = pin_blanked, located = pin_blanked)
+      unstable_import_diagnostics_with_cfg(input_path = input_path, detected = pin_blanked, located = pin_blanked, flags = flags)
     } with { Exception::Throw(_) => array_empty() }
   }
 }
@@ -744,7 +756,7 @@ export fn collect_all_diagnostics_with_error_row(_ source: String, checked_error
 
 /// Explicit policy for a diagnostic request; no process configuration is read.
 export fn collect_all_diagnostics_for_path_with_error_row(input_path: String, source: String, checked_error_row: Bool) -> Array[String] with Exception {
-  collect_diagnostics_for_path_phases(input_path = input_path, source = source, checked_error_row = checked_error_row, syntax_only = false)
+  collect_diagnostics_for_path_phases(input_path = input_path, source = source, checked_error_row = checked_error_row, syntax_only = false, flags = cfg_ambient_flags_snapshot().0)
 }
 
 /// The syntax half of `collect_all_diagnostics_for_path`: every lexer error,
@@ -758,10 +770,10 @@ export fn collect_all_diagnostics_for_path_with_error_row(input_path: String, so
 /// single-file check reports every imported type and every name a package's
 /// `index.vpkg` shares as unknown.
 export fn collect_syntax_diagnostics_for_path(input_path: String, source: String) -> Array[String] with Exception {
-  collect_diagnostics_for_path_phases(input_path = input_path, source = source, checked_error_row = false, syntax_only = true)
+  collect_diagnostics_for_path_phases(input_path = input_path, source = source, checked_error_row = false, syntax_only = true, flags = cfg_ambient_flags_snapshot().0)
 }
 
-fn collect_diagnostics_for_path_phases(input_path: String, source: String, checked_error_row: Bool, syntax_only: Bool) -> Array[String] with Exception {
+fn collect_diagnostics_for_path_phases(input_path: String, source: String, checked_error_row: Bool, syntax_only: Bool, flags: Array[String]) -> Array[String] with Exception {
   // #2227, round 3 of the book-review eval: a leading `require @scope/name
   // x.y.z = #pkg:sha1:` head is a loader directive that every build-lane
   // ingestion blanks before parsing -- but this single-file lane parsed the
@@ -844,7 +856,7 @@ fn collect_diagnostics_for_path_phases(input_path: String, source: String, check
   // A check that throws must not leave this module named as the one being
   // checked: the cells are process-global.
   let found = handle {
-    collect_all_diagnostics_on(input_path = input_path, source = pin_blanked, pkg_version = pkg_version, checked_error_row = checked_error_row, syntax_only = syntax_only)
+    collect_all_diagnostics_on(input_path = input_path, source = pin_blanked, pkg_version = pkg_version, checked_error_row = checked_error_row, syntax_only = syntax_only, flags = flags)
   } with { Exception::Throw(message) => {
     declaring_module_path_clear()
     throw(message)
@@ -1264,7 +1276,7 @@ fn contract_duplicate_diagnostic(source: String, starts: Array[Int], decls: Arra
   locate_type_error_lines(source = source, msg = msg)
 }
 
-fn collect_all_diagnostics_on(input_path: String, source: String, pkg_version: String, checked_error_row: Bool, syntax_only: Bool) -> Array[String] with Exception {
+fn collect_all_diagnostics_on(input_path: String, source: String, pkg_version: String, checked_error_row: Bool, syntax_only: Bool, flags: Array[String]) -> Array[String] with Exception {
   if is_contract_ext(input_path) {
     // A contract LEXES like a program, so it gets the recovering lexer and
     // every lex error, the same as the branch below (#2314 review). Only the
@@ -1354,7 +1366,7 @@ fn collect_all_diagnostics_on(input_path: String, source: String, pkg_version: S
     // collapse to the single correctly-located report.
     located_lex_errors(source = source, lex_err_offsets = lex_err_offsets, lex_err_msgs = lex_err_msgs)
   } else {
-    let (stmts, parse_diags) = parse_program_recovering(tokens = tokens, starts = starts, source = source)
+    let (stmts, parse_diags) = parse_program_recovering_with_cfg(tokens = tokens, starts = starts, source = source, cfg_flags = flags)
     if Array::length(parse_diags) > 0 {
       dedupe_diagnostics(parse_diags)
     } else if syntax_only {
@@ -1417,7 +1429,7 @@ fn collect_all_diagnostics_on(input_path: String, source: String, pkg_version: S
               Array::push(extra, value = locate_type_error(source = source, msg = String::concat("warning: ", wmsg)))
               lwi = lwi + 1
             }
-            let unreachable_warns = detect_unreachable_match_arms(source)
+            let unreachable_warns = detect_unreachable_match_arms_with_cfg(source, cfg_flags = flags)
             let mut uwi = 0
             while uwi < Array::length(unreachable_warns) {
               Array::push(extra, value = locate_type_error(source = source, msg = String::concat("warning: ", Array::get(unreachable_warns, at = uwi))))
@@ -1453,19 +1465,23 @@ fn collect_all_diagnostics_on(input_path: String, source: String, pkg_version: S
 //# called in place from here.
 
 export fn checked_warning_stmts(input_path: String, source: String) -> Option[Array[Stmt]] with Exception {
+  checked_warning_stmts_with_cfg(input_path = input_path, source = source, flags = cfg_ambient_flags_snapshot().0)
+}
+
+export fn checked_warning_stmts_with_cfg(input_path: String, source: String, flags: Array[String]) -> Option[Array[Stmt]] with Exception {
   let (tokens, starts, _ends) = lex_with_offsets(source)
-  checked_warning_stmts_lexed(input_path = input_path, source = source, tokens = tokens, starts = starts)
+  checked_warning_stmts_lexed(input_path = input_path, source = source, tokens = tokens, starts = starts, flags = flags)
 }
 
 /// `checked_warning_stmts` over tokens the caller already has for `source`.
-fn checked_warning_stmts_lexed(input_path: String, source: String, tokens: Array[Token], starts: Array[Int]) -> Option[Array[Stmt]] with Exception {
+fn checked_warning_stmts_lexed(input_path: String, source: String, tokens: Array[Token], starts: Array[Int], flags: Array[String]) -> Option[Array[Stmt]] with Exception {
   if is_contract_ext(input_path) {
     handle {
       let (_, _, stmts) = parse_contract_program(tokens)
       Some(stmts)
     } with { Exception::Throw(_) => None }
   } else {
-    let (stmts, parse_diags) = parse_program_recovering(tokens = tokens, starts = starts, source = source)
+    let (stmts, parse_diags) = parse_program_recovering_with_cfg(tokens = tokens, starts = starts, source = source, cfg_flags = flags)
     if Array::length(parse_diags) > 0 {
       None
     } else {
@@ -1792,6 +1808,10 @@ fn unstable_stmt_diagnostics(stmts: Array[Stmt], source: String, tokens: Array[T
 /// honest line to give, and the note says where the import actually comes from
 /// instead of pointing at a line the reader would find nothing on (#1445).
 export fn unstable_import_diagnostics(input_path: String, detected: String, located: String) -> Array[String] with Exception {
+  unstable_import_diagnostics_with_cfg(input_path = input_path, detected = detected, located = located, flags = cfg_ambient_flags_snapshot().0)
+}
+
+export fn unstable_import_diagnostics_with_cfg(input_path: String, detected: String, located: String, flags: Array[String]) -> Array[String] with Exception {
   let out = array_empty()
   let (tokens, starts, _ends) = lex_with_offsets(located)
   // #2386: when the ingested text IS the physical text, the statements the
@@ -1806,12 +1826,12 @@ export fn unstable_import_diagnostics(input_path: String, detected: String, loca
   let same_text = detected == located
   let stmts_opt = if same_text {
     if unstable_tokens_import_any(tokens = tokens, starts = starts) {
-      checked_warning_stmts_lexed(input_path = input_path, source = detected, tokens = tokens, starts = starts)
+      checked_warning_stmts_lexed(input_path = input_path, source = detected, tokens = tokens, starts = starts, flags = flags)
     } else {
       None
     }
   } else {
-    checked_warning_stmts(input_path = input_path, source = detected)
+    checked_warning_stmts_with_cfg(input_path = input_path, source = detected, flags = flags)
   }
   match stmts_opt {
     Some(stmts) => {

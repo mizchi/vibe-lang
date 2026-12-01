@@ -1,3 +1,7 @@
+import @vibe/compiler/config {
+  TargetCfg, target_cfg_ambient, target_cfg_flags
+}
+
 // CLI argument helpers and run/test host-action plans.
 
 import @vibe/compiler/cache {
@@ -42,7 +46,7 @@ import @vibe/compiler/normalize {
 }
 
 import @vibe/compiler/runtime {
-  build_funcmap_from_source, collect_all_diagnostics_with_unstable_for_path
+  build_funcmap_from_source, collect_diagnostics_for_path_with_cfg
 }
 
 import @vibe/compiler/checker {
@@ -62,8 +66,8 @@ import @vibe/compiler/syntax {
 }
 
 import @vibe/cli/support {
-  check_unstable_surface_warnings_from_closure,
-  check_unstable_surface_warnings_from_path,
+  check_unstable_surface_warnings_from_closure_with_config,
+  check_unstable_surface_warnings_from_path_with_config,
   command_component_compile_mode,
   format_check_report,
   unstable_closure_reset
@@ -355,10 +359,14 @@ fn compile_release_lane(input_path: String, entry_name: String, grants: Array[(S
 /// artifact-producing path goes through, so it covers them by construction
 /// rather than by remembering.
 export fn reject_unstable_entry_surface(_ input_path: String, checked_error_row: Bool) -> Unit with Exception + Fs + Env {
+  reject_unstable_entry_surface_with_config(input_path, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn reject_unstable_entry_surface_with_config(_ input_path: String, cfg: TargetCfg, checked_error_row: Bool) -> Unit with Exception + Fs + Env {
   if unstable_opt_in() {
     ()
   } else {
-    let diags = check_unstable_surface_warnings_from_path(input_path, checked_error_row = checked_error_row)
+    let diags = check_unstable_surface_warnings_from_path_with_config(input_path, cfg = cfg, checked_error_row = checked_error_row)
     if Array::length(diags) > 0 {
       throw(String::join(diags, sep = "\n"))
     } else {
@@ -371,10 +379,14 @@ export fn reject_unstable_entry_surface(_ input_path: String, checked_error_row:
 /// loader has walked it, so this can only be asked after the compile that
 /// ingested it -- and before the artifact is written.
 export fn reject_unstable_closure_surface() -> Unit with Exception + Fs + Env {
+  reject_unstable_closure_surface_with_config(cfg = target_cfg_ambient())
+}
+
+export fn reject_unstable_closure_surface_with_config(cfg: TargetCfg) -> Unit with Exception + Fs + Env {
   if unstable_opt_in() {
     ()
   } else {
-    let diags = check_unstable_surface_warnings_from_closure()
+    let diags = check_unstable_surface_warnings_from_closure_with_config(cfg = cfg)
     if Array::length(diags) > 0 {
       throw(String::join(diags, sep = "\n"))
     } else {
@@ -939,6 +951,10 @@ export fn user_check_scan(root: String, missing_vpkg: Bool) -> Int with Env + Ex
 }
 
 export fn user_check_single(src: String, json: Bool, checked_error_row: Bool) -> Int with Exception + Fs + Env + Console + Stderr {
+  user_check_single_with_config(src = src, json = json, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn user_check_single_with_config(src: String, json: Bool, cfg: TargetCfg, checked_error_row: Bool) -> Int with Exception + Fs + Env + Console + Stderr {
   if !Fs::exists(src) {
     throw(String::concat("not found: ", src))
   } else {
@@ -959,7 +975,7 @@ export fn user_check_single(src: String, json: Bool, checked_error_row: Bool) ->
     // is deprecated and FROZEN at exit 0 for the editors still calling it, so
     // unfreezing it is a separate decision, not this fix.
     let collected = handle {
-      collect_all_diagnostics_with_unstable_for_path(input_path = src, source = text, allow_unstable = unstable_opt_in(), checked_error_row = checked_error_row)
+      collect_diagnostics_for_path_with_cfg(input_path = src, source = text, allow_unstable = unstable_opt_in(), checked_error_row = checked_error_row, flags = target_cfg_flags(cfg))
     } with { Exception::Throw(message) => {
       let failed: Array[String] = []
       Array::push(failed, value = String::concat("check failed: ", message))

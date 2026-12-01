@@ -18,11 +18,11 @@ import @vibe/compiler/codegen/executable {
 }
 
 import @vibe/compiler/config {
-  enter_cli_target, leave_cli_target
+  TargetCfg, enter_cli_target, leave_cli_target, target_cfg_flags, target_cfg_from_csv
 }
 
 import @vibe/cli/commands {
-  selfhost_cli_user_dispatch_args, user_dispatch_is_verb
+  rewrite_user_argv, selfhost_cli_user_check_args, selfhost_cli_user_dispatch_args, user_check_special_mode, user_dispatch_is_verb
 }
 
 //# Effects
@@ -551,23 +551,55 @@ fn low_level_cli_main(checked_error_row: Bool) -> Int with Exception + Fs + Env 
   selfhost_cli_low_level_args(input_path = input_path, output_path = output_path, entry_name = entry_name, mode = mode, checked_error_row = checked_error_row)
 }
 
-/// Dispatch on an explicit argv array (element 0 is the subcommand). Kept
+/// Regular checks carry their parser and cache target as an argument through
+/// the whole check. Other commands still install the two legacy settings.
+export struct CliDispatchTarget {
+  check: Option[(Array[String], TargetCfg)]
+  previous: Option[(Array[String], String)]
+}
+
+export fn prepare_cli_dispatch_target(_ args: Array[String]) -> CliDispatchTarget with Env + Fs {
+  if Array::length(args) > 0 && Array::get(args, at = 0) == "check" {
+    let cfg = target_cfg_from_csv(Env::get("VIBE_CFG"))
+    let argv = rewrite_user_argv(args = args, invoke_dir = Env::get("VIBE_INVOKE_DIR"), project_root = Fs::getcwd())
+    let previous = if user_check_special_mode(argv) == "" {
+      None
+    } else {
+      let captured = Some(target_cfg_flags(cfg))
+      Some(enter_cli_target(flags = captured))
+    }
+    CliDispatchTarget::{ check: Some((argv, cfg)), previous: previous }
+  } else {
+    CliDispatchTarget::{ check: None, previous: Some(enter_cli_target()) }
+  }
+}
+
+export fn finish_cli_dispatch_target(_ target: CliDispatchTarget) -> Unit {
+  match target.previous {
+    Some(previous) => leave_cli_target(previous),
+    None => ()
+  }
+}
+
+/// Dispatch on an explicit argv array (element 0 is the subcommand).
 /// Preserve the caller's target when a command returns or propagates a refusal.
 export fn selfhost_cli_dispatch_args(_ args: Array[String], checked_error_row: Bool) -> Int with Exception + Fs + Env + Profiler + Stdin + Console + Stderr + Process {
-  let previous = enter_cli_target()
+  let target = prepare_cli_dispatch_target(args)
   let status = handle {
-    dispatch_with_cli_target(args, checked_error_row = checked_error_row)
+    dispatch_with_cli_target(args, checked_error_row = checked_error_row, target = target)
   } with { Exception::Throw(message) => {
-    leave_cli_target(previous)
+    finish_cli_dispatch_target(target)
     throw(message)
   } }
-  leave_cli_target(previous)
+  finish_cli_dispatch_target(target)
   status
 }
 
-// Both entries have already installed their target. The exit-code wrapper in
-// entry.vibe owns its error handler so diagnostic formatting sees that target.
-export fn dispatch_with_cli_target(_ args: Array[String], checked_error_row: Bool) -> Int with Exception + Fs + Env + Profiler + Stdin + Console + Stderr + Process {
+export fn dispatch_with_cli_target(_ args: Array[String], checked_error_row: Bool, target: CliDispatchTarget) -> Int with Exception + Fs + Env + Profiler + Stdin + Console + Stderr + Process {
+  match target.check {
+    Some((argv, cfg)) => return selfhost_cli_user_check_args(argv, cfg = cfg, checked_error_row = checked_error_row),
+    None => ()
+  }
   let first_arg = if Array::length(args) == 0 {
     ""
   } else {

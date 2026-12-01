@@ -1,7 +1,15 @@
 //# Imports
 
 import @vibe/prove {
-  Obligation::report_line, prove_line_col, prove_obligations
+  Obligation::report_line, prove_line_col, prove_obligations_with_cfg
+}
+
+import @vibe/compiler/config {
+  TargetCfg, target_cfg_ambient, target_cfg_flags
+}
+
+import @vibe/json {
+  Json
 }
 
 import @vibe/compiler/core {
@@ -41,6 +49,10 @@ import ./plans.vibe {
 /// --json` prints, one array per file and `[]` when every obligation is
 /// proved, built from the same lines through the same writer.
 export fn selfhost_cli_user_check_prove(paths: Array[String], json: Bool, solver: String, checked_error_row: Bool) -> Int with Exception + Fs + Env + Process + Console {
+  selfhost_cli_user_check_prove_with_config(paths = paths, json = json, solver = solver, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn selfhost_cli_user_check_prove_with_config(paths: Array[String], json: Bool, solver: String, cfg: TargetCfg, checked_error_row: Bool) -> Int with Exception + Fs + Env + Process + Console {
   if solver != "auto" && solver != "z3" && solver != "wasm" {
     throw("check --prove: `--solver=\{solver}` is not a solver; use `--solver=z3` (an external z3 on PATH), `--solver=wasm` (z3_wasi.wasm in-process) or `--solver=auto`")
   } else {
@@ -52,19 +64,20 @@ export fn selfhost_cli_user_check_prove(paths: Array[String], json: Bool, solver
   } else {
     ()
   }
+  let flags = target_cfg_flags(cfg)
   if external {
-    prove_with_external_z3(paths = paths, json = json)
+    prove_with_external_z3(paths = paths, json = json, cfg_flags = flags)
   } else {
-    prove_in_process(paths = paths, json = json, asked = solver == "wasm", checked_error_row = checked_error_row)
+    prove_in_process(paths = paths, json = json, asked = solver == "wasm", cfg_flags = flags, checked_error_row = checked_error_row)
   }
 }
 
-fn prove_with_external_z3(paths: Array[String], json: Bool) -> Int with Exception + Fs + Process + Console {
+fn prove_with_external_z3(paths: Array[String], json: Bool, cfg_flags: Array[String]) -> Int with Exception + Fs + Process + Console {
   let mut code = 0
   for path in paths {
     let source = Fs::read_file(path)
     let lines: Array[(Int, String)] = []
-    for o in prove_obligations(source) {
+    for o in prove_obligations_with_cfg(source, cfg_flags = cfg_flags) {
       let answer = if o.kind == "unsupported" {
         ""
       } else {
@@ -94,10 +107,10 @@ fn prove_with_external_z3(paths: Array[String], json: Bool) -> Int with Exceptio
 }
 
 /// The in-process lane: a run plan for @vibex/z3_wasi's `prove_main.vibex`
-/// with `[--json] <file>...`, which the launcher runs; its exit status is
+/// with the target flags and input paths, which the launcher runs. Its exit status is
 /// the command's. `asked` is whether `--solver=wasm` was given, which only
 /// changes the wording when the module cannot be found.
-fn prove_in_process(paths: Array[String], json: Bool, asked: Bool, checked_error_row: Bool) -> Int with Exception + Fs + Env {
+fn prove_in_process(paths: Array[String], json: Bool, asked: Bool, cfg_flags: Array[String], checked_error_row: Bool) -> Int with Exception + Fs + Env {
   let dir = z3_wasi_package_dir()
   let why = if asked {
     "check --prove --solver=wasm"
@@ -124,6 +137,11 @@ fn prove_in_process(paths: Array[String], json: Bool, asked: Bool, checked_error
   // (Codex review on #3883).
   Array::push(args, value = "--root")
   Array::push(args, value = Fs::getcwd())
+  // A run plan carries one argument per line. JSON preserves each flag's
+  // bytes and keeps an embedded newline inside its argument.
+  Array::push(args, value = "--target-flags")
+  Array::push(args, value = Json::stringify(JArr(Array::map(cfg_flags, f = (flag) -> JStr(flag)))))
+  Array::push(args, value = "--")
   for p in paths {
     Array::push(args, value = p)
   }

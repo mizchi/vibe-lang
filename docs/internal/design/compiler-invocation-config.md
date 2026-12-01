@@ -142,9 +142,16 @@ keep their constant-time ambient identity getter. Cache mode and checked-row
 policy are separate remaining configuration; mutable contents still need
 ownership or synchronization before arbitrary concurrent compiler calls.
 
-Full compile and final-artifact orchestration, worker/tooling boundaries and CLI
-integration remain later slices. Existing CLI entries retain compatibility
-behavior rather than granting the whole compiler reentrancy.
+The split CLI captures the target flags for ordinary `check` commands, including
+`--single-file`, `--json`, and multi-file checks. The recovering and ranged
+parsers, import checks, dependency walk, merged prelude, warning passes and
+invalidation trace use that snapshot. The clean prelude verdict binds the
+same target in its memo identity and persistent namespace. A host callback
+during a check can read or refresh the caller's parser and cache settings.
+The prover passes the captured flags to its obligation parser. The WASI solver
+receives those flags in its run plan. Building that program, package scans,
+other CLI verbs, and final artifact generation still use their compatibility
+entry points.
 
 ## In-memory typechecking
 
@@ -404,7 +411,7 @@ checks that a client of the package cannot construct the grant.
 
 | Configuration | Current owner / boundary | Remaining migration |
 | --- | --- | --- |
-| Target `VIBE_CFG` | `parser/parser.vibe`: `cfg_ambient_flags`, `cfg_ambient_flags_csv_cell`; `compiler/config/config.vibe`: `configure_compiler_cfg_flags` | Collection, FS and in-memory checking use explicit `TargetCfg`; source merge entries accept it; typed merge and checked source-group codegen accept owned lowering inputs on bump, RC and RC-shadow; CLI orchestration, final artifacts, tooling and workers still need that snapshot passed through. Legacy parser entries retain compatibility reads. |
+| Target `VIBE_CFG` | `parser/parser.vibe`: `cfg_ambient_flags`, `cfg_ambient_flags_csv_cell`; `compiler/config/config.vibe`: `configure_compiler_cfg_flags` | Collection, FS and in-memory checking use explicit `TargetCfg`; source merge entries accept it; typed merge and checked source-group codegen accept owned lowering inputs on bump, RC and RC-shadow; ordinary split CLI checks carry the snapshot from dispatch through diagnostics and the prelude verdict. Other CLI verbs, final artifacts, tooling and workers still need that snapshot passed through. Legacy parser entries retain compatibility reads. |
 | Persistent-cache flag namespace | `compiler/cache/persistent_cache.vibe`: `persistent_cache_cfg_flags_cell` | Collection, AST, typing and checked-module storage use captured identities in the scoped lane. Final-artifact and content-only fingerprint/stamp adapters remain; the latter values are independent of target flags. Cache-only compatibility APIs retain the legacy cell. |
 | In-process parse/header memo identity | `compiler/loader/header_cache.vibe`, `loader_contract_source_fs.vibe` | Collection and checking use scoped identities for parse, semantic use, import-name, re-export and generated-type reuse. Other merge/tooling entries retain compatibility APIs. |
 | Unstable-package authority | `compiler/cli_adapter_cli_main_with_lanes.vibe`, `cli/dispatch.vibe`: `VIBE_UNSTABLE`; runtime diagnostics already receive explicit `allow_unstable` | Snapshot at each invocation boundary and grant only the import-checking lane access. Do not fold this into build-time compiler feature flags. |

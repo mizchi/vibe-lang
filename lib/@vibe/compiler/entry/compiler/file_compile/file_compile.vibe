@@ -1,10 +1,14 @@
+import @vibe/compiler/config {
+  TargetCfg, target_cfg_ambient, target_cfg_identity, target_cfg_namespace
+}
+
 import @vibe/compiler/linker/merge {
   artifact_fingerprint_from_source,
   build_grouped_merged_stmts,
   build_grouped_merged_stmts_counted,
   build_grouped_merged_stmts_gc,
   build_grouped_merged_stmts_prov,
-  build_grouped_merged_stmts_with_offsets,
+  build_grouped_merged_stmts_with_offsets_for_config,
   merged_stmts_and_offsets,
   module_lane_filter_stmts,
   ordinary_lane_dbg_prov,
@@ -28,7 +32,11 @@ import ./prelude_reuse_store.vibe {
 }
 
 import ./linked_output_memo.vibe {
-  linked_output_memo_identity, linked_output_memo_mode, linked_output_memo_run
+  linked_output_memo_identity,
+  linked_output_memo_identity_with_flags,
+  linked_output_memo_mode,
+  linked_output_memo_run,
+  linked_output_memo_run_in_namespace
 }
 
 //# Imports
@@ -126,6 +134,7 @@ import @vibe/compiler/runtime {
   db_set_source,
   db_store_artifact,
   db_typecheck_fs,
+  db_typecheck_fs_with_config,
   split_typed_lowering_offsets,
   union_module_typed_eq_rows,
   union_module_typed_lowering_with_clones
@@ -256,11 +265,16 @@ export fn prepare_file_fs_cached(db: TypeDb, entry_path: String) -> TypeDb with 
 /// compile_file_fs_mode already relies on for a real compile's (working)
 /// typecheck pass -- and stop before build_grouped_merged_stmts/codegen.
 export fn check_file_fs_mode_from_source_groups(entry_path: String, source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Int with Env + Exception + Fs {
+  check_file_fs_mode_from_source_groups_with_config(entry_path = entry_path, source_groups = source_groups, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_file_fs_mode_from_source_groups_with_config(entry_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Int with Env + Exception + Fs {
   // #3456: the merge below records the offset space its markers index. A
   // diagnostic the walk throws first indexes its own file, so it must not be
   // read against an earlier check's record (`vibe lsp` checks repeatedly).
   merged_offset_space_reset()
-  let _ = prepare_file_fs_from_source_groups_persistent_cached(db = db_new(checked_error_row = checked_error_row), entry_path = entry_path, source_groups = source_groups)
+  let seeded = seed_type_db_from_source_groups(db = db_new(checked_error_row = checked_error_row), source_groups = source_groups)
+  let _ = db_typecheck_fs_with_config(db = seeded, path = entry_path, cfg = cfg)
   let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_walk")
   // #1536(c) / #1511(b): after the typecheck passes, run the ADR-0076
   // effect-lowering eligibility passes (suspend CPS split + evidence-passing
@@ -296,18 +310,18 @@ export fn check_file_fs_mode_from_source_groups(entry_path: String, source_group
   // `VIBE_LINKED_OUTPUT_MEMO` governs it like the build memo (`off` always
   // runs, `verify` runs and compares).
   let memo_mode = linked_output_memo_mode("on")
-  let identity = linked_output_memo_identity(lane = "check-prelude", entry_path = entry_path, entry_name = "main", grants = array_empty(), source_groups = source_groups, exports_stripped = false)
-  let _ = linked_output_memo_run(mode = memo_mode, lane = "check-prelude", entry_path = entry_path, entry_name = "main", identity = identity, compile = () -> check_effect_prelude_verdict(source_groups = source_groups, checked_error_row = checked_error_row), checked_error_row = checked_error_row)
+  let identity = linked_output_memo_identity_with_flags(lane = "check-prelude", entry_path = entry_path, entry_name = "main", grants = array_empty(), source_groups = source_groups, exports_stripped = false, flags = target_cfg_identity(cfg))
+  let _ = linked_output_memo_run_in_namespace(mode = memo_mode, lane = "check-prelude", entry_path = entry_path, entry_name = "main", identity = identity, compile = () -> check_effect_prelude_verdict(source_groups = source_groups, cfg = cfg, checked_error_row = checked_error_row), checked_error_row = checked_error_row, namespace = target_cfg_namespace(cfg))
   0
 }
 
 /// The merge and effect-lowering prelude `check_file_fs_mode_from_source_groups`
 /// runs, as a memo-able step: throws the first lowering refusal, and answers
 /// an empty verdict when there is none.
-fn check_effect_prelude_verdict(source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Bytes with Env + Exception + Fs {
+fn check_effect_prelude_verdict(source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Bytes with Env + Exception + Fs {
   let flat_paths: Array[String] = array_empty()
   let flat_bases: Array[Int] = array_empty()
-  let merged_stmts = build_grouped_merged_stmts_with_offsets(source_groups = source_groups, flat_paths = flat_paths, flat_bases = flat_bases, checked_error_row = checked_error_row)
+  let merged_stmts = build_grouped_merged_stmts_with_offsets_for_config(source_groups = source_groups, flat_paths = flat_paths, flat_bases = flat_bases, cfg = cfg, checked_error_row = checked_error_row)
   let (eq_offs, eq_keys) = union_module_typed_eq_rows(flat_paths = flat_paths, flat_bases = flat_bases)
   let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_merge")
   let lowering_errs = effect_lowering_prelude(stmts = merged_stmts, entry_name = "main", linked_imports = array_empty(), iw_names = array_empty(), iw_wats = array_empty(), checker_eq_offsets = eq_offs, checker_eq_type_keys = eq_keys)

@@ -81,6 +81,8 @@ run_case() {
 }
 
 run_case proved 0 ""
+VIBE_CFG=unrelated run_case cfg_target 0 ""
+VIBE_CFG=unrelated,proof_target run_case cfg_target 1 "$dir/cfg_target.vibe:2:64: unproved: ensures (result == 1) of \`cfg_claim\` -- counterexample: <model>"
 run_case datatypes 0 ""
 run_case ranges 1 "$dir/ranges.vibe:32:62: unproved: the index of xs[(i + 1)] is within the array, in \`off_by_one\` -- counterexample: <model>
 $dir/ranges.vibe:38:12: unproved: ensures (result > 0) of \`any_not_first\` -- counterexample: <model>"

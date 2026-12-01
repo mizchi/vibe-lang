@@ -1,0 +1,29 @@
+import @vibe/compiler/runtime {
+  collect_diagnostics_for_path_with_cfg
+}
+import @vibe/parser {
+  cfg_ambient_flags_csv, cfg_ambient_flags_snapshot, set_cfg_ambient_flags
+}
+
+fn diagnostics(source: String, flags: Array[String]) -> String with Exception {
+  String::join(collect_diagnostics_for_path_with_cfg(input_path = "sample.vibe", source = source, allow_unstable = false, checked_error_row = false, flags = flags), sep = "\n")
+}
+
+test "single-file diagnostics select declarations, warnings and unstable imports with the requested flags" {
+  let (previous, _) = cfg_ambient_flags_snapshot()
+  set_cfg_ambient_flags(["outer"])
+  let warn = "#cfg(inner)\nfn f(x: Int) -> Int { match x { 1 => 1, 1 => 2, _ => 3 } }\n"
+  let bad = "#cfg(inner)\nfn f() -> Int { missing_symbol }\n"
+  let unstable = "#cfg(inner)\nimport @vibe/concurrent/experimental { Task }\n"
+  let absent = diagnostics(source = warn + bad + unstable, flags = ["outer"])
+  let active_error = diagnostics(source = bad, flags = ["inner"])
+  let active_warning = diagnostics(source = warn, flags = ["inner"])
+  let active_import = diagnostics(source = unstable, flags = ["inner"])
+  let after = cfg_ambient_flags_csv()
+  set_cfg_ambient_flags(previous)
+  assert_eq(absent, "")
+  assert(String::contains(active_error, needle = "missing_symbol"))
+  assert(String::contains(active_warning, needle = "unreachable"))
+  assert(String::contains(active_import, needle = "VIBE_UNSTABLE"))
+  assert_eq(after, "outer")
+}

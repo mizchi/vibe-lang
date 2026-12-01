@@ -238,6 +238,19 @@ env -u VIBE_CFG VIBE_BUILD_CACHE_DIR="$cfsdir/cache" VIBE_PREOPEN_DIR="$ROOT_DIR
   bash scripts/run_wasm_vibe_host_runner.sh --invoke _start "$sc_abs" \
   build "$cfsdir/main.vibex" -o "$cfsdir/b.wasm" >/dev/null 2>&1 || true
 gate_require_refused "$cfsdir/b.wasm" "with no VIBE_CFG the split CLI built a program whose only f is #cfg-guarded (#2513)"
+# The split CLI core strips its private exports. The dispatch test build
+# exposes the same instance's parser and cache getters to the host callback.
+VIBE_FS_COMPILE=1 VIBE_IMPORT_ABI=raw VIBE_PREOPEN_DIR="$ROOT_DIR" \
+  bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$stage2_wasm" \
+  lib/@vibe/cli/dispatch_test.vibe "$cfsdir/nested-check.wasm" __no_entry__ >/dev/null || true
+gate_require_artifact "$cfsdir/nested-check.wasm" "could not build the nested check probe (#1953)"
+if ! VIBE_CFG=beta VIBE_BUILD_CACHE_DIR="$cfsdir/cache" VIBE_PREOPEN_DIR=/ \
+  node --experimental-wasm-exnref -r ./tests/helpers/observe_nested_check.cjs scripts/wasm_vibe_host_runner.js \
+  --invoke '__test_nested CLI checks select the inner target and preserve both caller settings on exit and throw' \
+  "$cfsdir/nested-check.wasm" >"$cfsdir/nested-check.log" 2>&1; then
+  cat "$cfsdir/nested-check.log" >&2
+  exit 1
+fi
 rm -rf "$cfsdir"
 echo "[compiler-gate] #cfg flags reach imported modules through the split CLI, and a flag switch is a cache miss ok (#2513)"
 

@@ -1,7 +1,7 @@
 //# Imports
 
 import .{
-  Obligation, Obligation::report_line, prove_line_col, prove_obligations, prove_verdict, prove_verdict_in
+  Obligation, prove_line_col, prove_obligations, prove_obligations_with_cfg, prove_verdict, prove_verdict_in
 }
 
 //# Helpers
@@ -15,6 +15,18 @@ fn kinds(_ source: String) -> String with Exception {
 }
 
 //# Tests
+
+test "each proof target includes its own contracts and locally enabled declarations" {
+  let src = "#cfg(first)\nfn a() -> Int where { ensures: true } { 0 }\n#cfg(not(first))\nfn b() -> Int where { ensures: true } { 0 }\n#cfg_enable(local)\n#cfg(local)\nfn c() -> Int where { ensures: true } { 0 }\n"
+  for flags in [["first"], [], ["first"]] {
+    let names = Array::map(prove_obligations_with_cfg(src, cfg_flags = flags), f = (o) -> o.fn_name)
+    assert_eq(String::join(names, sep = ","), if Array::length(flags) == 0 {
+      "b,c"
+    } else {
+      "a,c"
+    })
+  }
+}
 
 test "a contracted function yields its ensures and its overflow obligations" {
   let src = "fn inc(x: Int) -> Int where { requires: x >= 0, ensures: result > x } {\n  x + 1\n}\n"

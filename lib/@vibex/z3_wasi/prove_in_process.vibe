@@ -1,7 +1,11 @@
 //# Imports
 
 import @vibe/prove {
-  Obligation::report_line, prove_line_col, prove_obligations
+  Obligation::report_line, prove_line_col, prove_obligations_with_cfg
+}
+
+import @vibe/parser {
+  cfg_ambient_flags_snapshot
 }
 
 import @vibe/lsp {
@@ -29,9 +33,13 @@ export let prove_rlimit = 20000000
 /// not proved, in obligation order, each query answered by z3_wasi.wasm in a
 /// fresh context under `prove_rlimit`. Empty when every obligation is proved.
 export fn prove_source_in_process(_ source: String) -> Array[(Int, String)] with Exception {
+  prove_source_in_process_with_cfg(source, cfg_flags = cfg_ambient_flags_snapshot().0)
+}
+
+fn prove_source_in_process_with_cfg(_ source: String, cfg_flags: Array[String]) -> Array[(Int, String)] with Exception {
   let limit = "rlimit \{prove_rlimit}"
   let lines: Array[(Int, String)] = []
-  for o in prove_obligations(source) {
+  for o in prove_obligations_with_cfg(source, cfg_flags = cfg_flags) {
     let answer = if o.kind == "unsupported" {
       ""
     } else {
@@ -56,6 +64,11 @@ export fn prove_source_in_process(_ source: String) -> Array[(Int, String)] with
 /// invocation directory) and reported as given, so both lanes print the same
 /// lines.
 export fn prove_files_in_process(paths: Array[String], json: Bool, root: String) -> Int with Exception + Fs + Console {
+  prove_files_in_process_with_cfg(paths = paths, json = json, root = root, cfg_flags = cfg_ambient_flags_snapshot().0)
+}
+
+/// Prove every input under the target selected by the calling CLI.
+export fn prove_files_in_process_with_cfg(paths: Array[String], json: Bool, root: String, cfg_flags: Array[String]) -> Int with Exception + Fs + Console {
   let mut code = 0
   for path in paths {
     let source = Fs::read_file(if root == "" || String::starts_with(path, prefix = "/") {
@@ -63,7 +76,7 @@ export fn prove_files_in_process(paths: Array[String], json: Bool, root: String)
     } else {
       "\{root}/\{path}"
     })
-    let lines = prove_source_in_process(source)
+    let lines = prove_source_in_process_with_cfg(source, cfg_flags = cfg_flags)
     if Array::length(lines) > 0 {
       code = 1
     } else {

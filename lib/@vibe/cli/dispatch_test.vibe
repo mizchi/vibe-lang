@@ -1,7 +1,10 @@
 //# Imports
 
 import ./dispatch.vibe {
+  dispatch_with_cli_target,
+  finish_cli_dispatch_target,
   parse_compile_lite_args,
+  prepare_cli_dispatch_target,
   selfhost_cli_compile_lite_args,
   selfhost_cli_dispatch_args,
   selfhost_cli_low_level_args,
@@ -165,6 +168,35 @@ fn assert_cli_caller_target(_ flags: Array[String]) -> Unit {
   let (current, _) = cfg_ambient_flags_snapshot()
   assert_eq(current, flags)
   assert_eq(persistent_cache_cfg_csv(), "independent-cache-target")
+}
+
+test "an active CLI check keeps caller target reads and writes independent" {
+  let (saved_parser, _) = cfg_ambient_flags_snapshot()
+  let saved_cache = persistent_cache_cfg_csv()
+  let inner = Env::get("VIBE_CFG")
+  let mut outer = "active_check_outer"
+  while String::contains(inner, needle = outer) {
+    outer = String::concat(outer, "_")
+  }
+  let path = "_build/active_cli_check_\{Profiler::now_us()}.vibe"
+  Fs::write_file(path, contents = "#cfg(\{outer})\nfn poison() -> Int { true }\nfn main() -> Int { 0 }\n")
+  for args in [["check", path], ["check", "--single-file", path]] {
+    set_cfg_ambient_flags(["caller"])
+    set_persistent_cache_cfg_flags("independent-cache-target")
+    let target = prepare_cli_dispatch_target(args)
+    assert_cli_caller_target(["caller"])
+    set_cfg_ambient_flags([outer])
+    set_persistent_cache_cfg_flags("refreshed-cache")
+    let status = handle {
+      dispatch_with_cli_target(args, checked_error_row = false, target = target)
+    } with { Profiler::NowUs => resume(0) }
+    finish_cli_dispatch_target(target)
+    assert_eq(status, 0)
+    assert_eq(cfg_ambient_flags_snapshot().0, [outer])
+    assert_eq(persistent_cache_cfg_csv(), "refreshed-cache")
+  }
+  set_cfg_ambient_flags(saved_parser)
+  set_persistent_cache_cfg_flags(saved_cache)
 }
 
 test "nested CLI checks select the inner target and preserve both caller settings on exit and throw" {

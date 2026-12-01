@@ -8,11 +8,19 @@
 //# prelude runs.
 
 import @vibe/compiler/entry/compiler/file_compile {
-  check_file_fs_mode, linked_output_memo_identity, linked_output_memo_lookup, linked_output_memo_store
+  check_file_fs_mode,
+  check_file_fs_mode_from_source_groups_with_config,
+  linked_output_memo_identity,
+  linked_output_memo_lookup,
+  linked_output_memo_store
 }
 
 import @vibe/compiler/loader {
-  collect_source_groups_fs
+  collect_source_groups_fs, collect_source_groups_fs_with_config
+}
+
+import @vibe/compiler/config {
+  target_cfg_from_csv
 }
 
 //# Helpers
@@ -37,13 +45,13 @@ fn cpm_leaf(_ k: Int) -> String {
 
 /// `refused` swaps in the shape the prelude refuses: a handle-bound closure
 /// read out of an array and called directly inside its `handle`.
-fn cpm_main(refused: Bool) -> String {
+fn cpm_main(refused: Bool, directive: String = "") -> String {
   let body = if refused {
     "  let mut total = 0\n  handle {\n    let g = () -> perform Ask::Get() + 1\n    for x in [g] {\n      total = total + x()\n    }\n    ()\n  } with {\n    Ask::Get() => resume(leaf_value(x = 5))\n  }\n  total\n"
   } else {
     "  leaf_value(x = 41)\n"
   }
-  "import ./vibe_check_prelude_memo_leaf.vibe {\n  leaf_value\n}\n\neffect Ask {\n  Get() -> Int\n}\n\nfn main() -> Int {\n" + body + "}\n"
+  "import ./vibe_check_prelude_memo_leaf.vibe {\n  leaf_value\n}\n\neffect Ask {\n  Get() -> Int\n}\n\n\{directive}fn main() -> Int {\n" + body + "}\n"
 }
 
 fn cpm_write(k: Int, refused: Bool) -> Unit with Fs {
@@ -97,4 +105,24 @@ test "#2507: a stored verdict answers only for its own identity" {
   cpm_write(k = 4, refused = true)
   inspect(cpm_stored(), content = "false")
   inspect(cpm_check() != "clean", content = "true")
+}
+
+fn cpm_check_target(path: String, flags: String) -> String with Env + Fs {
+  let cfg = target_cfg_from_csv(flags)
+  handle {
+    let groups = collect_source_groups_fs_with_config(path, cfg = cfg, checked_error_row = false)
+    let _ = check_file_fs_mode_from_source_groups_with_config(entry_path = path, source_groups = groups, cfg = cfg, checked_error_row = false)
+    "clean"
+  } with { Exception::Throw(message) => message }
+}
+
+test "switching the check target re-runs the prelude for identical source bytes" {
+  let path = "/tmp/vibe_check_prelude_target_\{Profiler::now_us()}.vibe"
+  let guarded = cpm_main(refused = true, directive = "#cfg(refuse)\n")
+  Fs::write_file(cpm_leaf_path, contents = cpm_leaf(1))
+  Fs::write_file(path, contents = guarded + "#cfg(accept)\nfn main() -> Int { 7 }\n")
+  assert_eq(cpm_check_target(path = path, flags = "accept"), "clean")
+  let refused = cpm_check_target(path = path, flags = "refuse")
+  assert(String::contains(refused, needle = "handle"))
+  assert_eq(cpm_check_target(path = path, flags = "accept"), "clean")
 }

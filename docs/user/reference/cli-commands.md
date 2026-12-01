@@ -313,6 +313,8 @@ check --json` prints (one array per file, `[]` when every obligation is
 proved), carrying the same messages. `--single-file` is refused: the prover
 already reads each file on its own.
 
+Both solvers check the declarations selected by the invocation's `VIBE_CFG`
+flags and the source file's `#cfg_enable` directives.
 `--solver` picks who answers (#3719). `--solver=z3` runs an external `z3` on
 `PATH`, 5 s per query. `--solver=wasm` runs z3 built for WASI in the same
 process as the prover, linked through the typed `.wasm` import
