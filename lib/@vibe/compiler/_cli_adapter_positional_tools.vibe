@@ -1,0 +1,457 @@
+import @vibe/compiler/entry/source_compile/wasi_only {
+  coverage_driver_program_source_fs, merged_program_source_fs
+}
+
+import @vibe/compiler/runtime {
+  build_module_source_from_source
+}
+
+import @vibe/compiler/query {
+  alloc_spans,
+  binding_occurrences,
+  doc_at_source,
+  escape_spans,
+  escape_spans_strict,
+  rc_classify_source,
+  rc_plan_source,
+  rc_validate_source,
+  symbol_spans_fs_report,
+  symbol_spans_locate_failure,
+  symbol_spans_with_docs_for_path,
+  type_at_fs
+}
+
+import @vibe/compiler/loader {
+  collect_source_groups_fs,
+  contract_package_hashes_fs,
+  contract_package_hashes_fs_algo,
+  fill_require_pins_fs_mode,
+  find_deps_missing,
+  find_missing_vpkg_dirs,
+  ingest_source_text_fs,
+  load_or_parse_module_header_fs,
+  publish_check_fs,
+  write_generated_hash_fs
+}
+
+import @vibe/compiler/normalize {
+  normalize_source
+}
+
+import @vibe/compiler/refactor {
+  compute_updated_source
+}
+
+import @vibe/cli/support {
+  strip_off_marker
+}
+
+import ./cli_adapter_fs_lane_request.vibe {
+  adapter_string_to_bytes,
+  cli_adapter_join_alloc_spans,
+  cli_adapter_join_dep_paths,
+  cli_adapter_join_symbol_spans,
+  cli_adapter_join_symbol_spans_with_path,
+  cli_adapter_line_terminated,
+  cli_adapter_parse_int_or,
+  join_binding_occurrences,
+  join_escape_spans,
+  join_lines,
+  own_host_string
+}
+
+/// On a parse/type/codegen error the checker throws a formatted diagnostic
+/// String. Surface it to tooling by writing it to an `<output>.diag` sidecar so
+/// the `vibe` launcher can print a real message instead of an opaque wasm trap.
+/// Returns a non-zero exit code. (#594 usability / docs/internal/project/release-roadmap.md.)
+/// Always strips an unresolved ` [@off=...]` marker -- see strip_off_marker.
+export fn emit_compile_diag(output_path: String, msg: String) -> Int with Fs {
+  Fs::write_file(String::concat(output_path, ".diag"), contents = strip_off_marker(msg))
+  1
+}
+
+// #730 (D-2) / #2829: `vibe hash` — print a contract package's
+// content-addressing hashes. New writes are `pkg:b3:<64hex>` /
+// `ct:b3:<64hex>`. VIBE_HASH_ALGO=sha1 is the legacy-read verifier for
+// historical pins; it is not the default write path.
+export fn adapter_hash(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    let algo = Env::get("VIBE_HASH_ALGO")
+    let (pkg_hash, ct_hash) = if algo == "sha1" {
+      contract_package_hashes_fs_algo(path = input_path, algo = "sha1", checked_error_row = checked_error_row)
+    } else {
+      contract_package_hashes_fs(input_path, checked_error_row = checked_error_row)
+    }
+    Fs::write_file(output_path, contents = "package #\{pkg_hash}\ncontract \{ct_hash}\n")
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #1145 follow-up 3: `vibe hash --write <index.vpkg>` -- computes the
+// same package content hash as VIBE_HASH above and writes the file's full
+// text, with `generated_hash = ` rewritten to the computed pin, to the
+// output path. input_path itself is left untouched (same read-only
+// convention as VIBE_FILL_PINS above); the launcher copies output_path
+// over the real target in place.
+export fn adapter_hash_write(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    let rewritten = write_generated_hash_fs(input_path, checked_error_row = checked_error_row)
+    Fs::write_file(output_path, contents = rewritten)
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #897 (ADR-0070): `vibe check --missing-vpkg <root>` -- recursively scan
+// `input_path` (a directory) for every boundary directory still on the
+// old `index.vibei`/bare `index.vibe` spelling. Writes "ok: none missing"
+// on a clean tree, or the newline-joined list of directories on the same
+// diag sidecar every other check diagnostic uses, matching VIBE_HASH's
+// shape immediately above.
+export fn adapter_missing_vpkg_scan(input_path: String, output_path: String) -> Int with Fs {
+  handle {
+    let missing = find_missing_vpkg_dirs(input_path)
+    if Array::length(missing) == 0 {
+      Fs::write_file(output_path, contents = "ok: no directories missing index.vpkg under \{input_path}\n")
+    } else {
+      Fs::write_file(output_path, contents = String::concat(String::join(missing, sep = "\n"), "\n"))
+    }
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #1145 follow-up 2: `vibe check --deps-missing <root>` -- recursively
+// scan `input_path` for #1128-migrated `index.vpkg` files (ones with a
+// `name = ` directive) whose own production imports reference an
+// external package absent from their `deps` block. Same "ok: none" /
+// newline-joined-list shape as VIBE_MISSING_VPKG_SCAN immediately above.
+export fn adapter_deps_missing_scan(input_path: String, output_path: String) -> Int with Fs + Env {
+  handle {
+    let missing = find_deps_missing(input_path)
+    if Array::length(missing) == 0 {
+      Fs::write_file(output_path, contents = "ok: no missing deps declarations under \{input_path}\n")
+    } else {
+      Fs::write_file(output_path, contents = String::concat(String::join(missing, sep = "\n"), "\n"))
+    }
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #730 (D-3): `vibe fmt` pin insertion — fill unpinned require lines
+// OFFLINE from the workspace store and write the completed source to the
+// output path. Idempotent; pinned form is the canonical form.
+export fn adapter_fill_pins(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    let filled = fill_require_pins_fs_mode(source = Fs::read_file(input_path), repin = Env::get("VIBE_REPIN") == "1", checked_error_row = checked_error_row)
+    Fs::write_file(output_path, contents = filled)
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #732 (Phase F): `vibe publish` semver gate. input = the NEXT contract;
+// VIBE_PUBLISH_PREV / _PREV_VERSION / _VERSION describe the previous
+// release. Writes "ok" on an honest bump; a dishonest claim is a diag.
+export fn adapter_publish_check(input_path: String, output_path: String) -> Int with Fs + Env {
+  handle {
+    let perrors = publish_check_fs(prev_contract_path = Env::get("VIBE_PUBLISH_PREV"), next_contract_path = input_path, prev_version = Env::get("VIBE_PUBLISH_PREV_VERSION"), next_version = Env::get("VIBE_PUBLISH_VERSION"))
+    if Array::length(perrors) > 0 {
+      throw(String::join(perrors, sep = "; "))
+    } else ()
+    Fs::write_file(output_path, contents = "ok\n")
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #594 `vibe normalize`: respell dot calls as `Type::method(recv, ..)` and
+// write the result, every other byte unchanged (#4027). Same (input,
+// output) interface.
+export fn adapter_normalize(input_path: String, output_path: String) -> Int with Exception + Fs {
+  let normalized = normalize_source(Fs::read_file(input_path))
+  Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(normalized))
+  0
+}
+
+// `vibe test --update` (#1061 follow-up, #1235 review): patch a failing
+// inspect() call's stale `content` literal to the actual value diagnosed
+// by a prior run of the SAME test file. VIBE_INSPECT_UPDATE_STDOUT names
+// the file holding that prior run's captured stdout (println's mismatch
+// diagnostic, "inspect mismatch:\n  actual: ...\n  expected: ..."). Writes
+// the ORIGINAL source back unchanged when no recognizable mismatch
+// matches an actual inspect(...) call's content argument -- the caller
+// (runtime/vibe's `test --update` loop) detects "nothing to do" by
+// comparing output_path against input_path, same as VIBE_NORMALIZE's
+// --check above.
+export fn adapter_inspect_update(input_path: String, output_path: String) -> Int with Fs + Env {
+  let src = Fs::read_file(input_path)
+  let captured = Fs::read_file(Env::get("VIBE_INSPECT_UPDATE_STDOUT"))
+  let patched = match compute_updated_source(src = src, captured = captured) {
+    Some(new_src) => new_src,
+    None => src
+  }
+  Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(patched))
+  0
+}
+
+// `vibe type-at`: typed hover (first LSP consumer of real EIdent offsets).
+// VIBE_TYPE_LINE/COL are 1-based (matching offset_to_line_col). Writes the
+// inferred type string of the identifier at that position, or empty when it
+// has no known type. The file is typed with its imports, as `vibe type-at`
+// types it (#3834).
+export fn adapter_type_at(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  let src = Fs::read_file(input_path)
+  let line = cli_adapter_parse_int_or(s = Env::get("VIBE_TYPE_LINE"), default = 1)
+  let col = cli_adapter_parse_int_or(s = Env::get("VIBE_TYPE_COL"), default = 1)
+  let ty = type_at_fs(path = input_path, source = src, line = line, col = col, checked_error_row = checked_error_row)
+  Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(ty)))
+  0
+}
+
+// `vibe doc-at`: Rust-`///`-style doc comment lookup (#854), same
+// VIBE_TYPE_LINE/COL 1-based position convention as VIBE_TYPE_AT. Writes the
+// `///` doc text attached to the identifier's declaration, or empty when
+// there is none (see doc_at.vibe LIMITATION: single-file scope, same as
+// type_at_source/binding_occurrences).
+export fn adapter_doc_at(input_path: String, output_path: String) -> Int with Fs + Env {
+  let src = Fs::read_file(input_path)
+  let line = cli_adapter_parse_int_or(s = Env::get("VIBE_TYPE_LINE"), default = 1)
+  let col = cli_adapter_parse_int_or(s = Env::get("VIBE_TYPE_COL"), default = 1)
+  let doc = doc_at_source(source = src, line = line, col = col)
+  Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(doc)))
+  0
+}
+
+// `vibe binding-at`: AST-accurate binding occurrences (scope-precision rename /
+// references groundwork). VIBE_TYPE_LINE/COL are 1-based. Writes one `START END`
+// line per source span of the identifier under the cursor, or empty when there
+// is no identifier there (see binding_at.vibe LIMITATION: name-based, no
+// shadowing analysis yet).
+export fn adapter_binding_at(input_path: String, output_path: String) -> Int with Fs + Env {
+  let src = Fs::read_file(input_path)
+  let line = cli_adapter_parse_int_or(s = Env::get("VIBE_TYPE_LINE"), default = 1)
+  let col = cli_adapter_parse_int_or(s = Env::get("VIBE_TYPE_COL"), default = 1)
+  let occ = binding_occurrences(source = src, line = line, col = col)
+  Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(join_binding_occurrences(occ))))
+  0
+}
+
+// `vibe symbols`: AST-accurate declaration outline. Writes one
+// `NAME KIND START END` line per declared symbol (KIND = LSP SymbolKind int,
+// START/END = BYTE offsets of the name, 0-based half-open -- ADR-0108, and
+// measured: `main` after two 4-byte emoji reports the byte offset, not the
+// codepoint one), or empty when the file declares none.
+// Powers document-outline / go-to-definition without a text-regex scan.
+//
+// #946: `symbol_spans` throws (e.g. a lexer error on an unsupported
+// character) was never caught here, so a genuine crash and "file declares
+// no symbols" both produced the exact same empty `output_path` — the CLI
+// launcher had no way to tell an editor "the outline failed" from "there's
+// nothing to show". Route a thrown Error to the same `.diag` sidecar
+// convention as VIBE_CHECK_ONLY below: `output_path` itself (the outline
+// wire format LSP clients parse) is untouched on failure, so this can't
+// emit a "plausible but wrong" symbol list.
+//
+// #2381: `VIBE_SYMBOLS_WITH_PATH=1` answers the same question over a whole
+// TREE instead, one `PATH NAME KIND START END [DOC]` per declaration --
+// `input_path` may then be a directory. The launcher turns it on whenever
+// the invocation can produce lines from more than one file (several paths,
+// or a directory) and for an explicit `--with-path`, so the field order a
+// caller sees never depends on how many files happened to match.
+export fn adapter_symbols(input_path: String, output_path: String) -> Int with Fs + Env {
+  handle {
+    if Env::get("VIBE_SYMBOLS_WITH_PATH") == "1" {
+      let (rows, failures) = symbol_spans_fs_report(input_path)
+      Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(cli_adapter_join_symbol_spans_with_path(rows))))
+      // The rows that WERE read still go to stdout; the files that could not
+      // be read go to the same `.diag` sidecar a thrown Error uses, so the
+      // launcher reports them on stderr and exits non-zero. Aborting the
+      // whole sweep at the first bad file would lose the answer the batch
+      // mode exists for -- one unparseable file under `lib/` took the entire
+      // 966-file sweep with it -- and dropping it silently is the partial
+      // inventory that reads as complete.
+      if Array::length(failures) > 0 {
+        let _ = emit_compile_diag(output_path = output_path, msg = String::join(failures, sep = "\n"))
+        ()
+      } else {
+        ()
+      }
+    } else {
+      // #2898: the EXTENSION picks the grammar. A `.vpkg` is the package
+      // contract -- a list of bodyless declarations, and the one file that
+      // IS a package's public API -- so reading it with statement grammar
+      // answered `unexpected token: type` about a file the build accepts.
+      let src = Fs::read_file(input_path)
+      let syms = handle {
+        symbol_spans_with_docs_for_path(path = input_path, source = src)
+      } with { Exception::Throw(msg) => throw(symbol_spans_locate_failure(path = input_path, source = src, msg = msg)) }
+      Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(cli_adapter_join_symbol_spans(syms))))
+    }
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// `vibe escapes` (#1262): the `let mut` bindings that ESCAPE their declaring
+// scope via closure capture -- exactly the ones codegen lowers to a heap ref
+// cell instead of a wasm local, and exactly the ones whose writes are
+// observable from outside the scope that declared them. One
+// `NAME START END` line each (char offsets of the binding's own name);
+// empty output means every `let mut` in the file stays a plain local.
+// A report, not a failure: this changes no typing and is never an error.
+// Same `.diag` sidecar convention as VIBE_SYMBOLS for a lex/parse failure,
+// so "the query broke" stays distinguishable from "nothing escapes".
+//
+// `VIBE_ESCAPES_STRICT=1` (`vibe escapes --strict`) answers the ENFORCEMENT
+// side of the same question instead: the checker's strict predicate, which
+// subtracts binder shadowing (checker/checker_escape.vibe), i.e. the fact
+// `TypeEnv` carries since ADR-0100 (1). The default lane stays the LOWERING
+// answer -- "does codegen box this?" -- and over-reports on purpose. Ask the
+// default one about cost, the strict one about authority.
+export fn adapter_escapes(input_path: String, output_path: String) -> Int with Fs + Env {
+  handle {
+    let src = Fs::read_file(input_path)
+    let esc = if Env::get("VIBE_ESCAPES_STRICT") == "1" {
+      escape_spans_strict(src)
+    } else {
+      escape_spans(src)
+    }
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(join_escape_spans(esc))))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// `vibe rc-classify` / `vibe rc-plan` (issue 1981): the same classifier
+// sets and Perceus plan linked_compile computes after
+// effect_lowering_prelude. Empty output = nothing special. A thrown
+// Error goes to the `.diag` sidecar so "the query broke" stays
+// distinguishable from "no special sets / no actions".
+export fn adapter_rc_classify(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs {
+  handle {
+    let src = Fs::read_file(input_path)
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(rc_classify_source(src, checked_error_row = checked_error_row))))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+export fn adapter_rc_plan(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    let src = Fs::read_file(input_path)
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(rc_plan_source(source = src, fn_filter = Env::get("VIBE_RC_PLAN_FN"), checked_error_row = checked_error_row))))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// `vibe rc-validate` (#3718): every plan above checked against the linear
+// ownership discipline. Empty output = every checked binding balances.
+export fn adapter_rc_validate(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    let src = Fs::read_file(input_path)
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(rc_validate_source(source = src, fn_filter = Env::get("VIBE_RC_VALIDATE_FN"), checked_error_row = checked_error_row))))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// `vibe allocs` (ADR-0091 / #1262): every heap-allocating site, one
+// `FN KIND OFFSET` line each. Empty output means this file allocates
+// nothing -- so a lex/parse failure must NOT come back as empty; it goes to
+// the `.diag` sidecar like every other query here.
+export fn adapter_allocs(input_path: String, output_path: String) -> Int with Fs {
+  handle {
+    let src = Fs::read_file(input_path)
+    Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(cli_adapter_join_alloc_spans(alloc_spans(src)))))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// `vibe deps` (#988): the resolved import closure of `input_path` -- one
+// repo-relative path per line, the entry itself excluded, dependency before
+// dependent. Empty output means the file imports nothing.
+//
+// This is the SAME collection the build performs (collect_source_groups_fs),
+// not a re-derived graph, so it cannot drift from what the compiler actually
+// resolves. It also rides the incremental build's persistent header cache
+// (keyed by path + source fingerprint), so re-asking after an unrelated edit
+// re-parses only the files that changed.
+//
+// An unresolvable import IS an error and goes to the `.diag` sidecar (same
+// convention as VIBE_SYMBOLS), because a caller selecting tests from a
+// truncated dep list would silently under-select.
+//
+// `VIBE_DEPS_DIRECT=1` (`vibe deps --direct`) reports ONE HOP instead: the
+// file's own resolved imports. That is the form a dependency index wants,
+// because its cache invalidation then matches the compiler's own -- a file's
+// direct deps are a function of that file's text alone (which is exactly what
+// load_or_parse_module_header_fs keys its persistent cache on), so editing
+// one file re-queries one file. Transitive closures do not have that
+// property: any edit anywhere in a closure invalidates the whole closure.
+// Callers that want the closure can walk the direct edges themselves.
+export fn adapter_deps(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    if Env::get("VIBE_DEPS_DIRECT") == "1" {
+      // Ingest first, exactly as the collection walk does: a `.vpkg`
+      // contract's imports live in its DESUGARED facade, and a directory
+      // with shared vpkg imports injects them into each member. Reading the
+      // raw bytes instead would under-report both.
+      let raw = Fs::read_file(input_path)
+      let source = ingest_source_text_fs(path = input_path, raw = raw, checked_error_row = checked_error_row)
+      let (deps, _, _) = load_or_parse_module_header_fs(path = input_path, source = source, parse_count = 0, checked_error_row = checked_error_row)
+      Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(join_lines(deps))))
+    } else {
+      let groups = collect_source_groups_fs(input_path, checked_error_row = checked_error_row)
+      Fs::write_bytes(output_path, bytes = adapter_string_to_bytes(cli_adapter_line_terminated(cli_adapter_join_dep_paths(groups = groups, entry_path = input_path))))
+    }
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+// #726: emit the MERGED whole program as source text. `input_path` is an
+// entry file whose imports resolve from the FS; the output is the flat
+// source produced by the real merge machinery (export-rename plan +
+// private namespacing), replacing the Python flattener in
+// scripts/generate_bundle.sh. The flatten step compiles the
+// COMMITTED flat module source with the seed (the same robust single-file
+// lane as stage1) and runs this mode on it — the previous standalone-tool
+// approach FS-compiled the whole 200-file graph with the seed, which hits
+// a deterministic cold-cache OOB inside the FIXED seed binary
+// (build_persistent_sources_cache_text; unreachable in this lane).
+// Adding this adapter -> merge_sources import edge is safe now that the
+// committed bundle is itself merge-built (zero duplicate defs, no
+// first-match roulette to reshuffle).
+// #1633 internal coverage-driver exposure. This is deliberately a separate
+// mode from VIBE_EMIT_MERGED_SOURCE: ordinary flatten output remains byte-
+// for-byte governed by merged_program_source_fs, while this mode appends one
+// driver after resolving its exact-file value imports through the same
+// production rename plan. It is not surfaced as an end-user CLI command.
+export fn adapter_emit_coverage_driver_source(input_path: String, output_path: String, entry_name: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    if Env::get("VIBE_EMIT_MERGED_SOURCE") == "1" {
+      throw("VIBE_EMIT_COVERAGE_DRIVER_SOURCE cannot be combined with VIBE_EMIT_MERGED_SOURCE")
+    } else {
+      ()
+    }
+    let driver_path = own_host_string(Env::get("VIBE_COVERAGE_DRIVER_PATH"))
+    if driver_path == "" {
+      throw("VIBE_EMIT_COVERAGE_DRIVER_SOURCE requires VIBE_COVERAGE_DRIVER_PATH")
+    } else {
+      ()
+    }
+    if entry_name == "" {
+      throw("VIBE_EMIT_COVERAGE_DRIVER_SOURCE requires the driver entry name")
+    } else {
+      ()
+    }
+    let merged_src = coverage_driver_program_source_fs(entry_path = input_path, driver_path = driver_path, checked_error_row = checked_error_row)
+    // Prune before the pinned seed type-checks the result. The full no-DCE
+    // compiler contains intentionally dormant generic scaffolding that is
+    // not a valid standalone program; the driver and every exact target it
+    // reaches remain in the emitted ordinary source.
+    let driver_src = build_module_source_from_source(source = merged_src, entry_name = entry_name)
+    Fs::write_file(output_path, contents = driver_src)
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}
+
+export fn adapter_emit_merged_source(input_path: String, output_path: String, checked_error_row: Bool) -> Int with Fs + Env {
+  handle {
+    let merged_src = merged_program_source_fs(input_path, checked_error_row = checked_error_row)
+    Fs::write_file(output_path, contents = merged_src)
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag(output_path = output_path, msg = msg) }
+}

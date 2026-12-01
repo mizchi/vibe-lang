@@ -14,6 +14,7 @@ def read_source_group(path: str | Path) -> str:
     entry = Path(path).resolve()
     seen: set[Path] = set()
     prefix = _IMPLEMENTATION_PREFIX.get(entry.stem, entry.stem + "_")
+    owned_prefixes = (prefix, "_" + prefix)
 
     def visit(file: Path) -> str:
         if file in seen:
@@ -27,7 +28,7 @@ def read_source_group(path: str | Path) -> str:
                 # Follow explicit local dependencies inside the facade-owned
                 # prefix, including the linked compiler's new phase fragments.
                 # Other groups must not absorb unrelated sibling dependencies.
-                if child.parent == entry.parent and child.suffix == ".vibe" and child.stem.startswith(prefix):
+                if child.parent == entry.parent and child.suffix == ".vibe" and child.stem.startswith(owned_prefixes):
                     children.append(child)
         elif entry.suffix == ".rs" and "mod host_imports;" in entry.read_text():
             children = [file.parent / (name + ".rs") for name in re.findall(r"^mod (\w+);", text, re.M)]
