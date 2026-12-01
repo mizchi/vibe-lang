@@ -109,10 +109,12 @@ echo "source-group-test: ok: an import outside the facade's directory is not sca
 
 reset_tree
 printf '%s\nexport ./user_dispatch_impl.vibe { dispatch }\n' "$marker" > "$G/user_dispatch.vibe"
-printf 'import ./cli_support.vibe { support }\nOWNED_DISPATCH\n' > "$G/user_dispatch_impl.vibe"
+printf 'import ./cli_support.vibe { support }\nimport ./_user_dispatch_private.vibe { helper }\nOWNED_DISPATCH\n' > "$G/user_dispatch_impl.vibe"
 printf 'UNOWNED_DISPATCH_DEPENDENCY\n' > "$G/cli_support.vibe"
+printf 'PRIVATE_DISPATCH_HELPER\n' > "$G/_user_dispatch_private.vibe"
 agree "prefix" "$G/user_dispatch.vibe"
 grep -qF OWNED_DISPATCH "$WORK/vibe.out" || fail "prefix: the facade's own implementation was not read"
+grep -qF PRIVATE_DISPATCH_HELPER "$WORK/vibe.out" || fail "prefix: the facade's private implementation was not read"
 grep -qF UNOWNED_DISPATCH_DEPENDENCY "$WORK/vibe.out" && fail "prefix: a dependency outside the facade's prefix was absorbed"
 echo "source-group-test: ok: a dependency outside the facade's prefix is not absorbed"
 
