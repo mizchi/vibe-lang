@@ -78,6 +78,15 @@ GATE="scripts/check_compile_only_lanes.sh"
 STAGE2="$(resolve_stage2 compile-only-lanes-test "${COMPILE_ONLY_STAGE2:-${VIBE_STAGE2_WASM:-}}")" || exit 1
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/compile_only_lanes_test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+# Isolate each direct positional invocation from the caller's tool selectors.
+selector_order="$(bash "$ROOT_DIR/scripts/adapter_selector_order.sh")"
+[ -n "$selector_order" ] || { echo "check_compile_only_lanes_test: FAIL: adapter_selector_order.sh printed nothing" >&2; exit 1; }
+grep -qx VIBE_FS_COMPILE <<< "$selector_order" || { echo "check_compile_only_lanes_test: FAIL: adapter_selector_order.sh omitted VIBE_FS_COMPILE" >&2; exit 1; }
+selector_clears=()
+while IFS= read -r selector; do
+  selector_clears+=(-u "$selector")
+done <<< "$selector_order"
+
 ART="$TMP/vibe_compile_only.names.wasm"
 bash scripts/build_compile_only.sh --names --out "$ART" --compiler "$STAGE2" >&2
 
@@ -148,11 +157,7 @@ check_leak() { # <source-level name of a forbidden family>
     printf '  acc\n}\n'
   } > "$LEAK_SRC"
   local LEAK="$TMP/$witness.wasm"
-  _selector_order="$(bash "$ROOT_DIR/scripts/adapter_selector_order.sh")"
-  [ -n "$_selector_order" ] || { echo "check_compile_only_lanes_test: FAIL: adapter_selector_order.sh printed nothing" >&2; exit 1; }
-  echo "$_selector_order" | tr ' ' '\n' | grep -qx VIBE_FS_COMPILE \
-    || { echo "check_compile_only_lanes_test: FAIL: adapter_selector_order.sh omitted VIBE_FS_COMPILE" >&2; exit 1; }
-  env $(printf '%s\n' $_selector_order | sed 's/^/-u /' | tr '\n' ' ') \
+  env "${selector_clears[@]}" \
     -u VIBE_RC VIBE_WASM_NAMES=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_FS_COMPILE=1 VIBE_IMPORT_ABI=raw \
     bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$STAGE2" "$LEAK_SRC" "$LEAK" main >"$TMP/leak.build.log" 2>&1 || true
   [ -s "$LEAK" ] || { echo "check_compile_only_lanes_test: FAIL (leak): probe did not compile" >&2; cat "$LEAK.diag" >&2 2>/dev/null; exit 1; }
@@ -204,8 +209,7 @@ check_lost() {
     done
     printf '  acc\n}\n'
   } > "$SRC"
-  _selector_order="$(bash "$ROOT_DIR/scripts/adapter_selector_order.sh")"
-  env $(printf '%s\n' $_selector_order | sed 's/^/-u /' | tr '\n' ' ') \
+  env "${selector_clears[@]}" \
     -u VIBE_RC VIBE_WASM_NAMES=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_FS_COMPILE=1 VIBE_IMPORT_ABI=raw \
     bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$STAGE2" "$SRC" "$OUT" main >"$TMP/lost.build.log" 2>&1 || true
   [ -s "$OUT" ] || { echo "check_compile_only_lanes_test: FAIL (lost): probe did not compile" >&2; exit 1; }
@@ -233,7 +237,7 @@ export fn answer(x: Int) -> Int {
 }
 VIBE
 printf 'answer 12 33 39 The document text.\n' > "$TMP/expected-symbols"
-env VIBE_SYMBOLS=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
+env "${selector_clears[@]}" VIBE_SYMBOLS=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
   bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$STAGE2" \
   "$TMP/symbols.vibe" "$TMP/positional-symbols" answer >/dev/null
 VIBE_HASH=1 VIBE_BUILD_COMPONENT=1 VIBE_RUNNER="$ROOT_DIR/scripts/viberun_node.sh" VIBE_CLI_WASM="$STAGE2" \
@@ -259,8 +263,7 @@ expect_fail input_trace "VIBE_ARTIFACT_INPUT_TRACE_OUT was ACCEPTED" --artifact 
 # compiles the real one.
 compile_mutant() { # <label> <module source> <out.wasm>
   local label="$1" src="$2" out="$3"
-  _selector_order="$(bash "$ROOT_DIR/scripts/adapter_selector_order.sh")"
-  env $(printf '%s\n' $_selector_order | sed 's/^/-u /' | tr '\n' ' ') \
+  env "${selector_clears[@]}" \
     VIBE_RC=0 VIBE_INTERNAL_TRUSTED_SOURCE=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
     VIBE_WASM_PRE_GROW_PAGES=0 VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE=1 VIBE_SKIP_RUN_INIT=1 \
     VIBE_NODE_WASM_FLAGS="--experimental-wasm-exnref --stack-size=131072" \
