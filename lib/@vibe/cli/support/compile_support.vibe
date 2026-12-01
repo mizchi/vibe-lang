@@ -1,3 +1,7 @@
+import @vibe/compiler/config {
+  TargetCfg, target_cfg_ambient, target_cfg_flags
+}
+
 //# Imports
 
 import @vibe/core {
@@ -20,7 +24,7 @@ import @vibe/compiler/cache {
 }
 
 import @vibe/compiler/checker {
-  collect_builtin_shadowing_names, detect_redundant_namespace_imports, detect_top_level_let_star, detect_unreachable_match_arms
+  collect_builtin_shadowing_names, detect_redundant_namespace_imports, detect_top_level_let_star, detect_unreachable_match_arms_with_cfg
 }
 
 import @vibe/compiler/contract {
@@ -28,7 +32,7 @@ import @vibe/compiler/contract {
 }
 
 import @vibe/compiler/entry/compiler/file_compile {
-  check_file_fs_mode_from_source_groups,
+  check_file_fs_mode_from_source_groups_with_config,
   compile_file_fs_mode,
   compile_file_fs_mode_cached,
   compile_file_fs_mode_cached_profiled,
@@ -37,9 +41,10 @@ import @vibe/compiler/entry/compiler/file_compile {
 
 import @vibe/compiler/loader {
   collect_source_groups_fs,
-  ingest_source_text_fs,
+  collect_source_groups_fs_with_config,
+  ingest_source_text_fs_with_config,
   ingestion_pipeline_telemetry_add,
-  parse_program_located_shared,
+  parse_program_located_shared_with_config,
   unstable_candidates,
   unstable_candidates_reset
 }
@@ -64,7 +69,7 @@ import @vibe/compiler/entry/source_compile/wasi_only {
 }
 
 import @vibe/compiler/runtime {
-  db_new
+  checked_warning_stmts_with_cfg, db_new, unstable_import_diagnostics_with_cfg
 }
 
 // #946(3,4): `vibe check` runs this same inline-wasm codegen validation (lane
@@ -81,7 +86,6 @@ import @vibe/compiler/runtime {
 // test_located_diagnostics.sh).
 import @vibe/compiler/runtime {
   check_inline_wasm_fns,
-  checked_warning_stmts,
   locate_type_error,
   locate_type_error_lines_except_paths,
   unstable_import_diagnostics,
@@ -108,7 +112,7 @@ import @vibe/compiler/query {
 // is one-error-at-a-time; `vibe diagnostics` is the multi-diagnostic surface
 // — collect_all_diagnostics already uses this same recovering parser).
 import @vibe/compiler/syntax {
-  Token, lex_with_offsets_recovering, offset_to_line_col, parse_program_recovering, token_to_string
+  Token, lex_with_offsets_recovering, offset_to_line_col, parse_program_recovering_with_cfg, token_to_string
 }
 
 //# Functions
@@ -822,6 +826,10 @@ export fn check_linked_file(_ input_path: String, checked_error_row: Bool) -> In
 /// containing a TAB parses as too many fields -- #1712). Collecting once keeps
 /// this lane off that latent bug entirely.
 export fn check_linked_file_source_groups(_ input_path: String, checked_error_row: Bool) -> Array[(String, Array[(String, String)])] with Env + Exception + Fs {
+  check_linked_file_source_groups_with_config(input_path, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_linked_file_source_groups_with_config(_ input_path: String, cfg: TargetCfg, checked_error_row: Bool) -> Array[(String, Array[(String, String)])] with Env + Exception + Fs {
   // #946(3): parse the entry file OURSELVES first (located + recovering —
   // see the import comment above) so a parse error is reported with an exact
   // `line:col` before any other check runs.
@@ -847,7 +855,7 @@ export fn check_linked_file_source_groups(_ input_path: String, checked_error_ro
   // the diagnostics this pre-parse exists to locate exactly.
   let raw_entry_source = cache_read_source_fs(input_path)
   let entry_source = if is_contract_ext(input_path) {
-    ingest_source_text_fs(path = input_path, raw = raw_entry_source, checked_error_row = checked_error_row)
+    ingest_source_text_fs_with_config(path = input_path, raw = raw_entry_source, cfg = cfg, checked_error_row = checked_error_row)
   } else {
     let (_, pin_blanked) = extract_require_pins(raw_entry_source)
     pin_blanked
@@ -873,7 +881,7 @@ export fn check_linked_file_source_groups(_ input_path: String, checked_error_ro
     ()
   }
   ingestion_pipeline_telemetry_add(index = 14, amount = 1)
-  let (entry_stmts, parse_diags) = parse_program_recovering(tokens = tokens, starts = starts, source = entry_source)
+  let (entry_stmts, parse_diags) = parse_program_recovering_with_cfg(tokens = tokens, starts = starts, source = entry_source, cfg_flags = target_cfg_flags(cfg))
   if Array::length(parse_diags) > 0 {
     // Each is already a full `line L:col C: msg` string (see the import
     // comment above). Report ALL of them, one per line.
@@ -893,7 +901,7 @@ export fn check_linked_file_source_groups(_ input_path: String, checked_error_ro
   // Capture one grouped-source snapshot and pass that exact value through the
   // failing check and culprit ownership proof. Recollecting after Throw would
   // reintroduce #1596's concurrent-edit TOCTOU.
-  let source_groups = collect_source_groups_fs(input_path, checked_error_row = checked_error_row)
+  let source_groups = collect_source_groups_fs_with_config(input_path, cfg = cfg, checked_error_row = checked_error_row)
   let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_loader")
   // #946 P1 (Codex, PR #1006): the type-check itself must go through
   // check_file_fs_mode (the fs-mode source-group + db_typecheck_fs pipeline
@@ -910,7 +918,7 @@ export fn check_linked_file_source_groups(_ input_path: String, checked_error_ro
   // an imported file too) are now built from `source_groups` as well — see
   // `resolved_dep_members`. That scan is independent of type information.
   handle {
-    let _ = check_file_fs_mode_from_source_groups(entry_path = input_path, source_groups = source_groups, checked_error_row = checked_error_row)
+    let _ = check_file_fs_mode_from_source_groups_with_config(entry_path = input_path, source_groups = source_groups, cfg = cfg, checked_error_row = checked_error_row)
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_fs_mode")
     // #1262 follow-up: parse the dependency sources the LOADER resolved
     // (`source_groups`, captured above) instead of re-resolving them. The old
@@ -932,7 +940,7 @@ export fn check_linked_file_source_groups(_ input_path: String, checked_error_ro
       // lib/@vibe/cli/entry.vibe` needed -- and the bump heap never gives it
       // back. The memo hands out a fresh top-level array, so appending to
       // it below writes to nothing the memo shares.
-      append_stmt_array(dst = stmts, src = parse_program_located_shared(path = dep_path, source = dep_source))
+      append_stmt_array(dst = stmts, src = parse_program_located_shared_with_config(path = dep_path, source = dep_source, cfg = cfg))
       dsi = dsi + 1
     }
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_dep_reparse")
@@ -1017,7 +1025,7 @@ export fn check_linked_file_source_groups(_ input_path: String, checked_error_ro
                 // checked_entry_source does -- re-ingest and require an
                 // exact match -- and drop the candidate (not an owner) when
                 // they cannot be verified.
-                match owner_locating_source(path = mpath, source = msource, checked_error_row = checked_error_row) {
+                match owner_locating_source(path = mpath, source = msource, cfg = cfg, checked_error_row = checked_error_row) {
                   Some(mlocating) => if missing_show_source_owns(source = mlocating, msg = msg) {
                     owners = owners + 1
                     owner_path = mpath
@@ -1286,13 +1294,13 @@ fn missing_show_source_owns(source: String, msg: String) -> Bool {
 /// there past the prepended block (`loader_physical_located`). Before, the
 /// PHYSICAL text was returned and read at the INGESTED offset, a block's
 /// length away from the byte the offset names.
-fn owner_locating_source(path: String, source: String, checked_error_row: Bool) -> Option[String] with Env + Exception + Fs {
+fn owner_locating_source(path: String, source: String, cfg: TargetCfg, checked_error_row: Bool) -> Option[String] with Env + Exception + Fs {
   if loader_prepended_prefix_bytes(source) > 0 {
     Some(source)
   } else if String::starts_with(source, prefix = vpkg_shared_import_marker) || String::starts_with(source, prefix = contract_facade_marker) {
     if Fs::exists(path) {
       let physical = cache_read_source_fs(path)
-      if source == ingest_source_text_fs(path = path, raw = physical, checked_error_row = checked_error_row) {
+      if source == ingest_source_text_fs_with_config(path = path, raw = physical, cfg = cfg, checked_error_row = checked_error_row) {
         Some(physical)
       } else {
         None
@@ -1331,7 +1339,7 @@ fn checked_entry_snapshot(input_path: String, source_groups: Array[(String, Arra
   }
 }
 
-fn checked_entry_source(input_path: String, source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Option[String] with Env + Exception + Fs {
+fn checked_entry_source(input_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Option[String] with Env + Exception + Fs {
   match checked_entry_snapshot(input_path = input_path, source_groups = source_groups) {
     Some(source) => if String::starts_with(source, prefix = vpkg_shared_import_marker) || String::starts_with(source, prefix = contract_facade_marker) {
       // The loader prepends inherited `.vpkg` imports or replaces a contract
@@ -1341,7 +1349,7 @@ fn checked_entry_source(input_path: String, source_groups: Array[(String, Array[
       // a suffix comparison would accept a file whose leading bytes changed.
       if Fs::exists(input_path) {
         let physical = cache_read_source_fs(input_path)
-        if source == ingest_source_text_fs(path = input_path, raw = physical, checked_error_row = checked_error_row) {
+        if source == ingest_source_text_fs_with_config(path = input_path, raw = physical, cfg = cfg, checked_error_row = checked_error_row) {
           Some(physical)
         } else {
           None
@@ -1409,6 +1417,10 @@ export fn unstable_surface_diagnostics(input_path: String, source: String) -> Ar
 /// point even when that file is a dependency the reader did not write --
 /// `VIBE_UNSTABLE=1` stays the escape hatch either way.
 export fn check_unstable_surface_warnings_from_closure() -> Array[String] with Exception + Fs {
+  check_unstable_surface_warnings_from_closure_with_config(cfg = target_cfg_ambient())
+}
+
+export fn check_unstable_surface_warnings_from_closure_with_config(cfg: TargetCfg) -> Array[String] with Exception + Fs {
   let out = array_empty()
   let seen: Array[String] = array_empty()
   let candidates = unstable_candidates()
@@ -1419,7 +1431,7 @@ export fn check_unstable_surface_warnings_from_closure() -> Array[String] with E
       Fs::read_file(path)
     } with { Exception::Throw(_) => ingested }
     let diags = handle {
-      unstable_surface_diagnostics_located(input_path = path, detected = ingested, located = located)
+      unstable_import_diagnostics_with_cfg(input_path = path, detected = ingested, located = located, flags = target_cfg_flags(cfg))
     } with { Exception::Throw(_) => array_empty() }
     let mut j = 0
     while j < Array::length(diags) {
@@ -1467,8 +1479,12 @@ export fn unstable_closure_reset() -> Unit {
 }
 
 export fn check_unstable_surface_warnings_from_path(_ input_path: String, checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
+  check_unstable_surface_warnings_from_path_with_config(input_path, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_unstable_surface_warnings_from_path_with_config(_ input_path: String, cfg: TargetCfg, checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
   handle {
-    unstable_surface_diagnostics_located(input_path = input_path, detected = ingest_source_text_fs(path = input_path, raw = Fs::read_file(input_path), checked_error_row = checked_error_row), located = Fs::read_file(input_path))
+    unstable_import_diagnostics_with_cfg(input_path = input_path, detected = ingest_source_text_fs_with_config(path = input_path, raw = Fs::read_file(input_path), cfg = cfg, checked_error_row = checked_error_row), located = Fs::read_file(input_path), flags = target_cfg_flags(cfg))
   } with {
     // An unreadable or uningestable entry is the compile's error to report, in
     // its own words.
@@ -1480,11 +1496,15 @@ export fn check_unstable_surface_warnings_from_path(_ input_path: String, checke
 /// by the successful linked check. Missing or duplicate entry identity is
 /// fail-closed: no warning is safer than describing unchecked contents.
 export fn check_redundant_import_warnings_from_source_groups(input_path: String, source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
-  let source = match checked_entry_source(input_path = input_path, source_groups = source_groups, checked_error_row = checked_error_row) {
+  check_redundant_import_warnings_from_source_groups_with_config(input_path = input_path, source_groups = source_groups, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_redundant_import_warnings_from_source_groups_with_config(input_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
+  let source = match checked_entry_source(input_path = input_path, source_groups = source_groups, cfg = cfg, checked_error_row = checked_error_row) {
     Some(snapshot) => snapshot,
     None => return array_empty()
   }
-  match checked_warning_stmts(input_path = input_path, source = source) {
+  match checked_warning_stmts_with_cfg(input_path = input_path, source = source, flags = target_cfg_flags(cfg)) {
     Some(stmts) => {
       let rows = detect_redundant_namespace_imports(stmts)
       let out = array_empty()
@@ -1504,11 +1524,15 @@ export fn check_redundant_import_warnings_from_source_groups(input_path: String,
 /// one spelling. Same snapshot discipline as the redundant-import warnings:
 /// entry file only, fail-closed when the checked snapshot cannot be located.
 export fn check_let_star_warnings_from_source_groups(input_path: String, source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
-  let source = match checked_entry_source(input_path = input_path, source_groups = source_groups, checked_error_row = checked_error_row) {
+  check_let_star_warnings_from_source_groups_with_config(input_path = input_path, source_groups = source_groups, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_let_star_warnings_from_source_groups_with_config(input_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
+  let source = match checked_entry_source(input_path = input_path, source_groups = source_groups, cfg = cfg, checked_error_row = checked_error_row) {
     Some(snapshot) => snapshot,
     None => return array_empty()
   }
-  match checked_warning_stmts(input_path = input_path, source = source) {
+  match checked_warning_stmts_with_cfg(input_path = input_path, source = source, flags = target_cfg_flags(cfg)) {
     Some(stmts) => {
       let rows = detect_top_level_let_star(stmts)
       let out = array_empty()
@@ -1527,14 +1551,18 @@ export fn check_let_star_warnings_from_source_groups(input_path: String, source_
 /// #3549: a `match` arm an earlier arm already covers never runs. Entry
 /// file only, from the checked snapshot, like the `let*` warning above.
 export fn check_unreachable_arm_warnings_from_source_groups(input_path: String, source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
-  let source = match checked_entry_source(input_path = input_path, source_groups = source_groups, checked_error_row = checked_error_row) {
+  check_unreachable_arm_warnings_from_source_groups_with_config(input_path = input_path, source_groups = source_groups, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_unreachable_arm_warnings_from_source_groups_with_config(input_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
+  let source = match checked_entry_source(input_path = input_path, source_groups = source_groups, cfg = cfg, checked_error_row = checked_error_row) {
     Some(snapshot) => snapshot,
     None => return array_empty()
   }
   if is_contract_ext(input_path) {
     array_empty()
   } else {
-    let rows = detect_unreachable_match_arms(source)
+    let rows = detect_unreachable_match_arms_with_cfg(source, cfg_flags = target_cfg_flags(cfg))
     let out = array_empty()
     let mut i = 0
     while i < Array::length(rows) {
@@ -1578,8 +1606,8 @@ export fn check_unreachable_arm_warnings_from_source_groups(input_path: String, 
 /// `label` is empty for the entry (its own warnings need no path prefix, like
 /// every other warning this lane emits) and the owning path otherwise, so a
 /// dependency's row says which file to edit.
-fn append_builtin_shadowing_warnings(out: Array[String], path: String, source: String, label: String) -> Unit with Exception {
-  let stmts = match closure_warning_stmts(path = path, source = source) {
+fn append_builtin_shadowing_warnings(out: Array[String], path: String, source: String, label: String, cfg: TargetCfg) -> Unit with Exception {
+  let stmts = match closure_warning_stmts(path = path, source = source, cfg = cfg) {
     Some(parsed) => parsed,
     None => return ()
   }
@@ -1617,17 +1645,21 @@ fn append_builtin_shadowing_warnings(out: Array[String], path: String, source: S
 /// again -- 359 MB on `lib/@vibe/cli/entry.vibe`, the phase that pushed a cold
 /// check past the wasm32 ceiling. A source that does not parse answers None,
 /// as `checked_warning_stmts` does.
-fn closure_warning_stmts(path: String, source: String) -> Option[Array[Stmt]] with Exception {
+fn closure_warning_stmts(path: String, source: String, cfg: TargetCfg) -> Option[Array[Stmt]] with Exception {
   if is_contract_ext(path) {
-    checked_warning_stmts(input_path = path, source = source)
+    checked_warning_stmts_with_cfg(input_path = path, source = source, flags = target_cfg_flags(cfg))
   } else {
     handle {
-      Some(parse_program_located_shared(path = path, source = source))
+      Some(parse_program_located_shared_with_config(path = path, source = source, cfg = cfg))
     } with { Exception::Throw(_) => None }
   }
 }
 
 export fn check_builtin_shadowing_warnings_from_source_groups(input_path: String, source_groups: Array[(String, Array[(String, String)])]) -> Array[String] with Exception + Fs {
+  check_builtin_shadowing_warnings_from_source_groups_with_config(input_path = input_path, source_groups = source_groups, cfg = target_cfg_ambient())
+}
+
+export fn check_builtin_shadowing_warnings_from_source_groups_with_config(input_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg) -> Array[String] with Exception + Fs {
   let out = array_empty()
   // #2628 review: the WHOLE closure, not just the entry.
   //
@@ -1655,7 +1687,7 @@ export fn check_builtin_shadowing_warnings_from_source_groups(input_path: String
           ""
         } else {
           path
-        })
+        }, cfg = cfg)
       }
       mi = mi + 1
     }
@@ -1681,12 +1713,16 @@ fn str_array_contains_path(arr: Array[String], value: String) -> Bool {
 /// The same warnings, from source groups the caller already has. `vibe check`
 /// uses this form so the whole lane collects exactly once.
 export fn check_deprecated_warnings_from_source_groups(input_path: String, source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
-  let entry_source = match checked_entry_source(input_path = input_path, source_groups = source_groups, checked_error_row = checked_error_row) {
+  check_deprecated_warnings_from_source_groups_with_config(input_path = input_path, source_groups = source_groups, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn check_deprecated_warnings_from_source_groups_with_config(input_path: String, source_groups: Array[(String, Array[(String, String)])], cfg: TargetCfg, checked_error_row: Bool) -> Array[String] with Env + Exception + Fs {
+  let entry_source = match checked_entry_source(input_path = input_path, source_groups = source_groups, cfg = cfg, checked_error_row = checked_error_row) {
     Some(snapshot) => snapshot,
     None => return array_empty()
   }
   ingestion_pipeline_telemetry_add(index = 17, amount = 1)
-  let entry_stmts = match checked_warning_stmts(input_path = input_path, source = entry_source) {
+  let entry_stmts = match checked_warning_stmts_with_cfg(input_path = input_path, source = entry_source, flags = target_cfg_flags(cfg)) {
     Some(stmts) => stmts,
     None => return array_empty()
   }

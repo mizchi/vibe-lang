@@ -1,3 +1,7 @@
+import @vibe/compiler/config {
+  TargetCfg, target_cfg_ambient
+}
+
 // User-facing CLI command dispatch and query arguments.
 
 import @vibe/compiler/cache {
@@ -36,7 +40,7 @@ import @vibe/compiler/normalize {
 
 import @vibe/compiler/runtime {
   collect_all_diagnostics_with_unstable_for_path,
-  incremental_invalidation_trace_json,
+  incremental_invalidation_trace_json_with_config,
   incremental_typecheck_telemetry_json,
   set_experimental_typing_dependency_env_reuse_enabled,
   set_incremental_interface_trace_enabled,
@@ -78,12 +82,12 @@ import @vibe/compiler/syntax {
 }
 
 import @vibe/cli/support {
-  check_builtin_shadowing_warnings_from_source_groups,
-  check_deprecated_warnings_from_source_groups,
-  check_let_star_warnings_from_source_groups,
-  check_linked_file_source_groups,
-  check_redundant_import_warnings_from_source_groups,
-  check_unreachable_arm_warnings_from_source_groups,
+  check_builtin_shadowing_warnings_from_source_groups_with_config,
+  check_deprecated_warnings_from_source_groups_with_config,
+  check_let_star_warnings_from_source_groups_with_config,
+  check_linked_file_source_groups_with_config,
+  check_redundant_import_warnings_from_source_groups_with_config,
+  check_unreachable_arm_warnings_from_source_groups_with_config,
   command_component_compile_mode,
   command_component_entry,
   finalize_thrown_diagnostic,
@@ -142,8 +146,9 @@ import ./plans.vibe {
   path_has_suffix,
   print_text,
   program_parses,
-  reject_unstable_closure_surface,
+  reject_unstable_closure_surface_with_config,
   reject_unstable_entry_surface,
+  reject_unstable_entry_surface_with_config,
   resolve_user_build_output,
   rewrite_user_argv,
   selfhost_cli_user_bench_args,
@@ -159,7 +164,7 @@ import ./plans.vibe {
   unstable_opt_in,
   user_artifact_backend_kind,
   user_check_scan,
-  user_check_single,
+  user_check_single_with_config,
   user_dispatch_parse_int_or,
   write_host_action,
   write_user_executable,
@@ -236,7 +241,7 @@ fn write_warning_rows(_ rows: Array[String]) -> Unit with Stderr {
 /// ADR-0068 applies as on every artifact path: the closure gate is asked after
 /// the walk, so a program the build refuses for an unstable import is reported
 /// by `vibe check` too rather than answered clean.
-fn user_check_linked(src: String, checked_error_row: Bool) -> Int with Exception + Fs + Env + Stderr {
+fn user_check_linked(src: String, cfg: TargetCfg, checked_error_row: Bool) -> Int with Exception + Fs + Env + Stderr {
   if !Fs::exists(src) {
     throw(String::concat("not found: ", src))
   } else {
@@ -274,9 +279,9 @@ fn user_check_linked(src: String, checked_error_row: Bool) -> Int with Exception
     set_ingestion_fingerprint_telemetry_enabled(ingestion_out != "")
     set_ingestion_pipeline_telemetry_enabled(pipeline_out != "")
     set_incremental_interface_trace_enabled(trace_out != "")
-    reject_unstable_entry_surface(src, checked_error_row = checked_error_row)
+    reject_unstable_entry_surface_with_config(src, cfg = cfg, checked_error_row = checked_error_row)
     unstable_closure_reset()
-    let groups = check_linked_file_source_groups(src, checked_error_row = checked_error_row)
+    let groups = check_linked_file_source_groups_with_config(src, cfg = cfg, checked_error_row = checked_error_row)
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_groups_done")
     if telemetry_out != "" {
       Fs::write_file(telemetry_out, contents = incremental_typecheck_telemetry_json())
@@ -284,7 +289,7 @@ fn user_check_linked(src: String, checked_error_row: Bool) -> Int with Exception
       ()
     }
     if trace_out != "" {
-      Fs::write_file(trace_out, contents = incremental_invalidation_trace_json(entry_path = src, run_nonce = trace_nonce, checked_error_row = checked_error_row))
+      Fs::write_file(trace_out, contents = incremental_invalidation_trace_json_with_config(entry_path = src, run_nonce = trace_nonce, cfg = cfg, checked_error_row = checked_error_row))
     } else {
       ()
     }
@@ -293,16 +298,16 @@ fn user_check_linked(src: String, checked_error_row: Bool) -> Int with Exception
     } else {
       ()
     }
-    reject_unstable_closure_surface()
+    reject_unstable_closure_surface_with_config(cfg = cfg)
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_unstable_done")
-    write_warning_rows(check_deprecated_warnings_from_source_groups(input_path = src, source_groups = groups, checked_error_row = checked_error_row))
+    write_warning_rows(check_deprecated_warnings_from_source_groups_with_config(input_path = src, source_groups = groups, cfg = cfg, checked_error_row = checked_error_row))
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_warn_deprecated")
-    write_warning_rows(check_redundant_import_warnings_from_source_groups(input_path = src, source_groups = groups, checked_error_row = checked_error_row))
+    write_warning_rows(check_redundant_import_warnings_from_source_groups_with_config(input_path = src, source_groups = groups, cfg = cfg, checked_error_row = checked_error_row))
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_warn_redundant")
-    write_warning_rows(check_let_star_warnings_from_source_groups(input_path = src, source_groups = groups, checked_error_row = checked_error_row))
+    write_warning_rows(check_let_star_warnings_from_source_groups_with_config(input_path = src, source_groups = groups, cfg = cfg, checked_error_row = checked_error_row))
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_warn_letstar")
-    write_warning_rows(check_unreachable_arm_warnings_from_source_groups(input_path = src, source_groups = groups, checked_error_row = checked_error_row))
-    write_warning_rows(check_builtin_shadowing_warnings_from_source_groups(input_path = src, source_groups = groups))
+    write_warning_rows(check_unreachable_arm_warnings_from_source_groups_with_config(input_path = src, source_groups = groups, cfg = cfg, checked_error_row = checked_error_row))
+    write_warning_rows(check_builtin_shadowing_warnings_from_source_groups_with_config(input_path = src, source_groups = groups, cfg = cfg))
     let _ = Env::get("VIBE_PROFILE_MEMORY_MARK:check_warn_shadow")
     // Published strictly after the check has been answered: a failure above
     // leaves no pipeline sidecar looking like a successful observation.
@@ -320,13 +325,13 @@ fn user_check_linked(src: String, checked_error_row: Bool) -> Int with Exception
 /// check runs under a handler here and the raised text becomes the array's
 /// one entry; a clean file yields `[]` and exit 0. `not found` stays an
 /// exception -- a usage error is not a diagnostic about the file's contents.
-fn user_check_linked_json(src: String, checked_error_row: Bool) -> Int with Exception + Fs + Env + Console + Stderr {
+fn user_check_linked_json(src: String, cfg: TargetCfg, checked_error_row: Bool) -> Int with Exception + Fs + Env + Console + Stderr {
   if !Fs::exists(src) {
     throw(String::concat("not found: ", src))
   } else {
     let text = Fs::read_file(src)
     let errors = handle {
-      let _ = user_check_linked(src = src, checked_error_row = checked_error_row)
+      let _ = user_check_linked(src = src, cfg = cfg, checked_error_row = checked_error_row)
       let empty: Array[String] = []
       empty
     } with { Exception::Throw(message) => {
@@ -417,13 +422,27 @@ fn write_check_profiles(tsv_path: String, callstack_path: String, elapsed_us: In
   }
 }
 
-fn selfhost_cli_user_check_args(_ args: Array[String], checked_error_row: Bool) -> Int with Exception + Fs + Env + Console + Stderr + Process + Profiler {
-  let mut prove = false
+export fn user_check_special_mode(_ args: Array[String]) -> String {
+  let mut mode = ""
+  for arg in args {
+    if arg == "--prove" {
+      return "--prove"
+    } else if arg == "--missing-vpkg" {
+      mode = arg
+    } else if arg == "--deps-missing" && mode == "" {
+      mode = arg
+    } else {
+      ()
+    }
+  }
+  mode
+}
+
+export fn selfhost_cli_user_check_args(_ args: Array[String], cfg: TargetCfg, checked_error_row: Bool) -> Int with Exception + Fs + Env + Console + Stderr + Process + Profiler {
+  let mode = user_check_special_mode(args)
   let mut solver = ""
   for a in args {
-    if a == "--prove" {
-      prove = true
-    } else if String::starts_with(a, prefix = "--solver=") {
+    if String::starts_with(a, prefix = "--solver=") {
       solver = String::substring(a, start = 9, end = String::length(a))
     } else if a == "--solver" {
       throw("check: write the solver as `--solver=z3`, `--solver=wasm` or `--solver=auto`")
@@ -431,7 +450,7 @@ fn selfhost_cli_user_check_args(_ args: Array[String], checked_error_row: Bool) 
       ()
     }
   }
-  if prove {
+  if mode == "--prove" {
     let (_, single, json) = parse_user_check_args(args)
     if single {
       throw("check --prove: `--single-file` does not apply to `--prove`, which already reads each file on its own; drop it")
@@ -448,23 +467,9 @@ fn selfhost_cli_user_check_args(_ args: Array[String], checked_error_row: Bool) 
   } else {
     ()
   }
-  let mut missing_vpkg = false
-  let mut deps_missing = false
-  let mut i = 1
-  while i < Array::length(args) {
-    let arg = Array::get(args, at = i)
-    if arg == "--missing-vpkg" {
-      missing_vpkg = true
-    } else if arg == "--deps-missing" {
-      deps_missing = true
-    } else {
-      ()
-    }
-    i = i + 1
-  }
-  if missing_vpkg || deps_missing {
+  if mode != "" {
     let (root, _, _) = parse_user_check_args(args)
-    user_check_scan(root = root, missing_vpkg = missing_vpkg)
+    user_check_scan(root = root, missing_vpkg = mode == "--missing-vpkg")
   } else {
     let (_, single, json) = parse_user_check_args(args)
     let paths = user_check_paths(args)
@@ -495,11 +500,11 @@ fn selfhost_cli_user_check_args(_ args: Array[String], checked_error_row: Bool) 
       let src = Array::get(paths, at = ci)
       let file_code = handle {
         if single {
-          user_check_single(src = src, json = json, checked_error_row = checked_error_row)
+          user_check_single_with_config(src = src, json = json, cfg = cfg, checked_error_row = checked_error_row)
         } else if json {
-          user_check_linked_json(src = src, checked_error_row = checked_error_row)
+          user_check_linked_json(src = src, cfg = cfg, checked_error_row = checked_error_row)
         } else {
-          user_check_linked(src = src, checked_error_row = checked_error_row)
+          user_check_linked(src = src, cfg = cfg, checked_error_row = checked_error_row)
         }
       } with { Exception::Throw(e) => {
         print(line_terminated(format_check_report(e)))
@@ -1865,7 +1870,7 @@ export fn selfhost_cli_user_dispatch_args(_ args: Array[String], checked_error_r
     Array::get(argv, at = 0)
   }
   match first {
-    "check" => selfhost_cli_user_check_args(argv, checked_error_row = checked_error_row),
+    "check" => selfhost_cli_user_check_args(argv, cfg = target_cfg_ambient(), checked_error_row = checked_error_row),
     "compile" => selfhost_cli_user_compile_args(argv, checked_error_row = checked_error_row),
     "build" => selfhost_cli_user_compile_args(argv, checked_error_row = checked_error_row),
     "fmt" => selfhost_cli_user_fmt_args(argv, checked_error_row = checked_error_row),

@@ -618,12 +618,16 @@ fn incremental_trace_json_string(_ text: String) -> String {
 /// This function is called only after a successful check; a missing per-module
 /// observation throws rather than emitting a partial or stale sidecar.
 export fn incremental_invalidation_trace_json(entry_path: String, run_nonce: String, checked_error_row: Bool) -> String with Env + Exception + Fs {
+  incremental_invalidation_trace_json_with_config(entry_path = entry_path, run_nonce = run_nonce, cfg = target_cfg_ambient(), checked_error_row = checked_error_row)
+}
+
+export fn incremental_invalidation_trace_json_with_config(entry_path: String, run_nonce: String, cfg: TargetCfg, checked_error_row: Bool) -> String with Env + Exception + Fs {
   if String::length(run_nonce) == 0 {
     throw("incremental invalidation trace requires a non-empty run nonce")
   } else {
     ()
   }
-  let (paths, _ranks, deps_by_module, sources) = module_plan_data_fs(entry_path, checked_error_row = checked_error_row)
+  let (paths, _ranks, deps_by_module, sources) = module_plan_data_fs_with_config(entry_path, cfg = cfg, checked_error_row = checked_error_row)
   let out = StringBuilder::new()
   StringBuilder::push(out, value = "{\"schema\":6,\"run_nonce\":")
   StringBuilder::push(out, value = incremental_trace_json_string(run_nonce))
@@ -658,7 +662,7 @@ export fn incremental_invalidation_trace_json(entry_path: String, run_nonce: Str
     let source = Array::get(sources, at = i)
     StringBuilder::push(out, value = incremental_trace_json_string(compact_string_fingerprint(source)))
     StringBuilder::push(out, value = ",\"source_fingerprint_kind\":\"compact_string_fingerprint(ingested_source)\",\"implementation_fingerprint\":")
-    StringBuilder::push(out, value = incremental_trace_json_string(incremental_implementation_identity(source)))
+    StringBuilder::push(out, value = incremental_trace_json_string(engine_incremental_implementation_identity_with_config(source, cfg = cfg)))
     StringBuilder::push(out, value = ",\"implementation_fingerprint_kind\":\"compact_string_fingerprint(vibe-module-token-stream:v1 length_delimited(token_kind,source_lexeme))\",\"interface_fingerprint\":")
     let interface_fingerprint = match incremental_interface_trace_observation_of(path) {
       Some(value) => value,

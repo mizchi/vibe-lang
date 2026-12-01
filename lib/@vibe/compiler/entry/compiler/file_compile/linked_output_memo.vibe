@@ -1,5 +1,8 @@
 import @vibe/compiler/cache {
-  compact_string_fingerprint, load_persistent_artifact, store_persistent_artifact
+  compact_string_fingerprint,
+  load_persistent_artifact_in_namespace,
+  persistent_cache_namespace_current,
+  store_persistent_artifact_in_namespace
 }
 
 //# Exact no-op rebuild: the linked-output memo (#2825)
@@ -245,12 +248,14 @@ fn lom_field(sb: StringBuilder, tag: String, value: String) -> Unit {
 ///
 /// `exports_stripped` is the value this compile was handed, not a process
 /// cell (#1953), so the key names what the module was built for even when
-/// another compile in the same process chose differently. The per-compilation
-/// settings still read through the environment list below -- `VIBE_CFG`,
-/// `VIBE_UNSTABLE`, `VIBE_INTERNAL_TRUSTED_SOURCE` -- key on the process's
-/// environment rather than on the values the compile captured; moving them to
-/// the captured values is #1953's follow-up for those lanes.
+/// another compile in the same process chose differently. Build callers read
+/// the environment here. The check prelude passes its captured target flags
+/// to the shared identity encoder and uses their namespace for its slot.
 export fn linked_output_memo_identity(lane: String, entry_path: String, entry_name: String, grants: Array[(String, String)], source_groups: Array[(String, Array[(String, String)])], exports_stripped: Bool) -> String with Env {
+  linked_output_memo_identity_with_flags(lane = lane, entry_path = entry_path, entry_name = entry_name, grants = grants, source_groups = source_groups, exports_stripped = exports_stripped, flags = Env::get("VIBE_CFG"))
+}
+
+export fn linked_output_memo_identity_with_flags(lane: String, entry_path: String, entry_name: String, grants: Array[(String, String)], source_groups: Array[(String, Array[(String, String)])], exports_stripped: Bool, flags: String) -> String with Env {
   let sb = StringBuilder::new()
   StringBuilder::push(sb, value = "linked-output-memo-v1\n")
   lom_field(sb = sb, tag = "lane", value = lane)
@@ -273,7 +278,11 @@ export fn linked_output_memo_identity(lane: String, entry_path: String, entry_na
   while e < Array::length(names) {
     let name = Array::get(names, at = e)
     lom_field(sb = sb, tag = "env", value = name)
-    lom_field(sb = sb, tag = "val", value = Env::get(name))
+    lom_field(sb = sb, tag = "val", value = if name == "VIBE_CFG" {
+      flags
+    } else {
+      Env::get(name)
+    })
     e = e + 1
   }
   let mut s = 0
@@ -349,7 +358,11 @@ fn lom_push_text(buf: Bytes, text: String) -> Unit {
 
 /// The module stored for exactly this identity, if there is one.
 export fn linked_output_memo_lookup(lane: String, entry_path: String, entry_name: String, identity: String, checked_error_row: Bool) -> Option[Bytes] with Env + Exception + Fs {
-  match load_persistent_artifact(kind = "linked-output-memo", entry_name = entry_name, fingerprint = lom_slot(lane = lane, entry_path = entry_path), checked_error_row = checked_error_row) {
+  linked_output_memo_lookup_in_namespace(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, checked_error_row = checked_error_row, namespace = persistent_cache_namespace_current())
+}
+
+fn linked_output_memo_lookup_in_namespace(lane: String, entry_path: String, entry_name: String, identity: String, checked_error_row: Bool, namespace: String) -> Option[Bytes] with Env + Exception + Fs {
+  match load_persistent_artifact_in_namespace(kind = "linked-output-memo", entry_name = entry_name, fingerprint = lom_slot(lane = lane, entry_path = entry_path), namespace = namespace, checked_error_row = checked_error_row) {
     Some(stored) => lom_decode(stored = stored, identity = identity),
     None => None
   }
@@ -357,11 +370,15 @@ export fn linked_output_memo_lookup(lane: String, entry_path: String, entry_name
 
 /// Replace this root's slot with `wasm` under `identity`.
 export fn linked_output_memo_store(lane: String, entry_path: String, entry_name: String, identity: String, wasm: Bytes, checked_error_row: Bool) -> Unit with Env + Exception + Fs {
+  linked_output_memo_store_in_namespace(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, wasm = wasm, checked_error_row = checked_error_row, namespace = persistent_cache_namespace_current())
+}
+
+fn linked_output_memo_store_in_namespace(lane: String, entry_path: String, entry_name: String, identity: String, wasm: Bytes, checked_error_row: Bool, namespace: String) -> Unit with Env + Exception + Fs {
   let buf = Bytes::new()
   lom_push_text(buf = buf, text = String::concat(__to_string(String::length(identity)), "\n"))
   lom_push_text(buf = buf, text = identity)
   Bytes::append(buf, bytes = wasm)
-  store_persistent_artifact(kind = "linked-output-memo", entry_name = entry_name, fingerprint = lom_slot(lane = lane, entry_path = entry_path), bytes = buf, checked_error_row = checked_error_row)
+  store_persistent_artifact_in_namespace(kind = "linked-output-memo", entry_name = entry_name, fingerprint = lom_slot(lane = lane, entry_path = entry_path), bytes = buf, namespace = namespace, checked_error_row = checked_error_row)
 }
 
 /// An observation hook, never an input: the node runner prints every
@@ -379,6 +396,10 @@ fn lom_mark(_ event: String) -> Unit with Env {
 /// one -- that would mean the identity is missing an input -- after replacing
 /// the slot with the fresh module, so a later `on` build cannot replay it.
 export fn linked_output_memo_run(mode: String, lane: String, entry_path: String, entry_name: String, identity: String, compile: () -> Bytes with Env + Exception + Fs, checked_error_row: Bool) -> Bytes with Env + Exception + Fs {
+  linked_output_memo_run_in_namespace(mode = mode, lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, compile = compile, checked_error_row = checked_error_row, namespace = persistent_cache_namespace_current())
+}
+
+export fn linked_output_memo_run_in_namespace(mode: String, lane: String, entry_path: String, entry_name: String, identity: String, compile: () -> Bytes with Env + Exception + Fs, checked_error_row: Bool, namespace: String) -> Bytes with Env + Exception + Fs {
   // #3718: the RC self-check runs inside codegen, so a self-check compile
   // must compile; a replayed module would check no plans.
   if mode == "off" || Env::get("VIBE_RC_SELFCHECK_OUT") != "" {
@@ -386,7 +407,7 @@ export fn linked_output_memo_run(mode: String, lane: String, entry_path: String,
   } else {
     // `on` replays what the identity licenses; `verify` checks the licence.
     let replay = mode == "on"
-    let stored = linked_output_memo_lookup(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, checked_error_row = checked_error_row)
+    let stored = linked_output_memo_lookup_in_namespace(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, checked_error_row = checked_error_row, namespace = namespace)
     match stored {
       Some(bytes) => if replay {
         lom_mark("linked_output_memo_hit")
@@ -398,13 +419,13 @@ export fn linked_output_memo_run(mode: String, lane: String, entry_path: String,
         } else {
           // Replace the slot before refusing: the next build defaults to
           // `on`, and must not replay the module this run just proved wrong.
-          linked_output_memo_store(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, wasm = fresh, checked_error_row = checked_error_row)
+          linked_output_memo_store_in_namespace(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, wasm = fresh, checked_error_row = checked_error_row, namespace = namespace)
           throw(String::concat("linked-output memo verify: the stored module for ", String::concat(entry_path, " differed from a fresh compile with the same input identity, so the identity is missing an input. The slot now holds the fresh module; set VIBE_LINKED_OUTPUT_MEMO=off to compile without the memo, and report this")))
         }
       },
       None => {
         let fresh = compile()
-        linked_output_memo_store(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, wasm = fresh, checked_error_row = checked_error_row)
+        linked_output_memo_store_in_namespace(lane = lane, entry_path = entry_path, entry_name = entry_name, identity = identity, wasm = fresh, checked_error_row = checked_error_row, namespace = namespace)
         fresh
       }
     }

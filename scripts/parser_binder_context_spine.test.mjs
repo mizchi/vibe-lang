@@ -495,7 +495,9 @@ test("B2 top-level helper bodies carry context and ordinary entries pass None", 
     "parse_impl_methods(tokens, [], hp_d, simpl_d, context)",
     "parse_impl_methods(tokens, [], hp, simpl, context)",
   ]);
-  assertBody(parserSource, "parse_program_recovering", [
+  assert.equal(normalize(functionBody(parserSource, "parse_program_recovering")), normalize("parse_program_recovering_with_cfg(tokens = tokens, starts = starts, source = source, cfg_flags = cfg_ambient_flags)"));
+  assertBody(parserSource, "parse_program_recovering_with_cfg", [
+    "cfg_scan_enabled(tokens = tokens, cfg_flags = cfg_flags)",
     "parse_impl_methods(tokens = tokens, starts = starts, pos = hp_d, simpl = simpl_d, context = None, printed_formals = None)",
     "parse_impl_methods(tokens = tokens, starts = starts, pos = hp, simpl = simpl, context = None, printed_formals = None)",
   ], [
@@ -574,12 +576,13 @@ test("atomic binder authority is source-owned, validated, fail-closed, and bundl
   // The opt-in grep parse owns token extents but returns only syntax. It must
   // not publish binder authority, and no ordinary parse entry may acquire this
   // lexing path. The ordinary None wrappers are pinned separately above.
-  const toolingBody = functionBody(parserSource, "parse_source_with_ranges");
+  assert.equal(normalize(functionBody(parserSource, "parse_source_with_ranges")), normalize("parse_source_with_ranges_for_cfg(source, cfg_flags = cfg_ambient_flags)"));
+  const toolingBody = functionBody(parserSource, "parse_source_with_ranges_for_cfg");
   assert.match(parserSource, /export fn parse_source_with_ranges\(_ source: String\) -> Array\[Stmt\] with Exception/);
-  assertBody(parserSource, "parse_source_with_ranges", [
+  assertBody(parserSource, "parse_source_with_ranges_for_cfg", [
     "lex_with_offsets(source)",
     "source_expr_context(starts = starts, ends = ends)",
-    "parse_program_located_with_context_impl(tokens = tokens, starts = starts, source = source, context = Some(context), cfg_flags = cfg_ambient_flags).0",
+    "parse_program_located_with_context_impl(tokens = tokens, starts = starts, source = source, context = Some(context), cfg_flags = cfg_flags).0",
   ], ["LocatedProgramBinderAuthority", "build_program_binder_authority", "binder_capture_is_eligible"]);
   assert.equal((toolingBody.match(/lex_with_offsets\(source\)/g) ?? []).length, 1);
   const prunerBody = functionBody(parserSource, "parse_printed_module_source");
