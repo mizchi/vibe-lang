@@ -36,7 +36,7 @@ import ./checker_expr_capture_helpers.vibe {
 }
 
 import ./checker_infer_binop_type.vibe {
-  is_known_builtin_receiver_prefix
+  is_known_builtin_receiver_prefix, struct TypedOccurrenceRoleLaneCapture
 }
 
 import ./checker_call_placement.vibe {
@@ -115,6 +115,29 @@ export fn dot_call_builtin_receiver_message(env: TypeEnv, type_prefix: String, m
         dot_call_no_method_message(env = env, type_prefix = type_prefix, method = method, qualified = qualified)
       }
     }
+  }
+}
+
+/// #2501: the receiver head of a dot-method call the checker resolved to a
+/// program function `<head>::<method>` (kind 23, a pair like every row of the
+/// carrier), filed at the method name's offset. The lowering builds the
+/// qualified call from this head instead of recovering the receiver's type
+/// from its spelling, which knows nothing about a `for` element, a `match`
+/// arm binder, a lambda parameter or an unannotated binding of a call result.
+export fn record_method_receiver(capture: Option[TypedOccurrenceRoleLaneCapture], off: Int, qualified: String, method: String) -> Unit {
+  let head_len = String::length(qualified) - String::length(method) - 2
+  match capture {
+    Some(c) => if c.lowering_enabled && off >= 0 && head_len > 0 {
+      let name = String::substring(qualified, start = 0, end = head_len)
+      let head = CtNamed(name, [])
+      Array::push(c.binop_offsets, value = off)
+      Array::push(c.binop_kinds, value = 23)
+      Array::push(c.binop_types, value = head)
+      Array::push(c.binop_offsets, value = off)
+      Array::push(c.binop_kinds, value = 23)
+      Array::push(c.binop_types, value = head)
+    },
+    None => ()
   }
 }
 
@@ -319,6 +342,7 @@ fn judge_declared_method(row: DeferredMethodCall, recv: Type, scheme: Type, qual
   checker_resolved_call_labels(labels = row.labels, env = env, name = qualified, ident_offset = row.method_off, ident_len = String::length(row.method), offset = row.call_off, args = row.args, method_call = true, errors = errors)
   checker_capture_resolved_call_placement(callee = row.callee, args = row.args, offset = row.call_off, cell = row.cell, env = env, name = qualified)
   checker_record_resolved_call_placement(cell = row.cell, env = env, name = qualified, ident_offset = row.method_off, implicit_receiver = true, errors = errors)
+  record_method_receiver(capture = row.capture, off = row.method_off, qualified = qualified, method = row.method)
   let (mt, nc, _) = instantiate(ty = scheme, c = c)
   if Array::length(errors) > before {
     // The label diagnostic is the edit; the arguments are not placed.
