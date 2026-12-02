@@ -21,6 +21,10 @@ wasm and its toolchain bundle are downloaded into
 and only then renamed into place (#2678). `VIBE_INSTALL_VERSION` selects the
 version from the environment; `VIBE_RELEASE_URL` overrides the download base.
 
+While GitHub's latest stable release is the historical `v0.0.1` without a
+toolchain bundle, `--version latest` reports and installs `v0.1.0-rc.3`.
+An explicit version always selects that version.
+
 ## Quick install (from source)
 
 ```bash

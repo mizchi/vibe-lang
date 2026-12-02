@@ -391,6 +391,39 @@ printf 'import @vibe/random { seed }\n' > "$debug_pkg/index.vpkg"
 cp "$DEBUG_LIB_SOURCE" "$debug_pkg/core_debug_lib.vibe"
 cp "$DEBUG_MAIN_SOURCE" "$debug_pkg/entry.vibe"
 check_linked_debug_replay "$debug_pkg/entry.vibe" "$debug_pkg/result.wasm" "$debug_pkg/result.debug/core_debug_lib.wasm"
+
+# A call inherited through the contract must produce a library edge too.
+printf 'let answer = () -> Int { seed(1923) }\n' > "$debug_pkg/inherited.vibe"
+inherited_wasm="$debug_pkg/inherited.wasm"
+run_stage "linked debug compile with a used shared import" \
+  bash "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke _start "$STAGE1_CORE_WASM" \
+  "${debug_pkg#$PROJECT_ROOT/}/inherited.vibe" "${inherited_wasm#$PROJECT_ROOT/}" "$ENTRY_NAME" debug
+package_libraries=("$debug_pkg"/inherited.debug/package-*.wasm)
+[ "${#package_libraries[@]}" -eq 1 ] && [ -s "${package_libraries[0]}" ] || {
+  echo "selfhost cli core gate failed: expected one library for the inherited package import" >&2
+  exit 1
+}
+package_module="$(basename "${package_libraries[0]}" .wasm)"
+run_stage_capture_stdout "run linked debug main with a shared import" "$DEBUG_OUTPUT_RUN_LOG" \
+  env VIBE_WASMTIME_WASM_FLAGS="$WASMTIME_WASM_FLAGS" \
+  "$WASMTIME_RUN" run --preload "$package_module=${package_libraries[0]}" --invoke _start "$inherited_wasm" || exit $?
+grep -Fxq '1923' "$DEBUG_OUTPUT_RUN_LOG" || {
+  echo "selfhost cli core gate failed: inherited seed call did not return 1923" >&2
+  exit 1
+}
+printf 'import @vibe/random { seed as start_seed }\n' > "$debug_pkg/index.vpkg"
+printf 'let answer = () -> Int { start_seed(1923) }\n' > "$debug_pkg/aliased.vibe"
+if run_stage "refuse an unsupported shared import alias in linked debug" \
+  bash "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke _start "$STAGE1_CORE_WASM" \
+  "${debug_pkg#$PROJECT_ROOT/}/aliased.vibe" "${debug_pkg#$PROJECT_ROOT/}/aliased.wasm" "$ENTRY_NAME" debug \
+  > "$debug_pkg/aliased.log" 2>&1; then
+  echo "selfhost cli core gate failed: linked debug unexpectedly accepted a shared import alias" >&2
+  exit 1
+fi
+grep -Fq 'build without --debug, or import `seed` without the alias `start_seed`' "$debug_pkg/aliased.log" || {
+  cat "$debug_pkg/aliased.log" >&2
+  exit 1
+}
 rm -rf "$debug_pkg"
 
 cat >"$DEBUG_STRING_LIB_SOURCE" <<'EOF'

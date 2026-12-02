@@ -57,6 +57,10 @@ vibe compile --entry <name> <file.vibe>          # entry other than `main` (not 
 - A core module needs an entry: `fn main`, or `--entry <name>` naming a
   zero-parameter function (it need not be exported). A library module with neither is refused
   (``entry `main` not found``); `--wit` and `--component` do not need one.
+- `build --debug` writes linked libraries beside the entry Wasm in its
+  `.debug/` directory. Functions imported through a sibling `index.vpkg`
+  participate in linking. For an aliased shared or scoped import, use the
+  original import name or build without `--debug`.
 - Output defaults to `.vibe/build/out/<name>.wasm` under the project root
   (`<name>.wit` with `--wit`, `<name>.component.wasm` with `--component`;
   #2675, [install.md](../getting-started/install.md#project-layout)). `-o`

@@ -288,7 +288,14 @@ release_install() {
       || bootstrap_die "cannot fetch the latest release manifest from ${base%/download}/latest/download/"
     version="$(release_field "$dl/release-manifest.json" version)"
     [ -n "$version" ] || bootstrap_die "the latest release manifest names no version"
-    bootstrap_say "latest release is $version"
+    if [ "$version" = "0.0.1" ] && [ -z "$(release_field "$dl/release-manifest.json" toolchain)" ]; then
+      # This historical stable release shipped a compiler without a toolchain.
+      # The pinned candidate is the first available fallback on the same mirror.
+      version=0.1.0-rc.3
+      bootstrap_say "stable v0.0.1 has no toolchain bundle; installing prerelease v$version"
+    else
+      bootstrap_say "latest release is $version"
+    fi
   else
     version="${want#v}"
   fi
@@ -302,7 +309,7 @@ release_install() {
   release_fetch "$base/$tag/release-manifest.json" "$manifest" \
     || bootstrap_die "cannot fetch $base/$tag/release-manifest.json (is $version a published release?)"
   tc_name="$(release_field "$manifest" toolchain)"
-  [ -n "$tc_name" ] || bootstrap_die "the release manifest lists no toolchain bundle"
+  [ -n "$tc_name" ] || bootstrap_die "release $tag has no toolchain bundle; use --version latest or name a release that ships one"
   want_sha="$(release_asset_sha "$manifest" "$tc_name")"
   [ -n "$want_sha" ] || bootstrap_die "the release manifest has no sha256 for $tc_name"
   if ! { [ -f "$dl/$tc_name" ] && [ "$(release_sha256 "$dl/$tc_name")" = "$want_sha" ]; }; then
