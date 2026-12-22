@@ -973,6 +973,13 @@ write_runtime_entry_bundle() {
 # (merge_sources.vibe / import_alias_rewrite.vibe) would not take effect until
 # the next seed bump -- silently, since the output would still be valid. Paying
 # two extra seed passes keeps "edit the merge, regenerate, see it" true.
+#
+# The tool is rooted at `cli_main_bootstrap` (cli_adapter.vibe), not at the full
+# CLI: it can merge the live tree and compile a generated flat source on the
+# bump lane, and refuses anything else. That makes the seed compile about
+# four fifths of the source, and lets the same wasm be the generation's
+# stage1: validate_module_source_compiles below compiles the candidate with it,
+# and that product is stage2 (scripts/seed_validation_receipt.py).
 # Rebuilding this tool costs three compiler invocations (~29s, 26% of the whole
 # build -- docs/internal/compiler/tracing-design.md §5.9/§5.10) and it is a pure function of the
 # seed wasm plus the compiler sources. Both are already hashed by
@@ -1036,6 +1043,8 @@ seed_compile_memory_note() {
   fi
 }
 
+BOOTSTRAP_ENTRY="cli_main_bootstrap"
+BOOTSTRAP_WASM="$PROJECT_ROOT/_build/merge_flatten_compiler.wasm"
 bootstrap_merge_flatten_tool() {
   local flatten_wasm="$1"
   local seed_wasm
@@ -1070,20 +1079,20 @@ bootstrap_merge_flatten_tool() {
     tail -40 "$tool_log.seedflat" >&2 2>/dev/null || true
     exit 1
   fi
-  # Pass 2: DCE it to a module source the seed can compile (same rooting as the
-  # real emit below -- see the #1137 note in build_adapter_module_source).
-  run_host_vibe_cmd emit-module-source "$seed_merged" "$seed_modsrc" "main" >/dev/null
+  # Pass 2: DCE it to the bootstrap compiler's module source.
+  run_host_vibe_cmd emit-module-source "$seed_merged" "$seed_modsrc" "$BOOTSTRAP_ENTRY" >/dev/null
   if [ ! -s "$seed_modsrc" ]; then
     echo "generate_bundle: emit-module-source failed on the seed-flattened source (bootstrap pass 2)" >&2
     exit 1
   fi
-  # Pass 3: compile it -- this is the current source's merge machinery.
+  # Pass 3: compile it -- the current source's merge machinery and bump-lane
+  # compiler.
   rm -f "$flatten_wasm" "$flatten_wasm.diag"
   (cd "$PROJECT_ROOT" && \
     export VIBE_RC=0 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
       VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" && \
     run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke cli_main "$seed_wasm" \
-      "$seed_modsrc" "$flatten_wasm" cli_main >"$tool_log" 2>&1) || true
+      "$seed_modsrc" "$flatten_wasm" "$BOOTSTRAP_ENTRY" >"$tool_log" 2>&1) || true
   seed_compile_memory_note "$tool_log" "the merge-flatten compile (bootstrap pass 3)"
   rm -f "$seed_merged" "$seed_merged.diag" "$seed_modsrc" "$seed_modsrc.diag"
   if [ -s "$flatten_wasm" ] && [ -n "$want" ]; then
@@ -1095,7 +1104,7 @@ build_exact_adapter_merged_source() {
   local merged_path
   mkdir -p "$PROJECT_ROOT/_build"
   merged_path="$(mktemp "$PROJECT_ROOT/_build/cli_adapter_merged_source.XXXXXX")"
-  local flatten_wasm="$PROJECT_ROOT/_build/merge_flatten_compiler.wasm"
+  local flatten_wasm="$BOOTSTRAP_WASM"
   local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
   local tool_log="$PROJECT_ROOT/_build/merge_flatten_compiler.log"
   bootstrap_merge_flatten_tool "$flatten_wasm"
@@ -1112,7 +1121,7 @@ build_exact_adapter_merged_source() {
   (cd "$PROJECT_ROOT" && \
     export VIBE_CFG="$COMPILER_CFG" VIBE_EMIT_MERGED_SOURCE=1 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
       VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" && \
-    run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke cli_main "$flatten_wasm" \
+    run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke "$BOOTSTRAP_ENTRY" "$flatten_wasm" \
       lib/@vibe/compiler/cli_adapter.vibe "$merged_path" cli_main >"$tool_log.flatten" 2>&1) || true
   seed_compile_memory_note "$tool_log.flatten" "the merge flatten"
   if [ ! -s "$merged_path" ]; then
@@ -1151,7 +1160,12 @@ build_exact_adapter_merged_source() {
 # throwaway tmp file first, and only `mv` the candidate into place (same
 # dir, so the rename is atomic) when that succeeds; otherwise leave
 # whatever was already at $ADAPTER_MODULE_SOURCE_OUT untouched and fail
-# loudly. When no seed wasm is available (e.g. tiny synthetic fixtures used
+# loudly. The compile runs on the bootstrap compiler built above -- the
+# generation's stage1 -- so its product is the generation's stage2 and is kept
+# for it. VIBE_BUNDLE_VALIDATE_WITH_SEED=1 compiles the candidate with the seed
+# instead and keeps no product: build_compiler_seed_assets.sh ships the flat
+# source next to the seed alone, so there the seed itself has to accept all of
+# it. When no seed wasm is available (e.g. tiny synthetic fixtures used
 # by generate_bundle_test.sh, which have no bootstrap/seed/ at all) the
 # check is skipped -- same "trust the pinned artifact" fallback
 # the retired check_module_source_sync.sh used -- so this adds no new
@@ -1168,17 +1182,22 @@ validate_module_source_compiles() {
   mkdir -p "$PROJECT_ROOT/_build"
   local check_wasm
   check_wasm="$(mktemp "$PROJECT_ROOT/_build/module_source_validate.XXXXXX.wasm")"
+  local compiler_wasm="$BOOTSTRAP_WASM" compiler_entry="$BOOTSTRAP_ENTRY"
+  if [ "${VIBE_BUNDLE_VALIDATE_WITH_SEED:-0}" = "1" ]; then
+    compiler_wasm="$seed_wasm"
+    compiler_entry="cli_main"
+  fi
   local check_log="$check_wasm.log"
   local check_request="$check_wasm.request.json"
   local validation_entry="${VIBE_MODULE_SOURCE_ENTRY_NAME:-cli_main}"
   rm -f "$check_wasm"
   local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
   local ok=0
-  # This is a FULL seed compile of the candidate module source -- structurally
+  # This is a FULL compile of the candidate module source -- structurally
   # the same work as a stage hop, not bundle bookkeeping. It gets its own span
   # because "prepare flat source is 77s" (docs/internal/compiler/tracing-design.md §5.8) reads as
   # a slow shell script until you see how much of it is this.
-  trace_begin "validate module source (seed compile)"
+  trace_begin "validate module source"
   local vtok="$TRACE_TOKEN"
   if (cd "$PROJECT_ROOT" && \
     export VIBE_RC=0 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
@@ -1188,9 +1207,10 @@ validate_module_source_compiles() {
       VIBE_SKIP_RUN_INIT="${VIBE_SKIP_RUN_INIT:-${VIBE_GENERATION_SKIP_RUN_INIT:-1}}" && \
     { python3 "$SCRIPT_DIR/seed_validation_receipt.py" request \
         --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$candidate" \
-        --seed "$seed_wasm" --runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" \
+        --seed "$seed_wasm" --bootstrap "$BOOTSTRAP_WASM" \
+        --runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" \
         --entry "$validation_entry" >"$check_request" 2>/dev/null || rm -f "$check_request"; } && \
-    run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke cli_main "$seed_wasm" \
+    run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke "$compiler_entry" "$compiler_wasm" \
       "$candidate" "$check_wasm" "$validation_entry" >"$check_log" 2>&1); then
     if [ -s "$check_wasm" ]; then
       ok=1
@@ -1204,7 +1224,7 @@ validate_module_source_compiles() {
     echo "--- runner output ---" >&2
     tail -40 "$check_log" >&2 2>/dev/null || true
   fi
-  if [ "$ok" = "1" ] && [ -s "$check_request" ]; then
+  if [ "$ok" = "1" ] && [ -s "$check_request" ] && [ "$compiler_wasm" = "$BOOTSTRAP_WASM" ]; then
     VALIDATED_MODULE_WASM="$check_wasm"
     VALIDATED_MODULE_REQUEST="$check_request"
   else
@@ -1248,6 +1268,7 @@ if [ -n "$ADAPTER_MODULE_SOURCE_OUT" ]; then
         python3 "$SCRIPT_DIR/seed_validation_receipt.py" publish \
           --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$ADAPTER_MODULE_SOURCE_FILE" \
           --seed "$(bundle_seed_wasm "$PROJECT_ROOT/bootstrap/seed/compiler.wasm")" \
+          --bootstrap "$BOOTSTRAP_WASM" \
           --runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" \
           --entry "${VIBE_MODULE_SOURCE_ENTRY_NAME:-cli_main}" \
           --request "$VALIDATED_MODULE_REQUEST" --product "$VALIDATED_MODULE_WASM" \

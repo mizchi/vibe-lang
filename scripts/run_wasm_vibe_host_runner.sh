@@ -106,4 +106,39 @@ $VIBE_NODE_EXTRA_FLAGS
 VIBE_EXTRA_EOF
 fi
 
-exec node "${node_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} "$PROJECT_ROOT/scripts/wasm_vibe_host_runner.js" "$@"
+# node's --stack-size only raises V8's own limit; the OS stack is `ulimit -s`,
+# and recursion past it is a bare SIGSEGV that names nothing. Under the usual
+# 8 MB limit the bootstrap's `--stack-size=131072` crashed every compiler
+# self-build that way. So make the OS stack fit the size node was given --
+# twice it, the same headroom for C++ frames as the default above. Only the
+# soft limit of this process moves.
+vibe_stack_kb=0
+for vibe_flag in "${node_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"}; do
+  case "$vibe_flag" in
+    --stack-size=*) vibe_stack_kb="${vibe_flag#--stack-size=}" ;;
+  esac
+done
+case "$vibe_stack_kb" in ''|*[!0-9]*) vibe_stack_kb=0 ;; esac
+vibe_need_kb=$((vibe_stack_kb * 2))
+# True when the OS stack holds $1 KB. An unreadable limit counts as holding it:
+# there is nothing to raise and nothing to report.
+vibe_os_stack_holds() {
+  local have
+  have="$(ulimit -S -s 2>/dev/null || true)"
+  case "$have" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$have" -ge "$1" ]
+}
+if ! vibe_os_stack_holds "$vibe_need_kb"; then
+  ulimit -S -s "$vibe_need_kb" 2>/dev/null || ulimit -S -s "$(ulimit -H -s)" 2>/dev/null || true
+fi
+if vibe_os_stack_holds "$vibe_stack_kb"; then
+  exec node "${node_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} "$PROJECT_ROOT/scripts/wasm_vibe_host_runner.js" "$@"
+fi
+# The hard limit is below what node was given (macOS caps it at 64 MB). Most
+# inputs never recurse that deep, so run anyway, and say what a crash means.
+vibe_rc=0
+node "${node_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} "$PROJECT_ROOT/scripts/wasm_vibe_host_runner.js" "$@" || vibe_rc=$?
+if [ "$vibe_rc" -eq 139 ] || [ "$vibe_rc" -eq 138 ]; then
+  echo "run_wasm_vibe_host_runner: node crashed with --stack-size=${vibe_stack_kb} (KB) while the OS stack limit is $(ulimit -S -s) KB, and the hard limit does not allow more. Raise the hard limit (\`ulimit -H -s\`) in the shell or container that starts this, or pass a smaller --stack-size in VIBE_NODE_WASM_FLAGS." >&2
+fi
+exit "$vibe_rc"

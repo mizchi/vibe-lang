@@ -25,7 +25,7 @@ import ./_cli_adapter_positional_tools.vibe {
 }
 
 import @vibe/compiler/entry/source_compile/wasi_only {
-  maybe_wrap_stdin_provider_core, reject_stdin_provider_core
+  compile_generated_source_wasi_only, maybe_wrap_stdin_provider_core, reject_stdin_provider_core
 }
 
 import @vibe/compiler/codegen/component {
@@ -2262,4 +2262,37 @@ export fn main_compile_only() -> Unit with Exception + Fs + Env + Process + Prof
   } else {
     ()
   }
+}
+
+/// The bootstrap compiler's entry: the generation's stage1. It does the two
+/// things a self-build asks of the compiler the seed builds, and nothing else:
+/// print the merged program of the live tree (`VIBE_EMIT_MERGED_SOURCE=1`), and
+/// compile a generated flat source on the bump lane. The gc backend, the
+/// editor and query tools, the LSP server and the FS-compile lane with its
+/// typecheck walk are unreachable from here, so the seed never compiles them;
+/// stage1 does, building stage2. (Perceus stays: bump codegen shares it.)
+///
+/// It calls the same `compile_generated_source_wasi_only` and the same strip as
+/// `cli_main` does for this request, so stage2 has the bytes a full stage1
+/// would give it. A request for any other lane is refused by name.
+/// scripts/generate_bundle.sh roots a module source here.
+export fn cli_main_bootstrap() -> Int with Exception + Fs + Env {
+  configure_compiler_cfg_flags()
+  let checked_error_row = Env::get("VIBE_CHECK_ERROR_ROW") != "0"
+  let input_path = own_host_string(read_arg_or_env(index = 0, env_name = "VIBE_INPUT"))
+  let output_path = own_host_string(read_arg_or_env(index = 1, env_name = "VIBE_OUTPUT"))
+  let entry_name = own_host_string(read_arg_or_env(index = 2, env_name = "VIBE_ENTRY"))
+  if Env::get("VIBE_EMIT_MERGED_SOURCE") == "1" {
+    return adapter_emit_merged_source(input_path = input_path, output_path = output_path, checked_error_row = checked_error_row)
+  }
+  let backend = Env::get("VIBE_BACKEND")
+  if Env::get("VIBE_RC") != "0" || Env::get("VIBE_INTERNAL_TRUSTED_SOURCE") != "1" || (backend != "" && backend != "linear") {
+    return emit_compile_diag(output_path = output_path, msg = "the bootstrap compiler only compiles generated compiler source on the bump lane (VIBE_RC=0 VIBE_INTERNAL_TRUSTED_SOURCE=1, linear backend) -- use the generation's stage2 for anything else")
+  }
+  let source_cfg = apply_cfg_env(source = Fs::read_file(input_path), cfg_csv = Env::get("VIBE_CFG"))
+  handle {
+    let bytes = compile_generated_source_wasi_only(source = source_cfg, entry_name = entry_name, exports_stripped = executable_exports_stripped(entry_name), checked_error_row = checked_error_row)
+    Fs::write_bytes(output_path, bytes = strip_executable_wasm_env(wasm = bytes, entry_name = entry_name))
+    0
+  } with { Exception::Throw(msg) => emit_compile_diag_located(output_path = output_path, msg = located_lex_message(source = source_cfg, msg = msg), source = source_cfg) }
 }

@@ -158,3 +158,59 @@ test("the runner has no process.exit() call but the drain fallback", () => {
   assert.equal(calls.length, 1, "process.exit( must appear only in exitAfterDrain's fallback timer");
   assert.match(code, /setTimeout\(\(\) => process\.exit\(code\), EXIT_DRAIN_GRACE_MS\);\n\s*fallback\.unref\(\);/);
 });
+
+test("a compiler entry runs once: the runner does not run _start before it", () => {
+  // `_start` stands for the synthesized one that calls the entry itself.
+  for (const entry of ["cli_main", "cli_main_bootstrap"]) {
+    withGuest({ _start: trapNow, [entry]: exitThenTrap(5) }, (_dir, wasm) => {
+      const r = run(["--invoke", entry, wasm]);
+      assert.equal(r.status, 5, `${entry}: ${r.stderr}`);
+    });
+  }
+  // The control: an entry the runner does not know does get _start first.
+  withGuest({ _start: trapNow, other_entry: exitThenTrap(5) }, (_dir, wasm) => {
+    assert.equal(run(["--invoke", "other_entry", wasm]).status, 1);
+  });
+});
+
+// Run the shell runner under `limits` with a fake `node` that prints the OS
+// stack limit it inherited and exits with `status`.
+function runShellRunner(limits, flags, status) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-runner-stack-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "node"),
+      `#!/bin/sh\ncase "$*" in *wasm_vibe_host_runner.js*) echo "limit=$(ulimit -S -s)"; exit ${status} ;; esac\necho v0.0.0-fake\n`,
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir, VIBE_NODE_WASM_FLAGS: flags };
+    delete env.VIBE_NODE_STACK_SIZE;
+    delete env.VIBE_NODE_EXTRA_FLAGS;
+    const script = path.join(__dirname, "run_wasm_vibe_host_runner.sh");
+    const r = spawnSync("bash", ["-c", `${limits} && exec bash "$0" x.wasm`, script], { encoding: "utf8", env, timeout: 60000 });
+    return { ...r, limit: (/^limit=(.*)$/m.exec(r.stdout) || [])[1] };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the shell runner raises the OS stack to fit the --stack-size it passes", () => {
+  const raised = runShellRunner("ulimit -S -s 4096", "--stack-size=16384", 0);
+  assert.equal(raised.status, 0, raised.stderr);
+  assert.equal(raised.limit, "32768");
+  // A limit that already fits is left alone.
+  const kept = runShellRunner("ulimit -S -s 8192", "--stack-size=2000", 0);
+  assert.equal(kept.limit, "8192");
+});
+
+test("a crash under a hard limit too small for --stack-size says so", () => {
+  const small = "ulimit -S -s 4096 && ulimit -H -s 8192";
+  const crashed = runShellRunner(small, "--stack-size=16384", 139);
+  assert.equal(crashed.status, 139);
+  assert.equal(crashed.limit, "8192");
+  assert.match(crashed.stderr, /--stack-size=16384 \(KB\) while the OS stack limit is 8192 KB/);
+  // Any other status passes through without the explanation.
+  const failed = runShellRunner(small, "--stack-size=16384", 3);
+  assert.equal(failed.status, 3);
+  assert.doesNotMatch(failed.stderr, /OS stack limit/);
+});

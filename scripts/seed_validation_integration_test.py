@@ -12,6 +12,8 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parent.parent
+REUSED = 'reuse verified validation products as stage1 and stage2'
+SIDECARS = ['.seed-validation.stage1.wasm', '.seed-validation.wasm', '.seed-validation.json']
 
 
 class BootstrapReceiptTests(unittest.TestCase):
@@ -39,9 +41,15 @@ class BootstrapReceiptTests(unittest.TestCase):
                 shutil.copy2(path, self.root / 'scripts' / path.name)
         (self.root / 'scripts/run_wasm_vibe_host_runner.sh').write_text('''#!/usr/bin/env bash
 set -euo pipefail
-[ "$1" = --invoke ] && [ "$2" = cli_main ]
+[ "$1" = --invoke ]
+# Only the bootstrap compiler is driven by its own entry; every other wasm is a
+# full compiler. A wrong pairing is a wrong export on the real artifacts.
+case "$3" in
+  *merge_flatten_compiler.wasm) [ "$2" = cli_main_bootstrap ] ;;
+  *) [ "$2" = cli_main ] ;;
+esac
 infile="$4"; outfile="$5"; entry="$6"
-printf '%s %s %s\n' "$infile" "$outfile" "$entry" >> invocations.log
+printf '%s %s %s %s\n' "$infile" "$outfile" "$entry" "$3" >> invocations.log
 if [ "${VIBE_EMIT_MERGED_SOURCE:-0}" = 1 ] || [ "${VIBE_EMIT_MODULE_SOURCE:-0}" = 1 ]; then
   printf 'let cli_main = () -> Int { 42 }\nlet main = () -> Unit { () }\n' > "$outfile"
 else
@@ -57,13 +65,16 @@ fi
             'VIBE_GENERATION_VALIDATE_WASM': '0', 'VIBE_GENERATION_VALIDATE_RUN': '0',
             'VIBE_IMPORT_ABI': 'raw'}
 
-    def build(self, entry='cli_main', prebuilt=None):
+    def build(self, entry='cli_main', prebuilt=None, flags=()):
         env = self.env.copy()
         if prebuilt:
             env['VIBE_PREBUILT_MODULE_SOURCE'] = str(prebuilt)
         return subprocess.run(['bash', str(REPO / 'scripts/generations.sh'), 'build',
-            '--out-dir', str(self.root / 'out'), '--entry-name', entry, '--stage3'],
+            '--out-dir', str(self.root / 'out'), '--entry-name', entry, '--stage3', *flags],
             cwd=self.root, env=env, capture_output=True, text=True)
+
+    def stage1_compiler(self):
+        return json.loads((self.root / 'out/generation.json').read_text())['stages']['stage1']['compiler']
 
     def calls(self):
         return (self.root / 'invocations.log').read_text().splitlines()
@@ -74,13 +85,19 @@ fi
                 (self.root / 'invocations.log').unlink(missing_ok=True)
                 result = self.build(entry)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-                self.assertIn('reuse verified seed validation as stage1', result.stderr)
+                self.assertIn(REUSED, result.stderr)
                 calls = self.calls()
                 self.assertEqual(sum('module_source_validate.' in c for c in calls), 1)
                 self.assertFalse(any('/stage1.wasm ' in c for c in calls))
-                self.assertEqual(sum('/stage2.wasm ' in c for c in calls), 1)
+                self.assertFalse(any('/stage2.wasm ' in c for c in calls))
                 self.assertEqual(sum('/stage3.wasm ' in c for c in calls), 1)
-                self.assertEqual((self.root / 'out/stage1.wasm').read_text(), f'wasm entry={entry}\n')
+                self.assertEqual((self.root / 'out/stage1.wasm').read_text(), 'wasm entry=cli_main_bootstrap\n')
+                self.assertEqual((self.root / 'out/stage2.wasm').read_text(), f'wasm entry={entry}\n')
+                # The seed compiles the bootstrap compiler and nothing else.
+                seed_wasm = [c for c in calls if c.endswith('bootstrap/seed/compiler.wasm') and ' cli_main_bootstrap ' in c]
+                self.assertTrue(any('merge_flatten_compiler.wasm ' in c for c in seed_wasm))
+                self.assertFalse(any('module_source_validate.' in c and c.endswith('bootstrap/seed/compiler.wasm') for c in calls))
+                self.assertEqual(self.stage1_compiler(), 'bootstrap')
                 self.assertEqual((self.root / 'out/stage2.wasm').read_bytes(), (self.root / 'out/stage3.wasm').read_bytes())
 
     def test_prebuilt_receipt_hit_and_mutated_product_fallback(self):
@@ -92,7 +109,7 @@ fi
         self.assertEqual(result.returncode, 0, result.stderr)
         # Use a separate destination, as ensure_generated -> bootstrap does.
         prebuilt = self.root / 'prepared.vibe'
-        for suffix in ['', '.seed-validation.wasm', '.seed-validation.json']:
+        for suffix in ['', *SIDECARS]:
             prebuilt.with_name(prebuilt.name + suffix).write_bytes(
                 Path(str(self.root / 'out/cli_adapter_module_source.vibe') + suffix).read_bytes())
         self.env |= {'GITHUB_JOB': 'compiler-gate', 'GITHUB_WORKFLOW': 'Flaker CI',
@@ -105,15 +122,27 @@ fi
         (self.root / 'invocations.log').write_text('')
         result = self.build(prebuilt=prebuilt)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('reuse verified seed validation as stage1', result.stderr)
-        self.assertEqual(len(self.calls()), 2)
-        Path(str(prebuilt) + '.seed-validation.wasm').write_bytes(b'broken-product')
+        self.assertIn(REUSED, result.stderr)
+        self.assertEqual(len(self.calls()), 1)
         (self.root / 'invocations.log').write_text('')
-        result = self.build(prebuilt=prebuilt)
+        result = self.build(prebuilt=prebuilt, flags=['--full-stage1'])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('no matching validation product; compile stage1', result.stderr)
+        self.assertNotIn(REUSED, result.stderr)
         self.assertEqual(len(self.calls()), 3)
-        self.assertNotEqual((self.root / 'out/stage1.wasm').read_bytes(), b'broken-product')
+        self.assertEqual(self.stage1_compiler(), 'full')
+        for suffix, stage in [('.seed-validation.stage1.wasm', 'stage1'), ('.seed-validation.wasm', 'stage2')]:
+            with self.subTest(suffix=suffix):
+                sidecar = Path(str(prebuilt) + suffix)
+                original = sidecar.read_bytes()
+                sidecar.write_bytes(b'broken-product')
+                (self.root / 'invocations.log').write_text('')
+                result = self.build(prebuilt=prebuilt)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('no matching validation product; compile stage1', result.stderr)
+                self.assertEqual(len(self.calls()), 3)
+                self.assertEqual(self.stage1_compiler(), 'full')
+                self.assertNotEqual((self.root / f'out/{stage}.wasm').read_bytes(), b'broken-product')
+                sidecar.write_bytes(original)
 
     def test_unsupported_abi_mismatch_compiles_fresh(self):
         # The fake seed has no raw ABI imports, so auto detection chooses the
@@ -121,14 +150,14 @@ fi
         del self.env['VIBE_IMPORT_ABI']
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('reuse verified seed validation as stage1', result.stderr)
+        self.assertNotIn(REUSED, result.stderr)
         self.assertTrue(any('/stage1.wasm ' in c for c in self.calls()))
 
     def test_failed_validation_keeps_old_source_and_receipt(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.root / 'out/cli_adapter_module_source.vibe'
-        old = {s: Path(str(source) + s).read_bytes() for s in ['', '.seed-validation.json', '.seed-validation.wasm']}
+        old = {s: Path(str(source) + s).read_bytes() for s in ['', *SIDECARS]}
         self.env['FAIL_VALIDATION'] = '1'
         result = self.build()
         self.assertNotEqual(result.returncode, 0)
@@ -136,6 +165,18 @@ fi
         self.assertIn('#979 sticky-failure guard', result.stderr)
         for suffix, content in old.items():
             self.assertEqual(Path(str(source) + suffix).read_bytes(), content)
+
+    def test_seed_validation_mode_compiles_with_the_seed_and_keeps_no_product(self):
+        env = self.env | {'VIBE_ADAPTER_MODULE_SOURCE_OUT': 'shipped.vibe',
+                          'VIBE_BUNDLE_VALIDATE_WITH_SEED': '1'}
+        result = subprocess.run(['bash', str(self.root / 'scripts/generate_bundle.sh')],
+                                cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue((self.root / 'shipped.vibe').is_file())
+        self.assertFalse(any(Path(str(self.root / 'shipped.vibe') + s).exists() for s in SIDECARS))
+        validation = [c for c in self.calls() if 'module_source_validate.' in c]
+        self.assertEqual(len(validation), 1)
+        self.assertTrue(validation[0].endswith('bootstrap/seed/compiler.wasm'))
 
     def test_cwd_sensitive_python_keeps_caller_relative_publication(self):
         caller = self.root / 'caller'

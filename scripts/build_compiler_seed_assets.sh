@@ -109,6 +109,7 @@ if ! VIBE_BUNDLE_OUT="$gen_tmp/compiler_sources_bundle.vibe" \
   VIBE_ADAPTER_BUNDLE_OUT="$gen_tmp/cli_adapter_bundle.vibe" \
   VIBE_RUNTIME_ENTRY_BUNDLE_OUT="$gen_tmp/selfbuild_runtime_entry_bundle.vibe" \
   VIBE_ADAPTER_MODULE_SOURCE_OUT="$OUT_DIR/$MODSRC_NAME" \
+  VIBE_BUNDLE_VALIDATE_WITH_SEED=1 \
   bash "$PROJECT_ROOT/scripts/generate_bundle.sh" >"$gen_tmp/gen.log" 2>&1; then
   cat "$gen_tmp/gen.log" >&2
   echo "build-compiler-seed-assets: compiler module source generation failed" >&2

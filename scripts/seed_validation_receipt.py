@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Bind a successful flat-source seed validation to its reusable product.
+"""Bind a successful flat-source validation to its reusable products.
+
+The seed builds the bootstrap compiler (`cli_main_bootstrap`), and that
+compiler validates the full flat source. Those two modules are a generation's
+stage1 and stage2, so the receipt carries both or neither.
 
 Receipts are a local optimization, not authority over untrusted source trees.
 The immutable heap-policy harness always compiles instead. Unknown environment
@@ -14,7 +18,8 @@ import shutil
 import sys
 import tempfile
 
-SCHEMA = 1
+SCHEMA = 2
+BOOTSTRAP_ENTRY = 'cli_main_bootstrap'
 # These select build orchestration or observation, not the compiler request.
 # Actual normalized runner options are captured separately below. Unknown names
 # remain in the environment digest rather than silently becoming irrelevant.
@@ -43,7 +48,7 @@ ORCHESTRATION = {
     'VIBE_PROJECT_ROOT', 'VIBE_COMPILER_DIR', 'VIBE_SOURCE_MANIFEST',
     'VIBE_BUNDLE_OUT', 'VIBE_ADAPTER_BUNDLE_OUT', 'VIBE_RUNTIME_ENTRY_BUNDLE_OUT',
     'VIBE_ADAPTER_MODULE_SOURCE_OUT', 'VIBE_COMPILE_ONLY_MODULE_SOURCE_OUT',
-    'VIBE_BUNDLE_EXTRA_ENTRIES', 'VIBE_BUNDLE_CHUNK_SIZE',
+    'VIBE_BUNDLE_EXTRA_ENTRIES', 'VIBE_BUNDLE_CHUNK_SIZE', 'VIBE_BUNDLE_VALIDATE_WITH_SEED',
     'VIBE_ADAPTER_MODULE_SOURCE_FROM_MERGED', 'VIBE_REGEN_MODULE_SOURCE',
     'VIBE_MODULE_SOURCE_ENTRY_NAME', 'VIBE_PREBUILT_MODULE_SOURCE',
     'VIBE_PREBUILT_MODULE_SOURCE_SHA256', 'VIBE_GENERATION_RUNNER_SCRIPT',
@@ -72,7 +77,7 @@ def file_hash(path):
     return digest(Path(path).read_bytes())
 
 
-def request(args):
+def request(args, bootstrap):
     # Flat source paths are interchangeable only on the ordinary flat route.
     # Source-location/FS/emission modes and policy evaluations compile afresh.
     for name, value in os.environ.items():
@@ -107,8 +112,8 @@ def request(args):
             raise ValueError('missing runner tool: ' + name)
         tools[name] = {'path': str(Path(path).resolve()), 'sha256': file_hash(path)}
     return {'schema': SCHEMA, 'root': str(root), 'source_sha256': file_hash(args.source),
-            'seed_sha256': file_hash(args.seed), 'entry': args.entry,
-            'invoke': 'cli_main', 'host': host, 'tools': tools,
+            'seed_sha256': file_hash(args.seed), 'bootstrap_sha256': file_hash(bootstrap),
+            'entry': args.entry, 'invoke': BOOTSTRAP_ENTRY, 'host': host, 'tools': tools,
             'environment_sha256': digest(encoded(env))}
 
 
@@ -125,34 +130,40 @@ def atomic_write(path, data):
 
 
 def sidecars(source):
-    return Path(str(source) + '.seed-validation.wasm'), Path(str(source) + '.seed-validation.json')
+    """The validated source's stage1, its stage2 and the receipt."""
+    prefix = str(source) + '.seed-validation.'
+    return Path(prefix + 'stage1.wasm'), Path(prefix + 'wasm'), Path(prefix + 'json')
 
 
 def publish(args):
     before = json.loads(args.request.read_bytes())
-    if not isinstance(before, dict) or before != request(args):
+    if not isinstance(before, dict) or before != request(args, args.bootstrap):
         raise ValueError('validation inputs changed during compilation')
     product = args.product.read_bytes()
     if not product:
         raise ValueError('validation produced no Wasm')
+    bootstrap = args.bootstrap.read_bytes()
+    if digest(bootstrap) != before['bootstrap_sha256']:
+        raise ValueError('bootstrap compiler changed before publication')
     source = args.source.read_bytes()
     if digest(source) != before['source_sha256']:
         raise ValueError('candidate source changed before publication')
-    wasm, receipt = sidecars(args.destination)
+    stage1, wasm, receipt = sidecars(args.destination)
     # Publish the source only after a successful validation. Publishing the
     # receipt LAST makes interruption a harmless miss, never a stale hit.
     atomic_write(args.destination, source)
+    atomic_write(stage1, bootstrap)
     atomic_write(wasm, product)
     atomic_write(receipt, encoded({'schema': SCHEMA, 'request': before,
                                   'product_sha256': digest(product)}))
 
 
 def consume(args):
-    wasm, receipt_path = sidecars(args.receipt_source)
+    stage1, wasm, receipt_path = sidecars(args.receipt_source)
     receipt = json.loads(receipt_path.read_bytes())
     if not isinstance(receipt, dict):
         raise ValueError('invalid validation receipt')
-    selected = request(args)
+    selected = request(args, stage1)
     previous = receipt.get('request')
     if not isinstance(previous, dict):
         raise ValueError('invalid validation request in receipt')
@@ -164,10 +175,14 @@ def consume(args):
     product = wasm.read_bytes()
     if not product or digest(product) != receipt['product_sha256']:
         raise ValueError('validation product changed or is incomplete')
+    bootstrap = stage1.read_bytes()
+    if digest(bootstrap) != receipt['request']['bootstrap_sha256']:
+        raise ValueError('bootstrap compiler changed or is incomplete')
     # Read into private host bytes before publishing; a later writer cannot
-    # change the product being copied into this stage's output.
+    # change the products being copied into the stages' outputs.
+    atomic_write(args.stage1_destination, bootstrap)
     atomic_write(args.destination, product)
-    print('[selfhost-gen] reuse verified seed validation as stage1', file=sys.stderr)
+    print('[selfhost-gen] reuse verified validation products as stage1 and stage2', file=sys.stderr)
 
 
 def main():
@@ -176,12 +191,12 @@ def main():
     for key in ['root', 'scripts', 'source', 'seed', 'runner']:
         parser.add_argument('--' + key, type=Path, required=True)
     parser.add_argument('--entry', required=True)
-    for key in ['request', 'product', 'destination', 'receipt-source']:
+    for key in ['request', 'product', 'destination', 'receipt-source', 'bootstrap', 'stage1-destination']:
         parser.add_argument('--' + key, type=Path)
     args = parser.parse_args()
     try:
         if args.mode == 'request':
-            sys.stdout.buffer.write(encoded(request(args)))
+            sys.stdout.buffer.write(encoded(request(args, args.bootstrap)))
         elif args.mode == 'publish':
             publish(args)
         else:

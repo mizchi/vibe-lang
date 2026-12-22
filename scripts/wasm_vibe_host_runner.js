@@ -3,6 +3,13 @@
 
 const { createHostRuntime, linkForeignWasmModules } = require("./wasm_vibe_host_runtime.js");
 const host = createHostRuntime();
+
+// The compiler's own entries, as opposed to a user program's: `_start` already
+// calls the entry, so it is not run first; the result is the exit status; and
+// a stack overflow is a compile diagnostic. `cli_main_bootstrap` is the
+// generation's stage1 (cli_adapter_cli_main_with_lanes.vibe).
+const COMPILER_ENTRIES = new Set(["cli_main", "cli_main_bootstrap"]);
+
 const {
   GuestExit,
   OBJ_STRING,
@@ -1263,7 +1270,7 @@ async function main() {
       invoke.startsWith("__test_") || invoke.startsWith("__bench_");
     const skipRunInit =
       process.env.VIBE_SKIP_RUN_INIT === "1" ||
-      ((invoke === "cli_main" || invoke === "main" || isPerBlockExport) &&
+      ((COMPILER_ENTRIES.has(invoke) || invoke === "main" || isPerBlockExport) &&
         process.env.VIBE_FORCE_RUN_INIT !== "1");
     let resolvedEnv = 0;
     if (!skipRunInit && invoke !== "_start" && typeof instance.exports._start === "function") {
@@ -1898,7 +1905,7 @@ async function main() {
   }
   const invoke = invokes[invokes.length - 1];
   emitResult(invoke, result, isSelfhost);
-  if (invoke === "cli_main" || process.env.VIBE_RUNNER_EXIT_WITH_RESULT === "1") {
+  if (COMPILER_ENTRIES.has(invoke) || process.env.VIBE_RUNNER_EXIT_WITH_RESULT === "1") {
     process.exitCode = resultToExitCode(result, isSelfhost);
   }
 }
@@ -1953,7 +1960,7 @@ main().catch((err) => {
   // one, silently losing the diagnostic all over again. Match
   // read_arg_or_env's precedence: positional arg (host.passthroughArgsGlobal[1])
   // first.
-  if (err instanceof RangeError && /call stack/i.test(err.message || "") && host.currentInvokeGlobal && host.currentInvokeGlobal !== "cli_main") {
+  if (err instanceof RangeError && /call stack/i.test(err.message || "") && host.currentInvokeGlobal && !COMPILER_ENTRIES.has(host.currentInvokeGlobal)) {
     // #2988: the overflow happened while RUNNING the user's program, not while
     // compiling it. The compiler-side message below ("one expression nests too
     // deeply ... split the file") sent the reader to a file that was fine.

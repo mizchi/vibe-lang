@@ -24,18 +24,21 @@ class ReceiptTests(unittest.TestCase):
         self.source.write_text('export fn cli_main() -> Int { 42 }\n')
         self.seed = self.root / 'seed.wasm'
         self.seed.write_bytes(b'seed-v1')
+        self.bootstrap = self.root / 'bootstrap.wasm'
+        self.bootstrap.write_bytes(b'bootstrap-v1')
         self.product = self.root / 'checked.wasm'
         self.product.write_bytes(b'validated-wasm')
         self.request = self.root / 'request.json'
         self.published = self.root / 'published.vibe'
-        self.out = self.root / 'stage1.wasm'
+        self.stage1 = self.root / 'stage1.wasm'
+        self.out = self.root / 'stage2.wasm'
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('VIBE_')}
 
     def invoke(self, mode, *args, entry='cli_main', env=None):
         return subprocess.run([sys.executable, str(HELPER), mode,
             '--root', str(self.root), '--scripts', str(self.root / 'scripts'),
             '--source', str(self.source), '--seed', str(self.seed),
-            '--runner', str(self.runner), '--entry', entry, *map(str, args)],
+            '--bootstrap', str(self.bootstrap), '--runner', str(self.runner), '--entry', entry, *map(str, args)],
             env=self.env | (env or {}), capture_output=True, text=True)
 
     def save_request(self):
@@ -51,6 +54,7 @@ class ReceiptTests(unittest.TestCase):
 
     def consume(self, **kwargs):
         return self.invoke('consume', '--receipt-source', self.published,
+                           '--stage1-destination', self.stage1,
                            '--destination', self.out, **kwargs)
 
     def test_copied_source_reuses_exact_product(self):
@@ -59,15 +63,18 @@ class ReceiptTests(unittest.TestCase):
         result = self.consume()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.out.read_bytes(), self.product.read_bytes())
+        self.assertEqual(self.stage1.read_bytes(), self.bootstrap.read_bytes())
         self.assertEqual(self.published.read_bytes(), self.source.read_bytes())
 
     def test_mutations_refuse_without_touching_old_output(self):
-        for target in ['source', 'seed', 'runner', 'host', 'product', 'receipt', 'published']:
+        for target in ['source', 'seed', 'runner', 'host', 'stage1', 'product', 'receipt', 'published']:
             with self.subTest(target=target):
                 self.publish()
                 self.out.write_bytes(b'old-complete-output')
+                self.stage1.write_bytes(b'old-complete-stage1')
                 paths = {'source': self.source, 'seed': self.seed, 'runner': self.runner,
                     'host': self.root / 'scripts/wasm_vibe_host_runner.js',
+                    'stage1': Path(str(self.published) + '.seed-validation.stage1.wasm'),
                     'product': Path(str(self.published) + '.seed-validation.wasm'),
                     'receipt': Path(str(self.published) + '.seed-validation.json'),
                     'published': self.published}
@@ -76,6 +83,7 @@ class ReceiptTests(unittest.TestCase):
                 path.write_bytes(original + b'changed')
                 self.assertNotEqual(self.consume().returncode, 0)
                 self.assertEqual(self.out.read_bytes(), b'old-complete-output')
+                self.assertEqual(self.stage1.read_bytes(), b'old-complete-stage1')
                 path.write_bytes(original)
 
     def test_entry_and_unknown_environment_change_refuse(self):
@@ -115,7 +123,7 @@ class ReceiptTests(unittest.TestCase):
         self.publish()
         receipt = Path(str(self.published) + '.seed-validation.json')
         self.out.write_bytes(b'old-complete-output')
-        for value in [None, [], {'schema': 1, 'request': []}, {'schema': 1, 'request': 7}]:
+        for value in [None, [], {'schema': 2, 'request': []}, {'schema': 2, 'request': 7}]:
             with self.subTest(value=value):
                 receipt.write_text(json.dumps(value))
                 result = self.consume()
