@@ -2285,9 +2285,14 @@ export fn cli_main_bootstrap() -> Int with Exception + Fs + Env {
   if Env::get("VIBE_EMIT_MERGED_SOURCE") == "1" {
     return adapter_emit_merged_source(input_path = input_path, output_path = output_path, checked_error_row = checked_error_row)
   }
-  let backend = Env::get("VIBE_BACKEND")
-  if Env::get("VIBE_RC") != "0" || Env::get("VIBE_INTERNAL_TRUSTED_SOURCE") != "1" || (backend != "" && backend != "linear") {
-    return emit_compile_diag(output_path = output_path, msg = "the bootstrap compiler only compiles generated compiler source on the bump lane (VIBE_RC=0 VIBE_INTERNAL_TRUSTED_SOURCE=1, linear backend) -- use the generation's stage2 for anything else")
+  // The same request reader `cli_main` uses, so every setting that picks a lane
+  // or changes the emitted bytes (relocation width) means the same here.
+  let bump_lane = match ss_lane_request(Env::get("VIBE_RC")) {
+    SsLaneBump => true,
+    _ => false
+  }
+  if !bump_lane || Env::get("VIBE_INTERNAL_TRUSTED_SOURCE") != "1" {
+    return emit_compile_diag(output_path = output_path, msg = "the bootstrap compiler only compiles generated compiler source on the bump lane (VIBE_RC=0 VIBE_INTERNAL_TRUSTED_SOURCE=1, linear backend, no VIBE_COVERAGE) -- use the generation's stage2 for anything else")
   }
   let source_cfg = apply_cfg_env(source = Fs::read_file(input_path), cfg_csv = Env::get("VIBE_CFG"))
   handle {

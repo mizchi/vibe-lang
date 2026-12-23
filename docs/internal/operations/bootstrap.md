@@ -118,7 +118,9 @@ A missing, stale, unsupported or damaged receipt falls back to the full route:
 the seed compiles the whole flat source as stage1, and that stage1 compiles it
 again as stage2 (`stages.stage1.compiler` is `full`).
 `generations.sh build --full-stage1` asks for that route directly; its stage2
-must equal the default one byte for byte. Filesystem/emission/source-map
+must equal the default one byte for byte. A coverage or gc request
+(`VIBE_COVERAGE=1`, `VIBE_BACKEND=gc`) validates with the seed and takes the
+full route too, because the bootstrap compiler has neither lane. Filesystem/emission/source-map
 requests and immutable heap-policy evaluation do not reuse products. Receipt
 publication follows successful source validation, with the receipt written
 last: interruption can cause a miss but cannot make a partial product valid. An

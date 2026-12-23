@@ -14,7 +14,7 @@
 // the error paths must still produce.
 
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -198,6 +198,10 @@ test("the shell runner raises the OS stack to fit the --stack-size it passes", (
   const raised = runShellRunner("ulimit -S -s 4096", "--stack-size=16384", 0);
   assert.equal(raised.status, 0, raised.stderr);
   assert.equal(raised.limit, "32768");
+  // node reads the number as decimal; a leading zero is not octal.
+  const zero = runShellRunner("ulimit -S -s 4096", "--stack-size=016384", 0);
+  assert.equal(zero.status, 0, zero.stderr);
+  assert.equal(zero.limit, "32768");
   // A limit that already fits is left alone.
   const kept = runShellRunner("ulimit -S -s 8192", "--stack-size=2000", 0);
   assert.equal(kept.limit, "8192");
@@ -213,4 +217,33 @@ test("a crash under a hard limit too small for --stack-size says so", () => {
   const failed = runShellRunner(small, "--stack-size=16384", 3);
   assert.equal(failed.status, 3);
   assert.doesNotMatch(failed.stderr, /OS stack limit/);
+});
+
+test("the shell runner passes a termination signal to a node it could not exec", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-runner-signal-"));
+  try {
+    // The fake node reports its pid, then its stdin, then waits for a signal.
+    fs.writeFileSync(
+      path.join(dir, "node"),
+      '#!/bin/bash\ncase "$*" in *wasm_vibe_host_runner.js*) trap "echo got-term; exit 7" TERM; read -r l; echo "stdin=$l"; while :; do sleep 0.1; done ;; esac\necho v0.0.0-fake\n',
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir, VIBE_NODE_WASM_FLAGS: "--stack-size=16384" };
+    delete env.VIBE_NODE_STACK_SIZE;
+    delete env.VIBE_NODE_EXTRA_FLAGS;
+    const script = path.join(__dirname, "run_wasm_vibe_host_runner.sh");
+    const child = spawn("bash", ["-c", 'ulimit -S -s 4096 && ulimit -H -s 8192 && exec bash "$0" x.wasm', script], { env, stdio: ["pipe", "pipe", "inherit"] });
+    let out = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      if (String(chunk).includes("stdin=")) child.kill("SIGTERM");
+    });
+    child.stdin.write("hello\n");
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.match(out, /stdin=hello/);
+    assert.match(out, /got-term/);
+    assert.equal(code, 7);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

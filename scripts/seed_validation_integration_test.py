@@ -167,8 +167,17 @@ fi
             self.assertEqual(Path(str(source) + suffix).read_bytes(), content)
 
     def test_seed_validation_mode_compiles_with_the_seed_and_keeps_no_product(self):
-        env = self.env | {'VIBE_ADAPTER_MODULE_SOURCE_OUT': 'shipped.vibe',
-                          'VIBE_BUNDLE_VALIDATE_WITH_SEED': '1'}
+        self.check_seed_validation({'VIBE_BUNDLE_VALIDATE_WITH_SEED': '1'})
+
+    def test_coverage_request_is_validated_by_the_seed(self):
+        # The bootstrap compiler cannot instrument; its product must not become stage2.
+        self.check_seed_validation({'VIBE_COVERAGE': '1'})
+
+    def test_gc_request_is_validated_by_the_seed(self):
+        self.check_seed_validation({'VIBE_BACKEND': 'gc'})
+
+    def check_seed_validation(self, extra):
+        env = self.env | {'VIBE_ADAPTER_MODULE_SOURCE_OUT': 'shipped.vibe'} | extra
         result = subprocess.run(['bash', str(self.root / 'scripts/generate_bundle.sh')],
                                 cwd=self.root, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

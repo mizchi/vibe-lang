@@ -1183,7 +1183,13 @@ validate_module_source_compiles() {
   local check_wasm
   check_wasm="$(mktemp "$PROJECT_ROOT/_build/module_source_validate.XXXXXX.wasm")"
   local compiler_wasm="$BOOTSTRAP_WASM" compiler_entry="$BOOTSTRAP_ENTRY"
-  if [ "${VIBE_BUNDLE_VALIDATE_WITH_SEED:-0}" = "1" ]; then
+  # The bootstrap compiler has the bump lane only. A coverage or gc request is
+  # the full compiler's: validate with the seed, keep no product, and let
+  # generations.sh take the full route.
+  local with_seed="${VIBE_BUNDLE_VALIDATE_WITH_SEED:-0}"
+  if [ "${VIBE_COVERAGE:-}" = "1" ]; then with_seed=1; fi
+  case "${VIBE_BACKEND:-}" in ''|linear) ;; *) with_seed=1 ;; esac
+  if [ "$with_seed" = "1" ]; then
     compiler_wasm="$seed_wasm"
     compiler_entry="cli_main"
   fi

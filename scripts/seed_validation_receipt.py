@@ -87,6 +87,7 @@ def request(args, bootstrap):
                       (name.startswith('VIBE_') and name.endswith('_OUT') and name not in ORCHESTRATION) or
                       (name == 'VIBE_BACKEND' and value not in {'', 'linear'}) or
                       name.startswith(('VIBE_EMIT_', 'VIBE_LINE_MAP')) or
+                      (name == 'VIBE_COVERAGE' and value == '1') or
                       (name == 'VIBE_FS_COMPILE' and value != '0')):
             raise ValueError('request requires a fresh compile: ' + name)
     root = args.root.resolve()
