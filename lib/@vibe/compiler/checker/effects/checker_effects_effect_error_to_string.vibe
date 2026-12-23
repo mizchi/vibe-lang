@@ -1938,7 +1938,42 @@ fn afe_callable_body_locals(params: Array[(String, Option[TypeExpr])], args: Arr
   body_locals
 }
 
+/// `None` in the payloads settles the answer of `afe_perform_payload_head`.
+fn afe_payloads_settled(_ out: Array[Option[String]]) -> Bool {
+  Array::length(out) > 0 && Array::get(out, at = Array::length(out) - 1) is None
+}
+
+/// The heads of what `expr` performs `op` with. The walk enters every callee
+/// once per call path, so it stops at the first unknown head, and records one
+/// that disagrees with the first as unknown: either makes the answer `None`.
 fn afe_collect_perform_payloads(expr: Expr, op: String, payload_index: Int, env: TypeEnv, locals: AfeLocals, out: Array[Option[String]]) -> Unit {
+  if afe_payloads_settled(out) {
+    ()
+  } else {
+    afe_collect_open_perform_payloads(expr = expr, op = op, payload_index = payload_index, env = env, locals = locals, out = out)
+  }
+}
+
+fn afe_push_payload(out: Array[Option[String]], head: Option[String]) -> Unit {
+  if Array::length(out) == 0 {
+    Array::push(out, value = head)
+  } else {
+    let agrees = match Array::get(out, at = 0) {
+      Some(first) => match head {
+        Some(name) => name == first,
+        None => false
+      },
+      None => false
+    }
+    if !agrees {
+      Array::push(out, value = None)
+    } else {
+      ()
+    }
+  }
+}
+
+fn afe_collect_open_perform_payloads(expr: Expr, op: String, payload_index: Int, env: TypeEnv, locals: AfeLocals, out: Array[Option[String]]) -> Unit {
   match expr {
     EHandle(body, arms) => {
       if !afe_handler_consumes_op(arms = arms, op = op) {
@@ -1977,7 +2012,7 @@ fn afe_collect_perform_payloads(expr: Expr, op: String, payload_index: Int, env:
         EIdent(name, _) => if name == "perform" && Array::length(args) == 1 {
           match Array::get(args, at = 0) {
             ECall(EIdent(op_name, _), oargs, _, _) => if afe_op_name_matches(name = op_name, op = op) && payload_index >= 0 && payload_index < Array::length(oargs) {
-              Array::push(out, value = afe_expr_head_name(e = Array::get(oargs, at = payload_index), env = env, locals = locals))
+              afe_push_payload(out = out, head = afe_expr_head_name(e = Array::get(oargs, at = payload_index), env = env, locals = locals))
             } else {
               ()
             },
@@ -2029,30 +2064,10 @@ fn afe_collect_perform_payloads(expr: Expr, op: String, payload_index: Int, env:
 fn afe_perform_payload_head(body: Expr, op: String, payload_index: Int, env: TypeEnv, locals: AfeLocals) -> Option[String] {
   let payloads = array_empty()
   afe_collect_perform_payloads(expr = body, op = op, payload_index = payload_index, env = env, locals = locals, out = payloads)
-  if Array::length(payloads) == 0 {
+  if Array::length(payloads) == 0 || afe_payloads_settled(payloads) {
     None
   } else {
-    let mut i = 1
-    let mut result = Array::get(payloads, at = 0)
-    while i < Array::length(payloads) {
-      match result {
-        Some(expected) => match Array::get(payloads, at = i) {
-          Some(actual) => if actual != expected {
-            result = None
-          } else {
-            ()
-          },
-          None => {
-            result = None
-          }
-        },
-        None => {
-          i = Array::length(payloads)
-        }
-      }
-      i = i + 1
-    }
-    result
+    Array::get(payloads, at = 0)
   }
 }
 

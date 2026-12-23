@@ -816,8 +816,36 @@ fn is_enum_ctor_name(name: String, defs: Array[TypeDef]) -> Bool {
 
 export fn direct_result_enum_payload_param_indices(body: Expr, params: Array[(String, Option[TypeExpr])], defs: Array[TypeDef]) -> Array[Int] {
   let found = array_empty()
-  result_enum_payload_params(body = body, params = params, defs = defs, alias_names = array_empty(), alias_indices = array_empty(), found = found)
+  if Array::length(params) > 0 && tail_builds_enum(body = body, defs = defs) {
+    result_enum_payload_params(body = body, params = params, defs = defs, alias_names = array_empty(), alias_indices = array_empty(), found = found)
+  } else {
+    ()
+  }
   found
+}
+
+/// Whether some tail `result_enum_payload_params` reaches is an enum
+/// constructor. Most bodies have none, and that walk searches every value it
+/// passes for every parameter.
+fn tail_builds_enum(body: Expr, defs: Array[TypeDef]) -> Bool {
+  match body {
+    ECall(EIdent(ctor_name, _), _, _, _) => is_enum_ctor_name(name = ctor_name, defs = defs),
+    ESeq(_, right) => tail_builds_enum(body = right, defs = defs),
+    ELet(_, _, rest, _) => tail_builds_enum(body = rest, defs = defs),
+    ELetMut(_, _, rest, _) => tail_builds_enum(body = rest, defs = defs),
+    EAssign(_, _, rest, _) => tail_builds_enum(body = rest, defs = defs),
+    EAssignOp(_, _, _, rest, _) => tail_builds_enum(body = rest, defs = defs),
+    EIf(_, then_expr, else_expr) => tail_builds_enum(body = then_expr, defs = defs) || tail_builds_enum(body = else_expr, defs = defs),
+    EMatch(_, arms) => {
+      let mut builds = false
+      for arm in arms {
+        let (_, arm_body) = arm
+        builds = builds || tail_builds_enum(body = arm_body, defs = defs)
+      }
+      builds
+    },
+    _ => false
+  }
 }
 
 /// The parameters whose values the enum constructor at the body's TAIL holds

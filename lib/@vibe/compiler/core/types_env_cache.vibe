@@ -17,7 +17,7 @@ import ./exception_effect.vibe {
 }
 
 import ./sorted_index.vibe {
-  apply_perm_strings, sort_perm_by_names
+  apply_perm_strings, sort_perm_by_names, str_lt
 }
 
 import ./env_name_index.vibe {
@@ -865,10 +865,129 @@ fn env_without_complete_prefix(_ env: TypeEnv) -> TypeEnv {
 /// keep falling back. Later tuck-behind binds record their names in the
 /// snapshot's shared over-approximation before making the new chain visible.
 export fn env_cache_complete(_ env: TypeEnv) -> TypeEnv {
-  match env_cache(env_without_complete_prefix(env)) {
+  let cached = match env_cache_extended(env) {
+    Some(extended) => extended,
+    None => env_cache(env_without_complete_prefix(env))
+  }
+  match cached {
     EnvCached(names, bindings, rest) => EnvCached(env_name_index_with_tail_names(names), bindings, rest),
     other => other
   }
+}
+
+/// `env_cache` over a large environment that already has a complete snapshot
+/// under a prefix of binds. The snapshot's rows are sorted, so only the names
+/// bound since then are sorted, and the two are merged. Those are the prefix's,
+/// nearest first, and the ones tucked behind the snapshot, which it recorded.
+/// `None` when there is no such snapshot, or a small one: sorting it all is
+/// then as cheap.
+fn env_cache_extended(_ env: TypeEnv) -> Option[TypeEnv] {
+  let names: Array[String] = []
+  let bindings: Array[EnvValueBinding] = []
+  let seen: MutMap[String, Int] = MutMap::new_string()
+  let mut cur = env
+  let mut done = false
+  let mut out = None
+  while !done {
+    match cur {
+      EnvBind(name, binding, rest) => {
+        if MutMap::insert_if_absent(seen, k = name, v = 1) {
+          Array::push(names, value = name)
+          Array::push(bindings, value = binding)
+        }
+        cur = rest
+      },
+      EnvTraitDef(_, _, _, _, rest, _, _) => cur = rest,
+      EnvTraitImpl(_, _, rest) => cur = rest,
+      EnvTraitImplGen(_, _, _, _, rest) => cur = rest,
+      EnvTypeDefs(_, _, rest) => cur = rest,
+      EnvShowWrappers(_, _, rest) => cur = rest,
+      EnvMutCell(_, _, rest) => cur = rest,
+      EnvCached(index, rows, rest) => {
+        done = true
+        if env_name_index_has_tail_names(index) && env_name_index_length(index) >= 1024 {
+          env_collect_tucked(index = index, tail = rest, seen = seen, names = names, bindings = bindings)
+          out = Some(env_merge_rows(index = index, rows = rows, names = names, bindings = bindings, seen = seen, rest = env_without_complete_prefix(env)))
+        }
+      },
+      EnvEmpty => done = true,
+      EnvFlat(_) => done = true
+    }
+  }
+  out
+}
+
+/// The nearest binding of each name tucked behind `index` since it was built.
+fn env_collect_tucked(index: EnvNameIndex, tail: TypeEnv, seen: MutMap[String, Int], names: Array[String], bindings: Array[EnvValueBinding]) -> Unit {
+  let note = (name: String, binding: EnvValueBinding) -> Unit {
+    if !env_name_index_miss_is_final(index = index, name = name) && MutMap::insert_if_absent(seen, k = name, v = 1) {
+      Array::push(names, value = name)
+      Array::push(bindings, value = binding)
+    }
+  }
+  let mut cur = tail
+  let mut done = false
+  while !done {
+    match cur {
+      EnvBind(name, binding, rest) => {
+        note(name, binding)
+        cur = rest
+      },
+      EnvTraitDef(_, _, _, _, rest, _, _) => cur = rest,
+      EnvTraitImpl(_, _, rest) => cur = rest,
+      EnvTraitImplGen(_, _, _, _, rest) => cur = rest,
+      EnvTypeDefs(_, _, rest) => cur = rest,
+      EnvShowWrappers(_, _, rest) => cur = rest,
+      EnvMutCell(_, _, rest) => cur = rest,
+      EnvCached(_, _, rest) => cur = rest,
+      EnvEmpty => done = true,
+      EnvFlat(flat) => {
+        for row in flat {
+          let (name, binding) = row
+          note(name, binding)
+        }
+        done = true
+      }
+    }
+  }
+}
+
+/// The rows of a snapshot with `names` (each once, all in `seen`) replacing or
+/// joining its own, in name order.
+fn env_merge_rows(index: EnvNameIndex, rows: Array[EnvValueBinding], names: Array[String], bindings: Array[EnvValueBinding], seen: MutMap[String, Int], rest: TypeEnv) -> TypeEnv {
+  let perm = sort_perm_by_names(names)
+  let total = env_name_index_length(index)
+  let merged_names: Array[String] = Array::with_capacity(total + Array::length(names))
+  let merged_rows: Array[EnvValueBinding] = Array::with_capacity(total + Array::length(names))
+  let mut next = 0
+  let mut row = 0
+  while row < total {
+    let name = env_name_index_at(index = index, row = row)
+    let mut before = next < Array::length(perm)
+    while before {
+      let at = Array::get(perm, at = next)
+      if str_lt(a = Array::get(names, at = at), b = name) {
+        Array::push(merged_names, value = Array::get(names, at = at))
+        Array::push(merged_rows, value = Array::get(bindings, at = at))
+        next = next + 1
+        before = next < Array::length(perm)
+      } else {
+        before = false
+      }
+    }
+    if !MutMap::has(seen, k = name) {
+      Array::push(merged_names, value = name)
+      Array::push(merged_rows, value = Array::get(rows, at = row))
+    }
+    row = row + 1
+  }
+  while next < Array::length(perm) {
+    let at = Array::get(perm, at = next)
+    Array::push(merged_names, value = Array::get(names, at = at))
+    Array::push(merged_rows, value = Array::get(bindings, at = at))
+    next = next + 1
+  }
+  env_cached(names = merged_names, bindings = merged_rows, rest = rest)
 }
 
 /// Bring the complete snapshot under a prefix of rebinds back to the head,
