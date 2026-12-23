@@ -355,6 +355,22 @@ identity. Pinned by `fixtures/eq_bound_nested_witness_test.vibe` and the
 `fixtures/err_eq_{nested_witness_unreadable,nested_witness_fn_unreadable,witness_missing}_refused.vibe`
 rows.
 
+**That covers an APPLIED constructor formal** (#4261): `F` of
+`[F[_]: Pick](xs: Array[F[Int]])`. The scan for a nested formal skipped the
+head of a type application, so no dictionary was threaded and `x.pick(..)` on
+an element checked clean and built a module that does not load. The call reads
+`F` from the head of the argument's type. Where no parameter carries the
+formal, a method called on a value (`x.size()`) is refused by `vibe check` like
+the qualified `T::size`; the checker files each such call's method offset
+(`bound_method_sites`), because only it knows the receiver's type. A
+constructor argument whose type is not known at the call is refused with the
+edit, at the call, where it used to emit the call without its dictionary. A
+`let` whose value has no readable type masks the outer binding's witness row,
+which used to answer for it. Pinned by
+`fixtures/constructor_nested_witness_test.vibe`,
+`fixtures/err_{constructor_witness_unreadable,eq_shadowed_witness_target}_refused.vibe`
+and `fixtures/typecheck/err_dot_call_no_*witness_carrier.vibe`.
+
 **The bound itself is required** (#2474): `==` / `!=`
 on an operand whose type mentions a formal with no `Eq` bound (bare `T`,
 `Option[T]`, `(T, Int)`, `Array[T]`) is rejected by the checker, because the

@@ -9,7 +9,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  impl_method_owner, impl_target_key, trait_ref_args, trait_ref_from_key, trait_ref_name, type_param_name
+  impl_method_owner, impl_target_key, trait_ref_args, trait_ref_from_key, trait_ref_name, type_param_arity, type_param_name
 }
 
 import @vibe/core {
@@ -17,7 +17,7 @@ import @vibe/core {
 }
 
 import ./formal_scope.vibe {
-  formal_in_scope
+  formal_in_scope, formals_contain_source_name
 }
 
 import ./state.vibe {
@@ -258,8 +258,9 @@ export fn decode_nested_recv_index(_ idx: Int) -> Int {
 /// function type's RESULT (`make: () -> T` hands the body a `T` each call; the
 /// call site reads `T` off the function argument's type). A function type's
 /// parameters are not counted: a value flows from the body into them, never
-/// out. Asked only after the direct, constructor and array-element receivers
-/// have all missed.
+/// out. A constructor parameter `F` is mentioned where it is applied
+/// (`xs: Array[F[Int]]`, #4261). Asked only after the direct, constructor and
+/// array-element receivers have all missed.
 ///
 /// Before this, a bound whose formal appeared only nested got no dictionary
 /// at all, and nothing said so: `fn f[T: Eq](a: Option[T], b: Option[T])`
@@ -287,7 +288,7 @@ export fn find_nested_recv_indices(params: Array[(String, Option[TypeExpr])], tp
 fn ty_has_data_occurrence(t: TypeExpr, tp: String) -> Bool {
   match t {
     TyName(n) => n == tp,
-    TyApp(_, args) => tys_have_data_occurrence(ts = args, tp = tp),
+    TyApp(head, args) => head == tp || tys_have_data_occurrence(ts = args, tp = tp),
     TyTuple(items) => tys_have_data_occurrence(ts = items, tp = tp),
     // Codex on #3302: a function's result is a carrier too. Leaving it out
     // threaded no witness for `fn f[T: Eq](make: () -> T)`, and it let a call
@@ -308,6 +309,19 @@ fn tys_have_data_occurrence(ts: Array[TypeExpr], tp: String) -> Bool {
   found
 }
 
+/// Whether `name` is a constructor formal (`F` of `[F[_]]`) of `tparams`.
+export fn is_constructor_formal(tparams: Array[String], name: String) -> Bool {
+  let mut found = false
+  for tp in tparams {
+    if type_param_arity(tp) > 0 && type_param_name(tp) == name {
+      found = true
+    } else {
+      ()
+    }
+  }
+  found
+}
+
 /// The constructor formal that owns a generic function's result, after
 /// expanding aliases such as `Apply[F, A] = F[A]`. Nested-call witness
 /// recovery must follow this formal's receiver rather than whichever
@@ -321,7 +335,7 @@ export fn return_constructor_param(ret: Option[TypeExpr], threaded: Array[(Strin
       let mut result = ""
       while head != "" && i < Array::length(threaded) {
         let (type_param, _, recv_idx) = Array::get(threaded, at = i)
-        if type_param == head && is_constructor_recv_index(recv_idx) {
+        if type_param == head && (is_constructor_recv_index(recv_idx) || is_nested_recv_index(recv_idx)) {
           result = head
           i = Array::length(threaded)
         } else {
@@ -398,7 +412,9 @@ fn collect_generic_impl_owners(_ stmts: Array[Stmt]) -> Array[String] {
 /// pass can thread a witness dictionary for `T` — and build_gens above derives
 /// that ability purely from the signature: a parameter of type `T`
 /// (find_recv_index), a parameter of type `Array[T]`
-/// (find_array_elem_recv_index, #1199), or the function being a bounded
+/// (find_array_elem_recv_index, #1199), a parameter that mentions `T` deeper
+/// or applies a constructor parameter `F` (find_nested_recv_indices,
+/// find_constructor_recv_index), or the function being a bounded
 /// generic-impl method (collect_generic_impl_owners — its dict arrives with the
 /// impl witness instead). A bounded generic with NONE of those is never
 /// registered in `gens`, its body is never rewritten, and `T::m` reaches
@@ -413,7 +429,10 @@ fn collect_generic_impl_owners(_ stmts: Array[Stmt]) -> Array[String] {
 /// no `T::m` can name one and the scan stays inert for them — same reason the
 /// checker's own `resolve_trait_method_ident` never resolves through a marker
 /// bound.
-export fn collect_undispatchable_trait_method_errors(stmts: Array[Stmt], env: TypeEnv) -> Array[String] {
+///
+/// `dot_calls` are the calls `v.m(..)` the checker resolved to a bound method:
+/// the offset of the method name, and the `T::m` it stands for.
+export fn collect_undispatchable_trait_method_errors(stmts: Array[Stmt], env: TypeEnv, dot_calls: Array[(Int, String)]) -> Array[String] {
   let out = empty_str_array()
   let gimpl_owners = collect_generic_impl_owners(stmts)
   let mut i = 0
@@ -460,7 +479,7 @@ export fn collect_undispatchable_trait_method_errors(stmts: Array[Stmt], env: Ty
             if has_carrier {
               ()
             } else {
-              push_undispatchable_refs(e = fbody, fname = fname, tp = tpname, trait_list = trait_list, env = env, out = out)
+              push_undispatchable_refs(e = fbody, fname = fname, formal = tp, trait_list = trait_list, env = env, dot_calls = dot_calls, out = out)
             }
             bi = bi + 1
           }
@@ -499,49 +518,101 @@ fn trait_ref_spelling(_ key: String) -> String {
   }
 }
 
-/// Scan one carrier-less bound's function body for `tp::member` references
-/// that name a method of one of the bound traits, pushing one actionable
-/// diagnostic per distinct reference. Values and calls are both caught — an
-/// unrewritten `T::m` is equally unresolvable either way.
-fn push_undispatchable_refs(e: Expr, fname: String, tp: String, trait_list: Array[String], env: TypeEnv, out: Array[String]) -> Unit {
-  match e {
-    EIdent(nm, _) => match split_qualified(nm) {
-      Some(parts) => {
-        let (head, member) = parts
-        if head == tp {
-          let mut ti = 0
-          let mut reported = false
-          while ti < Array::length(trait_list) {
-            let tr = Array::get(trait_list, at = ti)
-            if !reported && tr != "" {
-              match trait_method_sig_binders_deep(env = env, trait_name = tr, method_name = member) {
-                Some(_) => {
-                  reported = true
-                  let msg = String::concat(fname, String::concat(": `", String::concat(nm, String::concat("` cannot be dispatched here: no parameter of `", String::concat(fname, String::concat("` carries the `[", String::concat(tp, String::concat(": ", String::concat(trait_ref_spelling(tr), String::concat("]` witness. Add a parameter of type `", String::concat(tp, String::concat("` (or `Array[", String::concat(tp, String::concat("]`) so call sites can supply the impl, or call `", String::concat(member, "` on a concrete type instead.")))))))))))))))
-                  if str_array_contains(arr = out, val = msg) {
-                    ()
-                  } else {
-                    Array::push(out, value = msg)
-                  }
-                },
-                None => ()
-              }
-            }
-            ti = ti + 1
+/// The method `name` stands for when it is `<tp>::<method>` of one of the
+/// bound traits: the method, and the trait that declares it.
+fn bound_method_ref(name: String, tp: String, trait_list: Array[String], env: TypeEnv) -> Option[(String, String)] {
+  match split_qualified(name) {
+    Some((head, member)) => if head == tp {
+      let mut found = None
+      for tr in trait_list {
+        if (found is None) && tr != "" && (trait_method_sig_binders_deep(env = env, trait_name = tr, method_name = member) is Some(_)) {
+          found = Some((member, tr))
+        } else {
+          ()
+        }
+      }
+      found
+    } else {
+      None
+    },
+    None => None
+  }
+}
+
+/// `formal` as a parameter's type may spell it: `T`, or `F[Int]` for a
+/// constructor parameter, which is no type until it is applied.
+fn carrier_spelling(_ formal: String) -> String {
+  let arity = type_param_arity(formal)
+  if arity > 0 {
+    let args: Array[String] = []
+    while Array::length(args) < arity {
+      Array::push(args, value = "Int")
+    }
+    type_param_name(formal) + "[" + String::join(args, sep = ", ") + "]"
+  } else {
+    type_param_name(formal)
+  }
+}
+
+/// The refusal of `spelled`, a use of the bound method `member`.
+fn undispatchable_msg(fname: String, spelled: String, member: String, formal: String, tr: String) -> String {
+  let carrier = carrier_spelling(formal)
+  fname + ": `" + spelled + "` cannot be dispatched here: no parameter of `" + fname + "` carries the `[" + type_param_name(formal) + ": " + trait_ref_spelling(tr) + "]` witness. Add a parameter of type `" + carrier + "` (or `Array[" + carrier + "]`) so call sites can supply the impl, or call `" + member + "` on a concrete type instead."
+}
+
+/// Scan one carrier-less bound's function body for uses of a method of one of
+/// the bound traits, pushing one actionable diagnostic per distinct spelling.
+/// `T::m` is caught as a value and as a call -- unrewritten, it is equally
+/// unresolvable either way. `v.m(..)` is caught where the checker resolved it
+/// to `T::m` (`dot_calls`, by the offset of the method name); lowering read it
+/// as a struct field, and the module it emitted did not load (#4261).
+///
+/// `formal` is the binder's key. A nested binder of the same name is skipped:
+/// the uses under it are its own, and it is threaded separately.
+fn push_undispatchable_refs(e: Expr, fname: String, formal: String, trait_list: Array[String], env: TypeEnv, dot_calls: Array[(Int, String)], out: Array[String]) -> Unit {
+  let tp = type_param_name(formal)
+  let found = match e {
+    EIdent(nm, _) => match bound_method_ref(name = nm, tp = tp, trait_list = trait_list, env = env) {
+      Some((member, tr)) => Some((nm, member, tr)),
+      None => None
+    },
+    EDot(_, m, _, method_off) => {
+      let mut hit = None
+      for call in dot_calls {
+        if (hit is None) && call.0 == method_off && method_off >= 0 {
+          hit = match bound_method_ref(name = call.1, tp = tp, trait_list = trait_list, env = env) {
+            Some((member, tr)) => Some(("." + m + "(..)", member, tr)),
+            None => None
           }
         } else {
           ()
         }
-      },
-      None => ()
+      }
+      hit
     },
-    _ => ()
+    _ => None
   }
-  let kids = expr_children(e)
-  let mut ki = 0
-  while ki < Array::length(kids) {
-    push_undispatchable_refs(e = Array::get(kids, at = ki), fname = fname, tp = tp, trait_list = trait_list, env = env, out = out)
-    ki = ki + 1
+  match found {
+    Some((spelled, member, tr)) => {
+      let msg = undispatchable_msg(fname = fname, spelled = spelled, member = member, formal = formal, tr = tr)
+      if str_array_contains(arr = out, val = msg) {
+        ()
+      } else {
+        Array::push(out, value = msg)
+      }
+    },
+    None => ()
+  }
+  let rebinds = match e {
+    EFn(tparams, _, _, _, _, _) => formals_contain_source_name(formals = tparams, n = tp),
+    _ => false
+  }
+  if rebinds {
+    ()
+  } else {
+    for kid in expr_children(e) {
+      push_undispatchable_refs(e = kid, fname = fname, formal = formal, trait_list = trait_list, env = env, dot_calls = dot_calls, out = out)
+    }
   }
 }
 

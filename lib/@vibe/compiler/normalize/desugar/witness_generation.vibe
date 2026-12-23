@@ -80,7 +80,7 @@ import ./nested_witness.vibe {
 }
 
 import ./state.vibe {
-  dtd_eq_derived_generic, dtd_eq_known_types
+  dtd_eq_derived_generic, dtd_eq_known_types, dtd_witness_call_off
 }
 
 import ./add32_rows.vibe {
@@ -100,6 +100,7 @@ import ./trait_bounds.vibe {
   find_recv_index,
   impl_target_pattern_matches,
   is_array_elem_recv_index,
+  is_constructor_formal,
   is_constructor_recv_index,
   is_nested_recv_index,
   trait_ref_mentions_param,
@@ -515,6 +516,22 @@ fn dict_for_trait_in_scope(dict_binds: Array[(String, String, String, Array[Stri
   }
 }
 
+/// The refusal of a call whose arguments do not say what `type_param` stands
+/// for. `constructor` is true for a type-constructor parameter (`F[_]`).
+fn unread_receiver_msg(type_param: String, trait_name: String, constructor: Bool) -> String {
+  let off = Array::get(dtd_witness_call_off, at = 0)
+  let sample = if constructor {
+    "`let a: Option[Int] = None`, `let a: Array[Option[Int]] = []`, or a lambda's result type: `() -> Option[Int] { .. }`"
+  } else {
+    "`let a: Option[Int] = None`, or a lambda's result type: `() -> Int { .. }`"
+  }
+  "annotate the argument this call reads `" + type_param + "` from (for example " + sample + "): the type `" + type_param + "` stands for is needed for its `" + trait_ref_name(trait_name) + "` witness and is not available here" + (if off >= 0 {
+    " [@off=" + Int::to_string(off) + "]"
+  } else {
+    ""
+  })
+}
+
 /// #3287: the dictionary for a formal the callee receives NESTED
 /// (`a: Option[T]`). The formal's type is read by matching each carrying
 /// parameter's annotation against the argument (`nested_recv_binding`).
@@ -528,7 +545,8 @@ fn dict_for_trait_in_scope(dict_binds: Array[(String, String, String, Array[Stri
 /// cannot be read is refused with the edit, rather than emitting the call
 /// short its dictionary, which fails wasm validation.
 fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params: Array[String], nested_recvs: Array[(String, Int, TypeExpr)], orig_args: Array[Expr], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], fn_returns: Array[(String, String)], gens: Array[DictGen]) -> Option[Expr] with Exception {
-  let binding = nested_recv_binding(formal = type_param, nested_recvs = nested_recvs, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let binding = nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let constructor = is_constructor_formal(tparams = callee_type_params, name = type_param)
   let target = match binding {
     NestedFound(t) => Some(t),
     NestedAbsent => if trait_ref_name(trait_name) == dtd_eq_witness_trait() {
@@ -541,13 +559,21 @@ fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params:
   match target {
     Some(t) => {
       let nm = impl_target_head(t)
-      let concrete_trait = specialize_applied_trait_for_target(trait_name = trait_name, callee_params = callee_type_params, actual_target = t, gens = gens)
+      let named_trait = if constructor {
+        // A bound may name its own formal (`F: Mappable[F]`).
+        specialize_trait_constructors(trait_name = trait_name, substs = [
+          (type_param, nm)
+        ])
+      } else {
+        trait_name
+      }
+      let concrete_trait = specialize_applied_trait_for_target(trait_name = named_trait, callee_params = callee_type_params, actual_target = t, gens = gens)
       match dict_for_trait_in_scope(dict_binds = dict_binds, traits = traits, tparam = nm, trait_name = concrete_trait) {
         Some(dict) => Some(dict),
         None => build_concrete_dict_for_target(raw_target = t, trait_name = concrete_trait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = None)
       }
     },
-    None => throw("annotate the argument this call reads `" + type_param + "` from (for example `let a: Option[Int] = None`, or a lambda's result type: `() -> Int { .. }`): the type `" + type_param + "` stands for is needed for its `" + trait_ref_name(trait_name) + "` witness and is not available here")
+    None => throw(unread_receiver_msg(type_param = type_param, trait_name = trait_name, constructor = constructor))
   }
 }
 
@@ -700,6 +726,27 @@ fn ambiguous_applied_trait_msg(trait_name: String, callee_type_params: Array[Str
   }
 }
 
+/// The constructor `F` a call reads from the argument of its `F[..]` parameter,
+/// by matching the parameter's annotation against the argument's type. It
+/// answers for an argument whose own spelling names no constructor: an element
+/// (`one(x = xs[0])`, a `for` element).
+fn constructor_from_annotation(formal: String, type_params: Array[String], recv_idx: Int, param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
+  if recv_idx >= Array::length(param_types) {
+    None
+  } else {
+    match Array::get(param_types, at = recv_idx) {
+      Some(ann) => match nested_recv_binding(formal = formal, type_params = type_params, nested_recvs = [
+        (formal, recv_idx, ann)
+      ], orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+        NestedFound(t) => Some(impl_target_head(t)),
+        NestedAbsent => None,
+        NestedUnknown => None
+      },
+      None => None
+    }
+  }
+}
+
 /// None when any receiver's witness cannot be determined (the call is then left
 /// unrewritten). Each bound is satisfied either by a concrete dict literal (the
 /// receiver type is syntactically known) or by forwarding the caller's own dict
@@ -776,7 +823,10 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
     } else if ok && recv_idx >= 0 && recv_idx < Array::length(orig_args) {
       let recv_arg = Array::get(orig_args, at = recv_idx)
       let inferred = if is_constructor_recv {
-        infer_constructor_arg_type_name(arg = recv_arg, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        match infer_constructor_arg_type_name(arg = recv_arg, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+          Some(head) => Some(head),
+          None => constructor_from_annotation(formal = type_param, type_params = callee_type_params, recv_idx = recv_idx, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        }
       } else if is_elem_recv {
         infer_arg_elem_type_name(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       } else {
@@ -831,9 +881,13 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
             }
           }
         },
-        None => if is_constructor_recv || trait_ref_mentions_param(trait_name = trait_name, params = callee_type_params) {
-          // Constructor proofs and bounds still mentioning the callee's
-          // formals can be unresolved while rewriting a generic body.
+        None => if is_constructor_recv {
+          // Without its dictionary the call is short an argument, and the
+          // module it is emitted into does not load.
+          throw(unread_receiver_msg(type_param = type_param, trait_name = trait_name, constructor = true))
+        } else if trait_ref_mentions_param(trait_name = trait_name, params = callee_type_params) {
+          // Bounds still mentioning the callee's formals can be unresolved
+          // while rewriting a generic body.
           ok = false
         } else {
           // An ordinary receiver needs a dictionary here. Omitting it emits

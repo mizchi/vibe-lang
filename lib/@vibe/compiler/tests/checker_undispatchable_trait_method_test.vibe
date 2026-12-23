@@ -5,7 +5,7 @@ import @vibe/compiler/checker {
 }
 
 import @vibe/compiler/syntax {
-  lex, parse_program
+  lex, lex_with_offsets, parse_program, parse_program_located
 }
 
 //# Functions
@@ -105,4 +105,54 @@ test "reserved prefix is rejected on unbounded functions too" {
   let msg = first_check_error(src)
   assert(String::contains(msg, needle = "__dict_x"))
   assert(String::contains(msg, needle = "reserved"))
+}
+
+// #4261: the same check for a method called on a VALUE of the formal. It read
+// only the `T::m` spelling, so `x.size()` with no carrier checked clean and the
+// module trapped or did not load.
+
+/// `first_check_error` over a parse that carries offsets, as every command
+/// checks: a dot call is matched to the checker's resolution by its offset.
+fn first_located_error(_ source: String) -> String {
+  handle {
+    let (tokens, starts, _) = lex_with_offsets(source)
+    let _ = check_program(parse_program_located(tokens = tokens, starts = starts, source = source), checked_error_row = false)
+    ""
+  } with { Exception::Throw(msg) => msg }
+}
+
+let size_trait: String = "trait Size { size(Self) -> Int }\nimpl Size for Int { size(x: Int) -> Int { x } }\n"
+
+let pick_trait: String = "trait Pick[F[_]] { pick(F[Int], Int) -> Int }\nimpl Pick for Option { pick(xs: Option[Int], n: Int) -> Int { n } }\n"
+
+test "a dot call on a formal no parameter carries is rejected" {
+  let msg = first_located_error(size_trait + "fn each[T: Size](h: ((T) -> Int) -> Int) -> Int { h((x: T) -> { x.size() }) }\n")
+  assert(String::contains(msg, needle = "each: `.size(..)` cannot be dispatched here"))
+  assert(String::contains(msg, needle = "carries the `[T: Size]` witness"))
+  assert(String::contains(msg, needle = "Add a parameter of type `T` (or `Array[T]`)"))
+}
+
+test "a dot call on a constructor formal names an applied carrier" {
+  let msg = first_located_error(pick_trait + "fn each[F[_]: Pick](h: ((F[Int]) -> Int) -> Int) -> Int { h((x) -> x.pick(1)) }\n")
+  assert(String::contains(msg, needle = "each: `.pick(..)` cannot be dispatched here"))
+  assert(String::contains(msg, needle = "Add a parameter of type `F[Int]` (or `Array[F[Int]]`)"))
+}
+
+test "an applied constructor formal nested in a parameter carries the witness" {
+  for param in [
+    "Array[F[Int]]",
+    "Option[F[Int]]",
+    "(F[Int], Int)",
+    "() -> F[Int]"
+  ] {
+    assert_eq(first_located_error(pick_trait + "fn via[F[_]: Pick](xs: " + param + ") -> (F[Int], Int) -> Int { F::pick }\n"), "")
+  }
+}
+
+test "a dot call on a value whose type is concrete needs no carrier" {
+  assert_eq(first_located_error(size_trait + "fn two[T: Size]() -> Int { let n = 2\n  n.size() }\n"), "")
+}
+
+test "a nested binder of the same name carries its own witness" {
+  assert_eq(first_located_error(size_trait + "fn outer[T: Size]() -> Int { let g = [T: Size](x: T) -> Int { T::size(x) + x.size() }\n  g(1) }\n"), "")
 }

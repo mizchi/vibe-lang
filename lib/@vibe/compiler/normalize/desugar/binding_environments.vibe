@@ -36,6 +36,10 @@ import ./generic_equality.vibe {
   eq_ty_has_formal
 }
 
+import ./nested_witness.vibe {
+  array_element_type, element_read_array, mentions_scope_formal
+}
+
 import ./parameter_annotations.vibe {
   seed_var_types
 }
@@ -122,7 +126,18 @@ export fn bind_let_env_into(out: Array[(String, String)], name: String, val: Exp
       },
       _ => ""
     },
-    _ => ""
+    // An element (`let y = ys[0]` for `ys: Array[G[Int]]`).
+    _ => match element_read_array(val) {
+      Some(arr) => match array_element_type(arr = arr, struct_sets = struct_sets, var_types = out, fn_returns = fn_returns) {
+        Some(t) => if mentions_scope_formal(t) {
+          ty_to_eq_shape(t)
+        } else {
+          ""
+        },
+        None => ""
+      },
+      None => ""
+    }
   }
   match inferred {
     Some(tname) => Array::push(out, value = (name, tname)),

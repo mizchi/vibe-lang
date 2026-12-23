@@ -1,0 +1,240 @@
+//# #4261: a constructor-bounded formal the parameters mention only NESTED,
+//# applied (`xs: Array[F[Int]]` under `[F[_]: Pick]`). No parameter was found
+//# to carry its witness, so the dictionary was never threaded: a method called
+//# on an element, `x.pick(..)` or `F::pick(x, ..)`, checked clean and emitted a
+//# module that does not load. The nested carrier #3287 gave a plain `T` covers
+//# an applied formal too: each call reads the constructor from its argument.
+//#
+//# `pick` takes two operands whose difference depends on their order, and each
+//# impl answers in its own thousand, so a wrong dictionary or a shifted
+//# argument is a wrong number.
+
+trait Pick[F[_]] {
+  pick(F[Int], Int, Int) -> Int
+}
+
+impl Pick for Option {
+  pick(xs: Option[Int], a: Int, b: Int) -> Int {
+    let n = match xs {
+      Some(v) => v,
+      None => 0
+    }
+    5000 + n * 100 + a - b
+  }
+}
+
+impl Pick for Array {
+  pick(xs: Array[Int], a: Int, b: Int) -> Int {
+    9000 + Array::length(xs) * 100 + a - b
+  }
+}
+
+struct Bx[A] {
+  v: A
+}
+
+impl Pick for Bx {
+  pick(xs: Bx[Int], a: Int, b: Int) -> Int {
+    7000 + xs.v * 100 + a - b
+  }
+}
+
+/// A method generic in its own parameters, under a bound that names its own
+/// formal (`F: Mapb[F]`).
+trait Mapb[F[_]] {
+  mapb[A, B](F[A], (A) -> B) -> F[B]
+}
+
+impl Mapb[Array] for Array {
+  mapb[A, B](xs: Array[A], f: (A) -> B) -> Array[B] {
+    Array::map(xs, f = f)
+  }
+}
+
+impl Mapb[Option] for Option {
+  mapb[A, B](xs: Option[A], f: (A) -> B) -> Option[B] {
+    match xs {
+      Some(v) => Some(f(v)),
+      None => None
+    }
+  }
+}
+
+trait Size {
+  size(Self) -> Int
+}
+
+impl Size for Int {
+  size(x: Int) -> Int {
+    x + 100
+  }
+}
+
+fn by_loop[F[_]: Pick](xs: Array[F[Int]]) -> Array[Int] {
+  let out: Array[Int] = []
+  for x in xs {
+    Array::push(out, value = x.pick(10, 1))
+  }
+  out
+}
+
+fn by_loop_qualified[F[_]: Pick](xs: Array[F[Int]]) -> Array[Int] {
+  let out: Array[Int] = []
+  for x in xs {
+    Array::push(out, value = F::pick(x, 10, 1))
+  }
+  out
+}
+
+fn by_map[F[_]: Pick](xs: Array[F[Int]]) -> Array[Int] {
+  Array::map(xs, f = (x) -> x.pick(10, 1))
+}
+
+fn by_index[F[_]: Pick](xs: Array[F[Int]]) -> Int {
+  xs[0].pick(10, 1)
+}
+
+fn in_option[F[_]: Pick](x: Option[F[Int]]) -> Int {
+  match x {
+    Some(y) => y.pick(10, 1),
+    None => 0
+  }
+}
+
+fn in_tuple[F[_]: Pick](x: (F[Int], Int)) -> Int {
+  let (y, n) = x
+  y.pick(10, 1) + n
+}
+
+fn from_function[F[_]: Pick](mk: () -> F[Int]) -> Int {
+  mk().pick(10, 1)
+}
+
+type Ap[G[_], A] = G[A]
+
+fn through_alias[F[_]: Pick](xs: Array[Ap[F, Int]]) -> Int {
+  xs[0].pick(10, 1)
+}
+
+fn one[F[_]: Pick](x: F[Int]) -> Int {
+  x.pick(10, 1)
+}
+
+fn first[F[_]: Pick](xs: Array[F[Int]]) -> F[Int] {
+  xs[0]
+}
+
+fn forward_nested[G[_]: Pick](ys: Array[G[Int]]) -> Int {
+  by_index(xs = ys)
+}
+
+fn forward_element[G[_]: Pick](ys: Array[G[Int]]) -> Int {
+  let mut n = 0
+  for y in ys {
+    n = n + one(x = y)
+  }
+  n
+}
+
+fn forward_wrapped[G[_]: Pick](y: G[Int]) -> Int {
+  by_index(xs = [y])
+}
+
+fn map_first[F[_]: Mapb[F]](xs: Array[F[Int]]) -> F[Int] {
+  Mapb::mapb(xs[0], (v: Int) -> v + 1)
+}
+
+fn map_first_dot[F[_]: Mapb[F]](xs: Array[F[Int]]) -> F[Int] {
+  xs[0].mapb((v: Int) -> v + 1)
+}
+
+fn map_first_bound[F[_]: Mapb[F]](xs: Array[F[Int]]) -> F[Int] {
+  let y = xs[0]
+  F::mapb(y, (v: Int) -> v + 1)
+}
+
+fn map_first_forward[G[_]: Mapb[G]](xs: Array[G[Int]]) -> G[Int] {
+  map_first(xs = xs)
+}
+
+fn or_minus_one(_ r: Option[Int]) -> Int {
+  match r {
+    Some(v) => v,
+    None => -1
+  }
+}
+
+/// The inner binder reuses the name `T` and carries its own witness, so the
+/// outer binder having no carrier for `T` is no error.
+fn inner_binder_rebinds[T: Size]() -> Int {
+  let g = [T: Size](x: T) -> Int {
+    T::size(x)
+  }
+  g(1)
+}
+
+test "an element bound by a loop dispatches through its constructor's impl" {
+  inspect(by_loop(xs = [Some(1), Some(2)]), "[5109, 5209]")
+  inspect(by_loop(xs = [[1, 2]]), "[9209]")
+  inspect(by_loop(xs = [Bx::{ v: 3 }]), "[7309]")
+  inspect(by_loop_qualified(xs = [Some(1), Some(2)]), "[5109, 5209]")
+}
+
+test "an element reached by index or by a callback dispatches the same way" {
+  inspect(by_index(xs = [Bx::{ v: 3 }]), "7309")
+  inspect(by_map(xs = [[1, 2], [3]]), "[9209, 9109]")
+}
+
+test "a constructor held by an option, a tuple, a function result, an alias" {
+  inspect(in_option(x = Some([1])), "9109")
+  inspect(in_tuple(x = (Some(2), 5)), "5214")
+  inspect(from_function(mk = () -> Option[Int] {
+    Some(2)
+  }), "5209")
+  inspect(through_alias(xs = [Some(2)]), "5209")
+}
+
+test "an argument that holds no value of the constructor's element" {
+  let empty: Array[Option[Int]] = []
+  inspect(by_loop(xs = empty), "[]")
+  inspect(by_index(xs = [None]), "5009")
+}
+
+test "the witness is forwarded to another bounded generic" {
+  inspect(forward_nested(ys = [Some(3)]), "5309")
+  inspect(forward_element(ys = [Some(3), Some(4)]), "10718")
+  inspect(forward_wrapped(y = Some(3)), "5309")
+  inspect(one(x = first(xs = [Some(3)])), "5309")
+}
+
+test "a concrete element read outside a generic body carries its constructor" {
+  let xss = [[[5]]]
+  let mut n = 0
+  for xs in xss {
+    for ys in xs {
+      let r = Mapb::mapb(ys, (x) -> {
+        x + 1
+      })
+      n = n + r[0]
+    }
+  }
+  inspect(n, "6")
+}
+
+test "a bound naming its own formal" {
+  inspect(or_minus_one(map_first(xs = [Some(1)])), "2")
+  inspect(or_minus_one(map_first_dot(xs = [Some(1)])), "2")
+  inspect(or_minus_one(map_first_bound(xs = [Some(1)])), "2")
+  inspect(or_minus_one(map_first_forward(xs = [Some(1)])), "2")
+  let r: Array[Int] = map_first(xs = [[1, 2], [7]])
+  inspect(r, "[2, 3]")
+}
+
+test "a local generic lambda takes the witness too" {
+  let via = [F[_]: Pick](xs: Array[F[Int]]) -> Int {
+    xs[0].pick(10, 1)
+  }
+  inspect(via([Some(4)]), "5409")
+  inspect(via([[1, 2, 3]]), "9309")
+  inspect(inner_binder_rebinds(), "101")
+}

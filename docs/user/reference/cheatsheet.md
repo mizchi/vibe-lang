@@ -1528,6 +1528,18 @@ impl [T: Eq] Eq for Array[T]              // 宣言はできるが bound には�
 // T 型の引数 (または Array[T] 引数) を witness carrier にすること。
 ```
 
+A bounded type parameter's witness is carried by any parameter whose type
+mentions it: directly (`x: T`), nested (`Option[T]`, `(T, Int)`, `() -> T`), or
+applied when it is a type constructor (`x: F[Int]`, `xs: Array[F[Int]]`). The
+method can then be called on a value reached from that parameter (`x.size()`,
+`xs[0].pick(..)`) as well as through the type parameter (`T::size(x)`). When no
+parameter carries it, both spellings are refused by `vibe check` with "cannot be
+dispatched here". A callback's own parameter (`h: (T) -> Int`) is no carrier,
+because the call site has no value of `T` to read. A call whose argument does
+not say what the parameter stands for (`via([])`, or the result of an
+unannotated lambda) is refused by `vibe build` / `vibe run` / `vibe test`:
+annotate that argument.
+
 Generic interpolation requires a renderer when the operand still has a type
 parameter, including inside a container or tuple. For example, write `render(value)` using a `(T) -> String` callback
 inside `fn format[T]`; adding the builtin marker `Show` alone does not provide
