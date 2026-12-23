@@ -143,12 +143,14 @@ fi
 # every signal, and the explicit redirect.
 node "${node_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} "$PROJECT_ROOT/scripts/wasm_vibe_host_runner.js" "$@" <&0 &
 vibe_pid=$!
-trap 'kill -TERM "$vibe_pid" 2>/dev/null || true' TERM INT HUP
-# A trapped signal ends `wait` early; wait again until the child is gone.
+trap 'vibe_signalled=1; kill -TERM "$vibe_pid" 2>/dev/null || true' TERM INT HUP
+# A trapped signal ends `wait` early with the signal's status, not the child's;
+# wait again, which answers the child's own status even if it is gone by then.
 while :; do
+  vibe_signalled=0
   vibe_rc=0
   wait "$vibe_pid" || vibe_rc=$?
-  kill -0 "$vibe_pid" 2>/dev/null || break
+  [ "$vibe_signalled" -eq 1 ] || break
 done
 if [ "$vibe_rc" -eq 139 ] || [ "$vibe_rc" -eq 138 ]; then
   echo "run_wasm_vibe_host_runner: node crashed with --stack-size=${vibe_stack_kb} (KB) while the OS stack limit is $(ulimit -S -s) KB, and the hard limit does not allow more. Raise the hard limit (\`ulimit -H -s\`) in the shell or container that starts this, or pass a smaller --stack-size in VIBE_NODE_WASM_FLAGS." >&2

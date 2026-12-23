@@ -225,7 +225,7 @@ test("the shell runner passes a termination signal to a node it could not exec",
     // The fake node reports its pid, then its stdin, then waits for a signal.
     fs.writeFileSync(
       path.join(dir, "node"),
-      '#!/bin/bash\ncase "$*" in *wasm_vibe_host_runner.js*) trap "echo got-term; exit 7" TERM; read -r l; echo "stdin=$l"; while :; do sleep 0.1; done ;; esac\necho v0.0.0-fake\n',
+      '#!/bin/bash\ncase "$*" in *wasm_vibe_host_runner.js*) trap "echo got-term; exit 7" TERM; echo "pid=$$"; read -r l; echo "stdin=$l"; while :; do sleep 0.1; done ;; esac\necho v0.0.0-fake\n',
       { mode: 0o755 },
     );
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir, VIBE_NODE_WASM_FLAGS: "--stack-size=16384" };
@@ -234,12 +234,24 @@ test("the shell runner passes a termination signal to a node it could not exec",
     const script = path.join(__dirname, "run_wasm_vibe_host_runner.sh");
     const child = spawn("bash", ["-c", 'ulimit -S -s 4096 && ulimit -H -s 8192 && exec bash "$0" x.wasm', script], { env, stdio: ["pipe", "pipe", "inherit"] });
     let out = "";
+    // If forwarding breaks, the fake node outlives the wrapper and holds
+    // stdout open: kill it by the pid it reported, so the test fails here.
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      const fake = /^pid=(\d+)$/m.exec(out);
+      if (fake) process.kill(Number(fake[1]), "SIGKILL");
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+    }, 20000);
     child.stdout.on("data", (chunk) => {
       out += chunk;
       if (String(chunk).includes("stdin=")) child.kill("SIGTERM");
     });
     child.stdin.write("hello\n");
     const code = await new Promise((resolve) => child.on("close", resolve));
+    clearTimeout(deadline);
+    assert.equal(timedOut, false, "the signal did not reach node");
     assert.match(out, /stdin=hello/);
     assert.match(out, /got-term/);
     assert.equal(code, 7);
