@@ -1045,8 +1045,32 @@ seed_compile_memory_note() {
 
 BOOTSTRAP_ENTRY="cli_main_bootstrap"
 BOOTSTRAP_WASM="$PROJECT_ROOT/_build/merge_flatten_compiler.wasm"
+# Functions that compiler never runs. Pass 2 gives each a body that aborts with
+# its name, so what only they call drops out and pass 3 compiles less. The list
+# is a measurement, so it can be wrong about a newer compiler source. Then a
+# step below ends in that abort, which nothing in the compiler can catch, and
+# `bootstrap_ran_unused` builds the compiler again with every function in it.
+BOOTSTRAP_UNUSED="$PROJECT_ROOT/scripts/bootstrap_unused.txt"
+BOOTSTRAP_RAN=""
+bootstrap_ran_unused() {   # $1 = the log of a step the bootstrap compiler ran
+  local name
+  BOOTSTRAP_RAN=""
+  name="$(sed -n 's/.*the bootstrap compiler leaves out the unused function \([A-Za-z0-9_:]*\).*/\1/p' "$1" 2>/dev/null | head -1)"
+  [ -n "$name" ] || return 1
+  echo "generate_bundle: the bootstrap compiler now runs $name, which scripts/bootstrap_unused.txt lists as unused; building it again with every function" >&2
+  BOOTSTRAP_RAN="$name"
+  rm -f "$BOOTSTRAP_WASM.fingerprint"
+  bootstrap_merge_flatten_tool "$BOOTSTRAP_WASM" keep-unused
+}
+# An error in the compiler source can need a function that a correct one does
+# not, so only a step that then succeeded shows the list to be wrong.
+bootstrap_unused_advice() {   # $1 = the output of the step
+  if [ -n "$BOOTSTRAP_RAN" ] && [ -s "$1" ]; then
+    echo "generate_bundle: delete the line $BOOTSTRAP_RAN from scripts/bootstrap_unused.txt: the compiler source is right and needs it" >&2
+  fi
+}
 bootstrap_merge_flatten_tool() {
-  local flatten_wasm="$1"
+  local flatten_wasm="$1" unused="${2:-}"
   local seed_wasm
   seed_wasm="$(bundle_seed_wasm "$PROJECT_ROOT/bootstrap/seed/compiler.wasm")"
   local stamp="$flatten_wasm.fingerprint"
@@ -1082,6 +1106,10 @@ bootstrap_merge_flatten_tool() {
     exit 1
   fi
   # Pass 2: DCE it to the bootstrap compiler's module source.
+  if [ "$unused" != "keep-unused" ] && [ -f "$BOOTSTRAP_UNUSED" ]; then
+    node "$SCRIPT_DIR/bootstrap_unused.mjs" apply "$BOOTSTRAP_UNUSED" "$seed_merged" "$seed_merged.used" >&2
+    mv "$seed_merged.used" "$seed_merged"
+  fi
   run_host_vibe_cmd emit-module-source "$seed_merged" "$seed_modsrc" "$BOOTSTRAP_ENTRY" >/dev/null
   if [ ! -s "$seed_modsrc" ]; then
     echo "generate_bundle: emit-module-source failed on the seed-flattened source (bootstrap pass 2)" >&2
@@ -1097,7 +1125,9 @@ bootstrap_merge_flatten_tool() {
       "$seed_modsrc" "$flatten_wasm" "$BOOTSTRAP_ENTRY" >"$tool_log" 2>&1) || true
   seed_compile_memory_note "$tool_log" "the merge-flatten compile (bootstrap pass 3)"
   rm -f "$seed_merged" "$seed_merged.diag" "$seed_modsrc" "$seed_modsrc.diag"
-  if [ -s "$flatten_wasm" ] && [ -n "$want" ]; then
+  # Not after a fallback: the next build of this source then tries the list
+  # again, and says again which line is wrong.
+  if [ -s "$flatten_wasm" ] && [ -n "$want" ] && [ "$unused" != "keep-unused" ]; then
     printf '%s\n' "$want" > "$stamp"
   fi
 }
@@ -1120,11 +1150,19 @@ build_exact_adapter_merged_source() {
   rm -f "$merged_path.diag"
   # The flatten resolves the compiler's `#cfg` declarations: COMPILER_CFG
   # (above) is what the flat source, and so the stage2, contains (#2498).
-  (cd "$PROJECT_ROOT" && \
-    export VIBE_CFG="$COMPILER_CFG" VIBE_EMIT_MERGED_SOURCE=1 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
-      VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" && \
-    run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke "$BOOTSTRAP_ENTRY" "$flatten_wasm" \
-      lib/@vibe/compiler/cli_adapter.vibe "$merged_path" cli_main >"$tool_log.flatten" 2>&1) || true
+  merge_live_tree() {
+    (cd "$PROJECT_ROOT" && \
+      export VIBE_CFG="$COMPILER_CFG" VIBE_EMIT_MERGED_SOURCE=1 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
+        VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" && \
+      run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke "$BOOTSTRAP_ENTRY" "$flatten_wasm" \
+        lib/@vibe/compiler/cli_adapter.vibe "$merged_path" cli_main >"$tool_log.flatten" 2>&1) || true
+  }
+  merge_live_tree
+  if bootstrap_ran_unused "$tool_log.flatten"; then
+    rm -f "$merged_path" "$merged_path.diag"
+    merge_live_tree
+    bootstrap_unused_advice "$merged_path"
+  fi
   seed_compile_memory_note "$tool_log.flatten" "the merge flatten"
   if [ ! -s "$merged_path" ]; then
     echo "generate_bundle: merge flatten failed" >&2
@@ -1207,22 +1245,31 @@ validate_module_source_compiles() {
   # a slow shell script until you see how much of it is this.
   trace_begin "validate module source"
   local vtok="$TRACE_TOKEN"
-  if (cd "$PROJECT_ROOT" && \
-    export VIBE_RC=0 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
-      VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" \
-      VIBE_WASM_PRE_GROW_PAGES="${VIBE_WASM_PRE_GROW_PAGES:-${VIBE_GENERATION_WASM_PRE_GROW_PAGES:-0}}" \
-      VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE:-${VIBE_GENERATION_DISABLE_PERSISTENT_ARTIFACT_CACHE:-1}}" \
-      VIBE_SKIP_RUN_INIT="${VIBE_SKIP_RUN_INIT:-${VIBE_GENERATION_SKIP_RUN_INIT:-1}}" && \
-    { python3 "$SCRIPT_DIR/seed_validation_receipt.py" request \
-        --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$candidate" \
-        --seed "$seed_wasm" --bootstrap "$BOOTSTRAP_WASM" \
-        --runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" \
-        --entry "$validation_entry" >"$check_request" 2>/dev/null || rm -f "$check_request"; } && \
-    run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke "$compiler_entry" "$compiler_wasm" \
-      "$candidate" "$check_wasm" "$validation_entry" >"$check_log" 2>&1); then
-    if [ -s "$check_wasm" ]; then
-      ok=1
-    fi
+  compile_candidate() {
+    (cd "$PROJECT_ROOT" && \
+      export VIBE_RC=0 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
+        VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" \
+        VIBE_WASM_PRE_GROW_PAGES="${VIBE_WASM_PRE_GROW_PAGES:-${VIBE_GENERATION_WASM_PRE_GROW_PAGES:-0}}" \
+        VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE:-${VIBE_GENERATION_DISABLE_PERSISTENT_ARTIFACT_CACHE:-1}}" \
+        VIBE_SKIP_RUN_INIT="${VIBE_SKIP_RUN_INIT:-${VIBE_GENERATION_SKIP_RUN_INIT:-1}}" && \
+      { python3 "$SCRIPT_DIR/seed_validation_receipt.py" request \
+          --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$candidate" \
+          --seed "$seed_wasm" --bootstrap "$BOOTSTRAP_WASM" \
+          --runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" \
+          --entry "$validation_entry" >"$check_request" 2>/dev/null || rm -f "$check_request"; } && \
+      run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke "$compiler_entry" "$compiler_wasm" \
+        "$candidate" "$check_wasm" "$validation_entry" >"$check_log" 2>&1)
+  }
+  local compiled=0
+  compile_candidate && compiled=1
+  if bootstrap_ran_unused "$check_log"; then
+    rm -f "$check_wasm" "$check_wasm.diag"
+    compiled=0
+    compile_candidate && compiled=1
+    bootstrap_unused_advice "$check_wasm"
+  fi
+  if [ "$compiled" = "1" ] && [ -s "$check_wasm" ]; then
+    ok=1
   fi
   trace_end "$vtok" "$(( ok == 1 ? 0 : 1 ))"
   seed_compile_memory_note "$check_log" "the module-source validation compile"

@@ -26,15 +26,24 @@
 #       (the self-test's probe: another compiler in stage1's place)
 #   bash scripts/check_bootstrap_core.sh --print-stage1 [--generation DIR]
 #       which bootstrap compiler the gate would ask, and nothing else
+#   bash scripts/check_bootstrap_core.sh --write-probes DIR
+#       only write the probe programs, NAME.vibe, and `NAME ENTRY` a line in
+#       DIR/entries: bootstrap_unused.sh runs them, so the functions a named
+#       refusal needs are not listed as unused
+#
+# It also checks that stage1 was built with scripts/bootstrap_unused.txt. A
+# build that finds the list wrong goes on without it, only slower, so nothing
+# else would report it.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 . scripts/resolve_stage2.sh
 
-STAGE1="" STAGE2="" STAGE1_ENTRY="cli_main_bootstrap" GENERATION="" PRINT_STAGE1=0
+STAGE1="" STAGE2="" STAGE1_ENTRY="cli_main_bootstrap" GENERATION="" PRINT_STAGE1=0 PROBES=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --generation) GENERATION="$2"; shift 2 ;;
+    --write-probes) PROBES="$2"; shift 2 ;;
     --print-stage1) PRINT_STAGE1=1; shift ;;
     --stage1) STAGE1="$2"; shift 2 ;;
     --stage1-entry) STAGE1_ENTRY="$2"; shift 2 ;;
@@ -70,7 +79,7 @@ sys.exit(f"bootstrap-core: FAIL: {generation} has a full stage1 and no bootstrap
 PY
 }
 
-if [ -z "$STAGE1" ]; then
+if [ -z "$PROBES" ] && [ -z "$STAGE1" ]; then
   # A pair from two builds would compare unrelated compilers, so both come from
   # one generation, and it has to be this checkout's.
   if [ -z "$GENERATION" ]; then
@@ -80,12 +89,16 @@ if [ -z "$STAGE1" ]; then
   STAGE2="$GENERATION/stage2.wasm"
   STAGE1="$(bootstrap_of "$GENERATION")" || exit 1
 fi
-[ -s "$STAGE1" ] && [ -s "$STAGE2" ] || die "missing compiler: '$STAGE1' or '$STAGE2'"
+[ -n "$PROBES" ] || { [ -s "$STAGE1" ] && [ -s "$STAGE2" ]; } || die "missing compiler: '$STAGE1' or '$STAGE2'"
 [ "$PRINT_STAGE1" = 0 ] || { printf '%s\n' "$STAGE1"; exit 0; }
 
 # Under the preopen dir: the compilers read these paths from inside wasm.
-WORK="$(mktemp -d "$ROOT_DIR/_build/bootstrap_core.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
+if [ -n "$PROBES" ]; then
+  WORK="$PROBES"
+else
+  WORK="$(mktemp -d "$ROOT_DIR/_build/bootstrap_core.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+fi
 REL="${WORK#"$ROOT_DIR"/}"
 
 compile() { # <compiler> <entry> <program> <output> <program entry>
@@ -285,6 +298,10 @@ export fn run() -> Int with Async {
 }
 VIBE
 
+if [ -n "$PROBES" ]; then
+  keep() { echo "$1 $2" >>"$WORK/entries"; }
+  refuse() { echo "$1 $2" >>"$WORK/entries"; }
+fi
 keep core_program main
 refuse inline_wasm main 'inline WebAssembly text (`wasm_add`)'
 refuse stored_resume main 'handlers that suspend their body'
@@ -294,4 +311,7 @@ refuse arm_return main 'handlers that suspend their body'
 refuse arm_throw main 'handlers that suspend their body'
 refuse async_sleep run '`Async` entries, sleeping and host futures or streams'
 refuse async_component run 'async component composition'
+[ -z "$PROBES" ] || exit 0
+grep -qF "the bootstrap compiler leaves out the unused function" "$STAGE1" \
+  || die "stage1 has the functions scripts/bootstrap_unused.txt lists as unused, because this source runs one of them. The build says which line to delete; bash scripts/ensure_generated.sh --force shows it again"
 echo "bootstrap-core: ok"

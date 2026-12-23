@@ -82,7 +82,8 @@ first two of a generation:
    The gc backend, the editor and query tools, the LSP server and the FS-compile
    lane with its typecheck walk are not reachable from it, and the language
    features the compiler's own source does not use are left out (below), so the
-   seed compiles neither (11.6 MB of flat source instead of 16.3 MB). This is
+   seed compiles neither (9.5 MB of flat source instead of 16.3 MB, with the unused
+   functions below). This is
    **stage1** (`_build/merge_flatten_compiler.wasm`).
 2. The bootstrap compiler merges the live tree and compiles the resulting flat
    source before it is published (the #979 sticky-failure guard). The product
@@ -141,8 +142,9 @@ A self-compile recurses deeply, so it runs with `--stack-size=131072` (128 MB).
 ### What the bootstrap compiler leaves out
 
 The bootstrap compiler compiles one program: the compiler. Its **core** is what
-that program needs. Whole features that program does not use are left out; small
-unused branches inside the core's own passes are not worth a seam and stay.
+that program needs. Whole features that program does not use are left out by hand,
+as described here; single functions it never runs are left out by a list (next
+section).
 
 | In the core | Left out |
 |---|---|
@@ -164,18 +166,41 @@ When compiler source starts to use a left-out feature, the build stops with that
 message. Write the source without the feature, or move the feature into the core
 by deleting the refusing declaration and the `#cfg` on the real one.
 
-To leave out another feature, first find out that nothing uses it. Delete
-`_build/merge_flatten_compiler.wasm.fingerprint`, or the build reuses the tool it
-has, and build the bootstrap compiler with `VIBE_COVERAGE=1`. Run both of its
-jobs, the merge and the compile, with `VIBE_COV_OUT` set. An empty report means
-the tool was not instrumented, not that nothing is used. Delete the fingerprint
-again afterwards, so no later build reuses the instrumented tool. Run the merge with an empty `VIBE_BUILD_CACHE_DIR`: with a warm cache
-the package-contract builder looks unused, and a fresh checkout needs it. A
-refusal must stop the compile. Never answer with an empty result.
+To leave out another feature, first find out that nothing uses it:
+`scripts/bootstrap_unused.sh` (below) builds the bootstrap compiler with
+coverage and runs its jobs. A refusal must stop the compile. Never answer with an
+empty result.
 
 `scripts/check_bootstrap_core.sh` compiles one probe program per feature that a
 generated source can ask for. Stage2 must accept it and stage1 must refuse it by
 name.
+
+### Functions it never runs
+
+What the features leave behind is spread thin: more than a third of the
+functions still in the bootstrap compiler never run, a few lines here and there.
+`scripts/bootstrap_unused.txt` lists the ones worth removing by name, and
+`generate_bundle.sh` gives each a body that aborts with that name before the seed
+compiles the source. What only they call drops out with them. With the list, the
+seed compiles 9.5 MB instead of 11.6 MB.
+
+The list is a measurement, not a decision, so it can be wrong about newer source:
+
+- The refusal is an `abort`, not a `throw`. A `handle` in the compiler could catch
+  a throw and go on with a wrong answer. Nothing catches a trap.
+- When the bootstrap compiler runs a listed function, `generate_bundle.sh` builds
+  it again with every function and goes on. The build takes about 50 s longer and
+  its result is the same. If the source is right, the build says which line of the
+  list to delete, and `check_bootstrap_core.sh` fails until it is gone.
+- An error in the compiler source can take the same route, and is then reported as
+  usual. The common mistakes are measured too, so they do not.
+
+A listed function that was renamed or deleted is skipped. When enough of them are
+gone, or new unused code has come in, measure again with
+`bash scripts/bootstrap_unused.sh` (about two minutes). It runs the merge with an
+empty cache and with a full one, since they use different functions, and the probe
+programs of `check_bootstrap_core.sh`, so that a left-out feature is still refused
+by its own name.
 
 ### Rust-style staged build
 
