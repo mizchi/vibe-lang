@@ -1,15 +1,5 @@
 import @vibe/compiler/core {
-  Expr,
-  ImportItem,
-  ImportKind,
-  Stmt,
-  TypeEnv,
-  TypeExpr,
-  __to_string,
-  flatten_trait_sigs_into,
-  lookup_flat_trait_sigs,
-  trait_definition,
-  trait_operation_generated_param
+  Expr, ImportItem, ImportKind, Stmt, TypeEnv, TypeExpr, __to_string, flatten_trait_sigs_into, lookup_flat_trait_sigs, trait_definition
 }
 
 import @vibe/ast {
@@ -1198,8 +1188,10 @@ fn trait_operation_bound_key(trait_name: String, header_params: Array[String]) -
   }
 }
 
-fn trait_operation_param_name(ty: TypeExpr, index: Int, dispatch: String) -> String {
-  let name = if index == 0 {
+/// The name a `Trait::operation` wrapper gives a parameter the trait does not
+/// name, apart from every name the trait does write in `labels`.
+fn trait_operation_param_name(ty: TypeExpr, index: Int, dispatch: String, labels: Array[String]) -> String {
+  let mut name = if index == 0 {
     match ty {
       TyName(name) => if name == dispatch {
         "self"
@@ -1217,7 +1209,25 @@ fn trait_operation_param_name(ty: TypeExpr, index: Int, dispatch: String) -> Str
     TyFn(_, _, _) => String::concat("f_", __to_string(index)),
     _ => String::concat("arg_", __to_string(index))
   }
-  trait_operation_generated_param(name)
+  while Array::any(labels, f = (label) -> trait_operation_label_param(label) == name) {
+    name = name + "_"
+  }
+  name
+}
+
+/// The parameter `label` declares: the name after a `_ ` marker, without the
+/// `?` of an optional one.
+fn trait_operation_label_param(_ label: String) -> String {
+  let start = if String::starts_with(label, prefix = "_ ") {
+    2
+  } else {
+    0
+  }
+  String::substring(label, start = start, end = if String::ends_with(label, suffix = "?") {
+    String::length(label) - 1
+  } else {
+    String::length(label)
+  })
 }
 
 /// The labels `trait_name` declares for `method_name`, `_` for a parameter it
@@ -1332,20 +1342,19 @@ export fn derive_trait_namespace_operations(stmts: Array[Stmt], own_end: Int) ->
               while pi < Array::length(raw_params) {
                 let param_ty = trait_operation_substitute_self(ty = Array::get(raw_params, at = pi), replacement = dispatch)
                 let label = Array::get(labels, at = pi)
-                // #4249: a named parameter keeps its name, which is the label a
-                // call writes. Every other one is positional and takes a
-                // generated name (`trait_operation_generated_param`).
-                let param_name = if label == "_" || String::starts_with(label, prefix = "_ ") {
-                  trait_operation_param_name(ty = param_ty, index = pi, dispatch = dispatch)
+                // #4249: a named parameter keeps its name and its `?`. The
+                // checker reads which of them are positional from the trait.
+                let param_name = if label == "_" {
+                  trait_operation_param_name(ty = param_ty, index = pi, dispatch = dispatch, labels = labels)
                 } else {
-                  label
+                  trait_operation_label_param(label)
                 }
-                Array::push(value_params, value = (param_name, Some(param_ty)))
-                Array::push(call_args, value = EIdent(if String::ends_with(param_name, suffix = "?") {
-                  String::substring(param_name, start = 0, end = String::length(param_name) - 1)
+                Array::push(value_params, value = (if String::ends_with(label, suffix = "?") {
+                  param_name + "?"
                 } else {
                   param_name
-                }, synthetic_off))
+                }, Some(param_ty)))
+                Array::push(call_args, value = EIdent(param_name, synthetic_off))
                 pi = pi + 1
               }
               let ret = trait_operation_substitute_self(ty = raw_ret, replacement = dispatch)

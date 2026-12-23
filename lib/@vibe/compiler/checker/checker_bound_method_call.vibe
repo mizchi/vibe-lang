@@ -18,7 +18,7 @@ import @vibe/compiler/core {
   env_bind_with_origin,
   env_lookup,
   subst_bounds_for,
-  trait_method_param_labels,
+  trait_method_header_names,
   trait_method_sig_binders_deep
 }
 
@@ -30,17 +30,6 @@ import ./checker_throw_kind_of_type.vibe {
   resolve_bound_method
 }
 
-/// A parameter the trait does not name is positional: a call has no label to
-/// write for it. Header names spell that `"_ " + name`, and no source label
-/// is `_`.
-fn bound_method_header_name(_ label: String) -> String {
-  if label == "_" {
-    "_ _"
-  } else {
-    label
-  }
-}
-
 /// The header of `method` under the first bound of the type parameter `vid`
 /// that declares it -- the bound `resolve_bound_method` types the call by.
 fn bound_method_header(vid: Int, method: String, env: TypeEnv, s: Subst) -> Option[Array[String]] {
@@ -49,15 +38,12 @@ fn bound_method_header(vid: Int, method: String, env: TypeEnv, s: Subst) -> Opti
     if found is None {
       match trait_method_sig_binders_deep(env = env, trait_name = bound, method_name = method) {
         Some((params, _, _)) => {
-          let labels = match trait_method_param_labels(env = env, trait_name = bound, method_name = method) {
-            Some(names) => names,
-            None => for _ in params {
-              "_"
-            }
+          found = match trait_method_header_names(env = env, trait_name = bound, method_name = method) {
+            Some(names) => Some(names),
+            None => Some(for _ in params {
+              "_ _"
+            })
           }
-          found = Some(for label in labels {
-            bound_method_header_name(label)
-          })
         },
         None => ()
       }
@@ -92,8 +78,9 @@ export fn bound_method_call_env(expr: Expr, env: TypeEnv, s: Subst) -> TypeEnv {
   }
 }
 
-/// `v.method(..)` on a value whose type is the type parameter `T` in scope is
-/// the call `T::method(v, ..)`. The first answer is that name, and `env` with
+/// `v.method(..)` on a value whose type is the type parameter `T` in scope, or
+/// `F[..]` for a constructor parameter `F`, is the call `T::method(v, ..)` or
+/// `F::method(v, ..)`. The first answer is that name, and `env` with
 /// its signature and header bound to it. The second is the refusal where there
 /// is no such call: lowering read the method as a struct field and failed
 /// there, on a program that had checked clean. Both are None for any other
@@ -103,24 +90,28 @@ export fn bound_method_call_env(expr: Expr, env: TypeEnv, s: Subst) -> TypeEnv {
 /// scope at the call -- is refused too: lowering finds a witness by the name
 /// `T`, so the call ran the method of the inner `T` on a value of the outer.
 export fn bound_method_receiver(receiver: Type, method: String, scope: Array[(Int, String)], env: TypeEnv, defs: Array[TypeDef], s: Subst) -> (Option[(String, TypeEnv)], Option[String]) {
-  match receiver {
-    CtVar(id) => {
-      let formal = open_formal_name_for_var(id = id, s = s)
-      if formal == "" {
-        (None, None)
-      } else {
-        match formal_var_in_scope(id = id, name = formal, scope = scope, s = s) {
-          Some(vid) => match (resolve_bound_method(vid = vid, method = method, env = env, defs = defs, s = s), bound_method_header(vid = vid, method = method, env = env, s = s)) {
-            (Some(ty), Some(names)) => {
-              let name = String::concat(formal, String::concat("::", method))
-              (Some((name, env_bind_with_origin(env = env, name = name, ty = ty, origin = BindingOriginFunctionHeader(names)))), None)
-            },
-            _ => (None, Some("bound the type parameter `" + formal + "` by a trait that declares `" + method + "`: no bound on `" + formal + "` gives its values a method of that name"))
-          },
-          None => (None, Some("rename the type parameter `" + formal + "` of the inner function: the receiver of `." + method + "(..)` has the type `" + formal + "` of the function around it, which the inner `" + formal + "` hides"))
-        }
-      }
-    },
-    _ => (None, None)
+  let id = match receiver {
+    CtVar(id) => id,
+    CtApplied(CtVar(id), _) => id,
+    _ => 0 - 1
+  }
+  let formal = if id < 0 {
+    ""
+  } else {
+    open_formal_name_for_var(id = id, s = s)
+  }
+  if formal == "" {
+    (None, None)
+  } else {
+    match formal_var_in_scope(id = id, name = formal, scope = scope, s = s) {
+      Some(vid) => match (resolve_bound_method(vid = vid, method = method, env = env, defs = defs, s = s), bound_method_header(vid = vid, method = method, env = env, s = s)) {
+        (Some(ty), Some(names)) => {
+          let name = String::concat(formal, String::concat("::", method))
+          (Some((name, env_bind_with_origin(env = env, name = name, ty = ty, origin = BindingOriginFunctionHeader(names)))), None)
+        },
+        _ => (None, Some("bound the type parameter `" + formal + "` by a trait that declares `" + method + "`: no bound on `" + formal + "` gives its values a method of that name"))
+      },
+      None => (None, Some("rename the type parameter `" + formal + "` of the inner function: the receiver of `." + method + "(..)` has the type `" + formal + "` of the function around it, which the inner `" + formal + "` hides"))
+    }
   }
 }

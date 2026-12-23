@@ -247,3 +247,67 @@ test "calls the compiler writes to a trait with named parameters" {
   inspect(same(a = sq, b = Sq::{ side: 100 }), content = "true")
   inspect(same(a = sq, b = Sq::{ side: 1 }), content = "false")
 }
+
+trait Gather[F[_]] {
+  gather(_ xs: F[Int], a: Int, b: Int) -> Int
+}
+
+impl Gather for Array {
+  gather(_ xs: Array[Int], a: Int, b: Int) -> Int {
+    Array::length(xs) * 100 + a - b
+  }
+}
+
+impl Gather for Option {
+  gather(_ xs: Option[Int], a: Int, b: Int) -> Int {
+    5000 + a - b
+  }
+}
+
+fn gathered[F[_]: Gather](_ xs: F[Int]) -> (Int, Int) {
+  (F::gather(xs, a = 10, b = 1), xs.gather(a = 10, b = 1))
+}
+
+test "a value of a bounded constructor parameter takes the trait's labels" {
+  inspect(gathered([1, 2]), content = "(209, 209)")
+  inspect(gathered(Some(1)), content = "(5009, 5009)")
+}
+
+// The wrapper `Step::by` is called by the trait's declaration: an optional
+// slot stays optional, and a label is one whatever it is spelled.
+trait Step {
+  by(_ s: Self, _ times?: Int) -> Int
+  span(Self, arg_0: Int, Int) -> Int
+}
+
+struct Pace { len: Int }
+
+impl Step for Pace {
+  by(_ s: Pace, _ times?: Int) -> Int {
+    match times {
+      Some(n) => s.len * n,
+      None => s.len
+    }
+  }
+  span(s: Pace, arg_0: Int, m: Int) -> Int {
+    s.len + arg_0 - m
+  }
+}
+
+fn stepped[T: Step](_ v: T) -> Array[Int] {
+  [
+    T::by(v),
+    T::by(v, 3),
+    v.by(),
+    v.by(3),
+    Step::by(v),
+    Step::by(v, 3),
+    T::span(v, arg_0 = 20, 1),
+    v.span(arg_0 = 20, 1),
+    Step::span(v, arg_0 = 20, 1)
+  ]
+}
+
+test "a wrapper is called by the trait's declaration" {
+  inspect(stepped(Pace::{ len: 100 }), content = "[100, 300, 100, 300, 100, 300, 119, 119, 119]")
+}

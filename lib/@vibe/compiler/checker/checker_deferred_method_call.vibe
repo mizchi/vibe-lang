@@ -157,27 +157,29 @@ export fn resolve_deferred_checks(s: Subst, c: Int, env: TypeEnv, defs: Array[Ty
   let mut cur_c = c
   for row in rows {
     match row {
-      DeferredMethod(call) => match subst_apply(s = cur_s, ty = CtVar(call.recv)) {
-        // #4249: the variable became the type parameter `T` of the function
-        // being closed, so the call is `T::method`, as for a receiver
-        // annotated `T`.
-        CtVar(id) => match bound_method_receiver(receiver = CtVar(id), method = call.method, scope = call.scope, env = env, defs = defs, s = cur_s) {
+      DeferredMethod(call) => {
+        let recv = subst_apply(s = cur_s, ty = CtVar(call.recv))
+        // #4249: the variable may have become the type parameter `T` of the
+        // function being closed. The call is then `T::method`, as for a
+        // receiver annotated `T`.
+        match bound_method_receiver(receiver = recv, method = call.method, scope = call.scope, env = env, defs = defs, s = cur_s) {
           (Some((qualified, method_env)), _) => match env_lookup(env = method_env, name = qualified) {
             Some(scheme) => {
               record_method_receiver(capture = call.capture, off = call.method_off, qualified = qualified, method = call.method)
-              let (ns, nc) = judge_declared_method(row = call, recv = CtVar(id), scheme = scheme, qualified = qualified, env = method_env, defs = defs, s = cur_s, c = cur_c, errors = errors)
+              let (ns, nc) = judge_declared_method(row = call, recv = recv, scheme = scheme, qualified = qualified, env = method_env, defs = defs, s = cur_s, c = cur_c, errors = errors)
               cur_s = ns
               cur_c = nc
             },
             None => ()
           },
           (None, Some(message)) => Array::push(errors, value = message + off_marker_len(off = call.method_off, len = String::length(call.method))),
-          (None, None) => Array::push(kept, value = row)
-        },
-        resolved => {
-          let (ns, nc) = resolve_method_or_place_opaque(row = call, recv = resolved, env = env, defs = defs, s = cur_s, c = cur_c, errors = errors)
-          cur_s = ns
-          cur_c = nc
+          (None, None) => if recv is CtVar(_) {
+            Array::push(kept, value = row)
+          } else {
+            let (ns, nc) = resolve_method_or_place_opaque(row = call, recv = recv, env = env, defs = defs, s = cur_s, c = cur_c, errors = errors)
+            cur_s = ns
+            cur_c = nc
+          }
         }
       },
       DeferredExpr(operator) => if Array::any(operator.operands, f = (id) -> subst_apply(s = cur_s, ty = CtVar(id)) is CtVar(_)) {

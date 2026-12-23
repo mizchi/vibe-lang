@@ -20,7 +20,11 @@ import @vibe/compiler/core {
   param_names_prefix,
   record_alias_target,
   resolve_builtin,
-  trait_operation_param_is_generated
+  trait_method_header_names
+}
+
+import @vibe/ast {
+  trait_ref_name
 }
 
 import @vibe/core {
@@ -70,10 +74,87 @@ export fn checker_positional_rows_of(_ stmts: Array[Stmt]) -> Array[(String, Arr
           None => ()
         }
       },
+      STrait(_, name, _, _, _, _) => push_trait_label_rows(stmts = stmts, op_trait = name, trait_name = name, seen = [
+      ], out = out),
       _ => ()
     }
   }
   out
+}
+
+/// The slots of the operation `Trait::op` that a call fills by position: those
+/// the trait marks `_`, and those it does not name. No function name spells
+/// either key, so a `fn Trait::op` the program declares keeps its own row.
+fn trait_positional_row_key(_ operation: String) -> String {
+  String::concat("#trait-positional ", operation)
+}
+
+fn trait_unnamed_row_key(_ operation: String) -> String {
+  String::concat("#trait-unnamed ", operation)
+}
+
+/// Push the rows of each method of `trait_name`, then of its supertraits, as
+/// an operation of `op_trait`. The first declaration of a method is the one
+/// `trait_method_param_labels` reads, so `seen` drops the later ones. It also
+/// holds each trait visited, as `#name`: this runs before a supertrait cycle
+/// is refused.
+fn push_trait_label_rows(stmts: Array[Stmt], op_trait: String, trait_name: String, seen: Array[String], out: Array[(String, Array[Int])]) -> Unit {
+  for stmt in stmts {
+    match stmt {
+      STrait(_, name, supers, methods, method_gens, _) => if name == trait_name {
+        for method in methods {
+          let (method_name, params, _) = method
+          if !Array::any(seen, f = (known) -> known == method_name) {
+            Array::push(seen, value = method_name)
+            let labels: Array[String] = []
+            for row in method_gens {
+              if row.0 == method_name && Array::length(labels) == 0 {
+                Array::push_all(labels, values = row.3)
+              } else {
+                ()
+              }
+            }
+            let positional: Array[Int] = []
+            let unnamed: Array[Int] = []
+            let mut i = 0
+            while i < Array::length(params) {
+              let label = if i < Array::length(labels) {
+                Array::get(labels, at = i)
+              } else {
+                "_"
+              }
+              if label == "_" {
+                Array::push(unnamed, value = i)
+              } else if checker_header_name_is_positional(label) {
+                Array::push(positional, value = i)
+              } else {
+                ()
+              }
+              i = i + 1
+            }
+            let operation = String::concat(op_trait, String::concat("::", method_name))
+            Array::push(out, value = (trait_positional_row_key(operation), positional))
+            Array::push(out, value = (trait_unnamed_row_key(operation), unnamed))
+          } else {
+            ()
+          }
+        }
+        Array::push(seen, value = "#" + trait_name)
+        for sup in supers {
+          let parent = trait_ref_name(sup)
+          if !Array::any(seen, f = (known) -> known == "#" + parent) {
+            push_trait_label_rows(stmts = stmts, op_trait = op_trait, trait_name = parent, seen = seen, out = out)
+          } else {
+            ()
+          }
+        }
+      } else {
+        ()
+      },
+      _ => ()
+    }
+  }
+  ()
 }
 
 let local_type_alias_row_prefix = "#local-type-alias "
@@ -358,8 +439,7 @@ export fn checker_call_header_is_declaration(env: TypeEnv, name: String) -> Bool
 
 /// A `Trait::op` wrapper the trait-namespace derivation synthesized: its body
 /// forwards to the implementation through a call at the derivation's
-/// synthetic offset (-2). A parameter the trait names keeps that name as its
-/// label (#4249); one it does not is positional (`Mappable::map(xs, f)`).
+/// synthetic offset (-2).
 fn synthesized_trait_operation(_ value: Expr) -> Bool {
   match value {
     EFn(_, _, _, _, _, body) => match body {
@@ -367,6 +447,43 @@ fn synthesized_trait_operation(_ value: Expr) -> Bool {
       _ => false
     },
     _ => false
+  }
+}
+
+/// The header of the wrapper `Trait::op` whose parameters are spelled `raw`,
+/// from the trait: a call to it writes what a call through a bound does
+/// (#4249). The program's own traits answer from the published rows, since a
+/// call above the trait binds this header before `env` has the trait; an
+/// imported one answers from `env`.
+fn trait_operation_header_names(env: TypeEnv, name: String, raw: Array[String]) -> Array[String] {
+  let positional = positional_slots_of(trait_positional_row_key(name))
+  let unnamed = positional_slots_of(trait_unnamed_row_key(name))
+  if Array::length(positional) + Array::length(unnamed) > 0 {
+    let names = Array::slice(raw, start = 0, end = Array::length(raw))
+    for slot in positional {
+      Array::set(names, at = slot, value = "_ " + Array::get(names, at = slot))
+    }
+    for slot in unnamed {
+      Array::set(names, at = slot, value = "_ _")
+    }
+    names
+  } else {
+    let sep = String::index_of(name, needle = "::")
+    match trait_method_header_names(env = env, trait_name = String::substring(name, start = 0, end = sep), method_name = String::substring(name, start = sep + 2, end = String::length(name))) {
+      Some(names) => names,
+      None => raw
+    }
+  }
+}
+
+fn positional_slots_of(_ key: String) -> Array[Int] {
+  if Array::length(positional_slots) == 0 {
+    []
+  } else {
+    match MutMap::get(Array::get(positional_slots, at = 0), k = key) {
+      Some(slots) => slots,
+      None => []
+    }
   }
 }
 
@@ -378,13 +495,7 @@ fn bind_call_header(env: TypeEnv, name: String, ty: Type, value: Expr, declarati
         raw
       }
       let names = if declaration && synthesized_trait_operation(value) {
-        for raw in raw_names {
-          if trait_operation_param_is_generated(raw) {
-            "_ " + raw
-          } else {
-            raw
-          }
-        }
+        trait_operation_header_names(env = env, name = name, raw = raw_names)
       } else if declaration {
         positional_header_names(name = name, raw = raw_names)
       } else {
