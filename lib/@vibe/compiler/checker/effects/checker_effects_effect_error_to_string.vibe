@@ -12,6 +12,7 @@ import @vibe/compiler/core {
   canonical_builtin_name,
   env_lookup,
   env_lookup_binding,
+  env_trait_entries,
   env_type_definition_origin,
   env_type_defs,
   exception_label_kind,
@@ -25,7 +26,8 @@ import @vibe/compiler/core {
   pattern_ctor_base_name,
   resolve_type_alias_params,
   row_items,
-  strip_published_row_marks
+  strip_published_row_marks,
+  type_name_has_async_iterator_impl
 }
 
 import @vibe/core {
@@ -618,6 +620,7 @@ let afe_async_primitive_memo: Array[MutMap[String, Int]] = [
 export fn afe_reset_entry_memos() -> Unit {
   Array::set(afe_async_primitive_memo, at = 0, value = MutMap::new_string())
   Array::set(afe_builtin_async_iter_cell, at = 0, value = -1)
+  Array::truncate(afe_trait_entries_cell, length = 0)
   Array::set(afe_callable_body_index, at = 0, value = MutMap::new_string())
 }
 
@@ -1140,6 +1143,19 @@ fn afe_expand_constructor_alias(t: Type, env: TypeEnv, fuel: Int) -> Type {
 /// this was asked once per binding and per call head. Cleared per entry with
 /// the memo above.
 let afe_builtin_async_iter_cell: Array[Int] = [-1]
+
+/// The trait entries of the walk's one environment, built at the first
+/// question; every `for` loop asks whether its iterand has an async `next`.
+let afe_trait_entries_cell: Array[TypeEnv] = []
+
+export fn afe_type_has_async_iterator_impl(env: TypeEnv, type_name: String) -> Bool {
+  if Array::length(afe_trait_entries_cell) == 0 {
+    Array::push(afe_trait_entries_cell, value = env_trait_entries(env))
+  } else {
+    ()
+  }
+  type_name_has_async_iterator_impl(env = Array::get(afe_trait_entries_cell, at = 0), type_name = type_name)
+}
 
 export fn afe_type_binding_is_builtin_async_iter(_ env: TypeEnv) -> Bool {
   let cached = Array::get(afe_builtin_async_iter_cell, at = 0)

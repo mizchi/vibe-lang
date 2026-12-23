@@ -1978,6 +1978,51 @@ fn subst_lookup_chain(s: Subst, id: Int) -> Option[Type] {
   out
 }
 
+/// The trait declarations and impls of `env`, nearest first, and nothing else.
+/// A query that reads only those answers the same on this chain as on `env`,
+/// without walking every value binding between them. Values, type
+/// definitions and mutable cells are absent: do not look those up here.
+export fn env_trait_entries(_ env: TypeEnv) -> TypeEnv {
+  let found: Array[TypeEnv] = []
+  let mut cur = env
+  let mut done = false
+  while !done {
+    match cur {
+      EnvEmpty => done = true,
+      EnvFlat(_) => done = true,
+      EnvBind(_, _, rest) => cur = rest,
+      EnvShowWrappers(_, _, rest) => cur = rest,
+      EnvMutCell(_, _, rest) => cur = rest,
+      EnvTypeDefs(_, _, rest) => cur = rest,
+      EnvCached(_, _, rest) => cur = rest,
+      EnvTraitDef(_, _, _, _, rest, _, _) => {
+        Array::push(found, value = cur)
+        cur = rest
+      },
+      EnvTraitImpl(_, _, rest) => {
+        Array::push(found, value = cur)
+        cur = rest
+      },
+      EnvTraitImplGen(_, _, _, _, rest) => {
+        Array::push(found, value = cur)
+        cur = rest
+      }
+    }
+  }
+  let mut out = EnvEmpty
+  let mut i = Array::length(found)
+  while i > 0 {
+    i = i - 1
+    out = match Array::get(found, at = i) {
+      EnvTraitDef(name, supers, a, methods, _, params, method_gens) => EnvTraitDef(name, supers, a, methods, out, params, method_gens),
+      EnvTraitImpl(name, target, _) => EnvTraitImpl(name, target, out),
+      EnvTraitImplGen(name, a, b, target, _) => EnvTraitImplGen(name, a, b, target, out),
+      _ => out
+    }
+  }
+  out
+}
+
 export fn trait_supers(env: TypeEnv, name: String) -> Array[String] {
   let empty = array_empty()
   match env {

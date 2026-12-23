@@ -35,10 +35,13 @@ import @vibe/compiler/core {
   env_name_index_at,
   env_name_index_length,
   env_preserve_type_definition_origins,
+  env_trait_entries,
   env_value_binding,
   env_value_binding_with_origin,
   resolve_type_expr_core_shadowed,
   subst_apply_except,
+  trait_supers,
+  type_name_has_async_iterator_impl,
   type_to_string,
   types_compatible,
   types_equal
@@ -721,6 +724,26 @@ test "a refresh needs a complete snapshot" {
   let env = env_cache_refresh(env_bind(env = partial, name = "f", ty = CtBool))
   assert(env is EnvBind(_, _, _))
   assert(env_lookup(env = env, name = "f") is Some(CtBool))
+}
+
+test "trait entries answer trait questions as the whole environment does" {
+  let next: Array[(String, Array[TypeExpr], TypeExpr)] = [
+    ("next", [TyName("Self")], TyName("Future"))
+  ]
+  let mut env = EnvTraitDef("Base", [], false, next, EnvEmpty, [], [])
+  env = EnvTraitDef("Child", ["Base"], false, [], env_bind(env = env, name = "x", ty = CtInt), [
+  ], [])
+  env = EnvTraitImpl("Base", CtNamed("Ticker", []), env_cache_complete(env))
+  env = EnvTraitImpl("Child", CtNamed("Other", []), env_bind_mut(env = env, name = "cell", ty = CtInt, escapes = true))
+  env = env_bind(env = env, name = "y", ty = CtInt)
+  let traits = env_trait_entries(env)
+  assert(traits is EnvTraitImpl("Child", _, EnvTraitImpl("Base", _, EnvTraitDef("Child", _, _, _, EnvTraitDef("Base", _, _, _, EnvEmpty, _, _), _, _))))
+  for name in ["Ticker", "Other", "Missing"] {
+    assert(type_name_has_async_iterator_impl(env = traits, type_name = name) == type_name_has_async_iterator_impl(env = env, type_name = name))
+  }
+  assert(type_name_has_async_iterator_impl(env = traits, type_name = "Ticker"))
+  assert(trait_supers(env = traits, name = "Child") == ["Base"])
+  assert(env_lookup(env = traits, name = "y") is None)
 }
 
 test "refreshing provenance drops miss authority before adding marker bindings" {
