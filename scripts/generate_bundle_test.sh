@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUNDLE_SCRIPT="$SCRIPT_DIR/generate_bundle.sh"
+unset VIBE_COVERAGE VIBE_WASM_NAMES VIBE_BACKEND VIBE_IMPORT_ABI
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/vibe_bundle_test.XXXXXX")"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
@@ -287,5 +288,11 @@ expect_builds 3 "the product on disk was replaced"
 echo 'other seed' > "$TMP_ROOT/bootstrap/seed/compiler.wasm"
 generate 2>/dev/null
 expect_builds 4 "the seed changed"
+export VIBE_WASM_NAMES=1
+generate 2>/dev/null
+expect_builds 5 "function names were asked for"
+unset VIBE_WASM_NAMES
+generate 2>/dev/null
+expect_builds 6 "they no longer were"
 
 echo "generate-bundle self-test: ok"

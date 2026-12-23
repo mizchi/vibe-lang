@@ -1037,11 +1037,14 @@ bootstrap_unused_advice() {   # $1 = the output of the step
     echo "generate_bundle: delete the line $BOOTSTRAP_RAN from scripts/bootstrap_unused.txt: the compiler source is right and needs it" >&2
   fi
 }
-# What pass 3 read and what it wrote: seed, module source, product. The module
+# What pass 3 read and what it wrote: the settings that change a compile's bytes
+# (pass 3 inherits them), seed, module source, product. The module
 # source counts without the fingerprint of the whole compiler source it carries
 # (cache/codegen_fingerprint.vibe): that names this compiler's cache entries, and
 # two builds that differ in nothing else write the same ones.
 bootstrap_build_record() {   # $1 = seed, $2 = module source, $3 = product
+  printf 'coverage=%s names=%s backend=%s abi=%s\n' "${VIBE_COVERAGE:-}" "${VIBE_WASM_NAMES:-}" \
+    "${VIBE_BACKEND:-}" "${VIBE_IMPORT_ABI:-raw}"
   sha256_stdin < "$1" | cut -d' ' -f1
   sed "s/\"$codegen_fp\"/\"\"/" "$2" | sha256_stdin | cut -d' ' -f1
   sha256_stdin < "$3" | cut -d' ' -f1

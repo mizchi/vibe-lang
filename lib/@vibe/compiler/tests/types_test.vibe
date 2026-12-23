@@ -39,6 +39,7 @@ import @vibe/compiler/core {
   env_value_binding,
   env_value_binding_with_origin,
   resolve_type_expr_core_shadowed,
+  str_lt,
   subst_apply_except,
   trait_supers,
   type_name_has_async_iterator_impl,
@@ -717,6 +718,50 @@ test "a refreshed snapshot answers what the chain under it answers" {
   assert(env_lookup(env = again, name = "f") is Some(CtString))
   assert(env_lookup(env = again, name = "late") is Some(CtString))
   assert(env_lookup(env = again, name = "more") is Some(CtInt))
+}
+
+test "a second complete snapshot of a large environment answers what its chain answers" {
+  let mut env = EnvEmpty
+  let mut i = 0
+  while i < 1100 {
+    env = env_bind(env = env, name = String::concat("n", __to_string(i)), ty = CtInt)
+    i = i + 1
+  }
+  let first = env_cache_complete(env)
+  // `tucked` and `n5000` go behind the snapshot; the rebinds go in front.
+  env = env_bind(env = env_bind(env = first, name = "tucked", ty = CtInt), name = "n5000", ty = CtChar)
+  env = env_bind(env = env, name = "tucked", ty = CtChar)
+  env = env_bind(env = env, name = "n7", ty = CtBool)
+  env = env_bind(env = env, name = "a_new", ty = CtString)
+  env = env_bind(env = env, name = "n7", ty = CtString)
+  env = env_bind(env = env, name = "z_new", ty = CtBool)
+  env = env_bind_with_origin(env = env, name = "n8", ty = CtUnknown, origin = BindingOriginReExportSurface("facade", "n8"))
+  // A name bound only on another branch is recorded on the shared index.
+  let _other = env_bind(env = first, name = "elsewhere", ty = CtInt)
+  let second = env_cache_complete(env)
+  match second {
+    EnvCached(names, rows, _) => {
+      assert_eq(env_name_index_length(names), Array::length(rows))
+      let mut k = 1
+      while k < env_name_index_length(names) {
+        assert(!str_lt(a = env_name_index_at(index = names, row = k), b = env_name_index_at(index = names, row = k - 1)))
+        k = k + 1
+      }
+    },
+    _ => assert(false)
+  }
+  assert(env_lookup(env = second, name = "n7") is Some(CtString))
+  assert(env_lookup(env = second, name = "n8") is None)
+  assert(env_lookup_binding_including_surface(env = second, name = "n8") is Some(_))
+  assert(env_lookup(env = second, name = "n9") is Some(CtInt))
+  assert(env_lookup(env = second, name = "n1099") is Some(CtInt))
+  assert(env_lookup(env = second, name = "tucked") is Some(CtChar))
+  assert(env_lookup(env = second, name = "n5000") is Some(CtChar))
+  assert(env_lookup(env = second, name = "a_new") is Some(CtString))
+  assert(env_lookup(env = second, name = "z_new") is Some(CtBool))
+  assert(env_lookup(env = second, name = "elsewhere") is None)
+  assert(env_lookup(env = second, name = "missing") is None)
+  assert(env_lookup(env = first, name = "n7") is Some(CtInt))
 }
 
 test "a refresh needs a complete snapshot" {
