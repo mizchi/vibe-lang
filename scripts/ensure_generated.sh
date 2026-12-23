@@ -65,6 +65,21 @@ for arg in "$@"; do
   esac
 done
 
+# The manifest's sources, relative to the repo root, without the generated ones
+# (fingerprint_inputs says why).
+manifest_input_paths() {
+  local rel
+  awk -F'\t' '!/^#/ && NF>=2 {print $2}' "$MANIFEST" 2>/dev/null | while IFS= read -r rel; do
+    case "${rel##*/}" in
+      compiler_sources_bundle.vibe|cli_adapter_bundle.vibe|selfbuild_runtime_entry_bundle.vibe|_cli_adapter_module_source.vibe|codegen_fingerprint.vibe) continue ;;
+    esac
+    case "$rel" in
+      ../../../*) printf '%s\n' "${rel#../../../}" ;;
+      *) printf '%s\n' "$COMPILER_DIR/$rel" ;;
+    esac
+  done
+}
+
 # The fingerprint covers everything the generation reads: the seed, the manifest
 # that selects the inputs, and the content of every input it names. A path that
 # the manifest lists but that is missing hashes as its own name, so a deletion
@@ -138,15 +153,15 @@ fingerprint_inputs() {
     # would make the fingerprint depend on the output it is supposed to key --
     # "absent" and "present" would never agree and every run would look stale.
     # They are skipped here for the same reason the find below skips them.
-    awk -F'\t' '!/^#/ && NF>=2 {print $2}' "$MANIFEST" 2>/dev/null | while IFS= read -r rel; do
-      case "$(basename "$rel")" in
-        compiler_sources_bundle.vibe|cli_adapter_bundle.vibe|selfbuild_runtime_entry_bundle.vibe|_cli_adapter_module_source.vibe|codegen_fingerprint.vibe) continue ;;
-      esac
-      case "$rel" in
-        ../../../*) p="${rel#../../../}" ;;
-        *) p="$COMPILER_DIR/$rel" ;;
-      esac
-      if [ -f "$p" ]; then sha256sum "$p"; else echo "MISSING $p"; fi
+    #
+    # One hasher over the whole list: a process or two per row was most of the
+    # time an up-to-date check takes. A missing path goes after the hashes.
+    local p
+    manifest_input_paths | while IFS= read -r p; do
+      if [ -f "$p" ]; then printf '%s\0' "$p"; fi
+    done | xargs -0 sha256sum
+    manifest_input_paths | while IFS= read -r p; do
+      if [ ! -f "$p" ]; then echo "MISSING $p"; fi
     done
     # The flatten walks cli_adapter.vibe's whole import closure, which reaches
     # past the manifest rows (@vibe/core, parser, ...). Rather than reimplement

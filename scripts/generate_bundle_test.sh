@@ -25,6 +25,7 @@ elif [ "${VIBE_EMIT_MODULE_SOURCE:-0}" = 1 ]; then
   cp "$input" "$output"
 else
   printf 'fixture compiled wasm\n' > "$output"
+  if [ "${6:-}" = cli_main_bootstrap ]; then echo built >> bootstrap_builds; fi
 fi
 RUNNER
 
@@ -60,6 +61,7 @@ let ignored = 1
 let cli_main = () -> Int { token() }
 EOF
 
+generate() {
 VIBE_PROJECT_ROOT="$TMP_ROOT" \
 VIBE_SOURCE_MANIFEST="$TMP_ROOT/lib/@vibe/compiler/compiler_sources_manifest.tsv" \
 VIBE_BUNDLE_OUT="$TMP_ROOT/lib/@vibe/compiler/compiler_sources_bundle.vibe" \
@@ -68,6 +70,8 @@ VIBE_ADAPTER_MODULE_SOURCE_OUT="$TMP_ROOT/lib/@vibe/compiler/cli_adapter_module_
 VIBE_BUNDLE_EXTRA_ENTRIES="" \
 VIBE_ADAPTER_MODULE_SOURCE_FROM_MERGED=1 \
 bash "$BUNDLE_SCRIPT" >/dev/null
+}
+generate
 
 OUT="$TMP_ROOT/lib/@vibe/compiler/compiler_sources_bundle.vibe"
 OUT_ADAPTER="$TMP_ROOT/lib/@vibe/compiler/cli_adapter_bundle.vibe"
@@ -158,20 +162,20 @@ if ! grep -qE '^export let cli_adapter_module_source' "$OUT_ADAPTER"; then
   exit 1
 fi
 
-if ! grep -qF 'push_grouped_source_pair(groups, "core", source_0())' "$OUT"; then
+if ! grep -qF 'push_grouped_source_pair(groups = groups, group_name = "core", pair = source_0())' "$OUT"; then
   echo "generate-bundle self-test: missing core group mapping" >&2
   cat "$OUT" >&2
   exit 1
 fi
 
-if ! grep -qF 'push_grouped_source_pair(groups, "syntax", source_1())' "$OUT"; then
+if ! grep -qF 'push_grouped_source_pair(groups = groups, group_name = "syntax", pair = source_1())' "$OUT"; then
   echo "generate-bundle self-test: missing syntax group mapping" >&2
   cat "$OUT" >&2
   exit 1
 fi
 
 # source_2 is cli_adapter.vibe (entry group)
-if ! grep -qF 'push_grouped_source_pair(groups, "entry", source_2())' "$OUT"; then
+if ! grep -qF 'push_grouped_source_pair(groups = groups, group_name = "entry", pair = source_2())' "$OUT"; then
   echo "generate-bundle self-test: missing entry group mapping" >&2
   cat "$OUT" >&2
   exit 1
@@ -183,15 +187,23 @@ adapter_module_block="$(sed -n '/export let cli_adapter_module_source/,/^}/p' "$
 adapter_merged_value_block="$adapter_merged_block"
 adapter_module_value_block="$adapter_module_block"
 
-if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, cli_adapter_source_1())'; then
+if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, value = cli_adapter_source_1())'; then
   echo "generate-bundle self-test: adapter closure missing token source" >&2
   cat "$OUT_ADAPTER" >&2
   exit 1
 fi
 
-if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, cli_adapter_source_2())'; then
+if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, value = cli_adapter_source_2())'; then
   echo "generate-bundle self-test: adapter closure missing adapter source" >&2
   cat "$OUT_ADAPTER" >&2
+  exit 1
+fi
+
+# Dependency order, by LOCAL number: cli_adapter.vibe is manifest row 3 and
+# local source 2, because index.vibe above it is left out.
+adapter_ordered="$(sed -n '/export let cli_adapter_ordered_sources/,/^}/p' "$OUT_ADAPTER" | grep -oE 'cli_adapter_source_[0-9]+' | tr '\n' ' ')"
+if [ "$adapter_ordered" != "cli_adapter_source_0 cli_adapter_source_1 cli_adapter_source_2 " ]; then
+  echo "generate-bundle self-test: wrong dependency order: $adapter_ordered" >&2
   exit 1
 fi
 
@@ -249,5 +261,31 @@ if grep -qF 'let ignored = 1' "$OUT_ADAPTER_MODULE"; then
   cat "$OUT_ADAPTER_MODULE" >&2
   exit 1
 fi
+
+# The bootstrap compiler is built again when its own source moved, and only then.
+expect_builds() {   # $1 = builds so far, $2 = what was just done
+  local got
+  got="$(grep -c built "$TMP_ROOT/bootstrap_builds")"
+  if [ "$got" != "$1" ]; then
+    echo "generate-bundle self-test: $2: expected $1 bootstrap builds so far, got $got" >&2
+    exit 1
+  fi
+}
+BOOTSTRAP="$TMP_ROOT/_build/merge_flatten_compiler.wasm"
+expect_builds 1 "the first generation"
+generate 2>/dev/null
+expect_builds 1 "nothing changed"
+echo 'let unrelated = 2' >> "$TMP_ROOT/lib/@vibe/compiler/index.vibe"
+generate 2>/dev/null
+expect_builds 1 "a source outside the bootstrap compiler changed"
+echo 'let more = () -> Int { 2 }' >> "$TMP_ROOT/lib/@vibe/compiler/token.vibe"
+generate 2>/dev/null
+expect_builds 2 "a source inside it changed"
+echo 'other wasm' > "$BOOTSTRAP"
+generate 2>/dev/null
+expect_builds 3 "the product on disk was replaced"
+echo 'other seed' > "$TMP_ROOT/bootstrap/seed/compiler.wasm"
+generate 2>/dev/null
+expect_builds 4 "the seed changed"
 
 echo "generate-bundle self-test: ok"

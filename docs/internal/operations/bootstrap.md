@@ -85,6 +85,10 @@ first two of a generation:
    seed compiles neither (9.5 MB of flat source instead of 16.3 MB, with the unused
    functions below). This is
    **stage1** (`_build/merge_flatten_compiler.wasm`).
+   After an edit to code it does not contain (or to a comment), the seed only
+   flattens the tree and finds the module source unchanged, so the wasm on disk
+   is reused (`merge_flatten_compiler.wasm.built-from` records what it was
+   built from).
 2. The bootstrap compiler merges the live tree and compiles the resulting flat
    source before it is published (the #979 sticky-failure guard). The product
    is **stage2**: the entry calls the same compile and strip as `cli_main`, so

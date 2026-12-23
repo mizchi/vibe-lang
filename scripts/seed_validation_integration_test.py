@@ -83,6 +83,8 @@ fi
         for entry in ['cli_main', 'main']:
             with self.subTest(entry=entry):
                 (self.root / 'invocations.log').unlink(missing_ok=True)
+                # Both entries share one bootstrap compiler, which would be reused.
+                (self.root / '_build/merge_flatten_compiler.wasm').unlink(missing_ok=True)
                 result = self.build(entry)
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 self.assertIn(REUSED, result.stderr)
