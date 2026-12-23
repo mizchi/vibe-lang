@@ -16,7 +16,9 @@ else
 fi
 WORK="$(mktemp -d "$ROOT_DIR/_build/bootstrap_core_test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-STAGE1="$GENERATION/stage1.wasm" STAGE2="$GENERATION/stage2.wasm"
+STAGE2="$GENERATION/stage2.wasm"
+# Not always the generation's stage1.wasm: a full generation keeps it elsewhere.
+STAGE1="$(bash scripts/check_bootstrap_core.sh --print-stage1 --generation "$GENERATION")" || exit 1
 
 expect_fail() { # <what> <text the gate must print> <gate args..>
   local what="$1" text="$2"

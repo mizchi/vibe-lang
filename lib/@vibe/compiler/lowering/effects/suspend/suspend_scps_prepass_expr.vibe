@@ -475,7 +475,19 @@ fn scps_prepass_stmts(stmts: Array[Stmt], ecfgs: Array[(String, Array[String], A
 /// The one feature behind the three `#cfg(bootstrap)` declarations below. Each
 /// reports it as an error, which fails the compile.
 fn scps_left_out() -> String {
-  bootstrap_left_out("handlers that use `resume` as a value")
+  bootstrap_left_out("handlers that suspend their body: an arm uses `resume` as a value, or its `return` or `throw` leaves the handled body")
+}
+
+#cfg(not(bootstrap))
+/// Whether `scps_transform_handle` can drive a suspended body.
+fn scps_has_driver() -> Bool {
+  true
+}
+
+#cfg(bootstrap)
+/// Never; the refusal of `scps_transform_handle` is the one to report.
+fn scps_has_driver() -> Bool {
+  false
 }
 
 #cfg(bootstrap)
@@ -818,7 +830,7 @@ fn scps_transform_handle(body: Expr, arms: Array[(Pat, Expr)], ik: String, why: 
 }
 
 #cfg(bootstrap)
-/// No driver for a stored `resume` in the bootstrap compiler; see
+/// No driver for a suspended body in the bootstrap compiler; see
 /// `scps_left_out`.
 fn scps_transform_handle(body: Expr, arms: Array[(Pat, Expr)], ik: String, why: String, ctx: (Array[Stmt], Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], Array[(Int, Bool, Bool, String, Option[TypeExpr], String)], Array[String], Array[Array[String]], Array[String], Array[(String, Array[String])]), st: (Array[Int], Array[String], Array[String], Array[String], Array[String], Array[Stmt], Array[String]), scope: Array[(String, String, Bool)]) -> Option[Expr] {
   Array::push(scps_st_errs(st), value = scps_left_out())
@@ -1557,7 +1569,7 @@ fn scps_rewrite(e: Expr, ctx: (Array[Stmt], Array[(String, Array[(String, Array[
         "resume"
       }
       let lowered = scps_rewrite_triggered_handle(rbody = rbody, rarms = rarms, triggered = triggered, why = why, ctx = ctx, st = st, scope = scope, return_frame = return_frame)
-      if throw_escape && Array::length(scps_st_errs(st)) > emark {
+      if throw_escape && scps_has_driver() && Array::length(scps_st_errs(st)) > emark {
         // The driver cannot take this handle; its refusal would blame a
         // `resume` capture the program does not have. Name the real conflict.
         Array::truncate(scps_st_errs(st), length = emark)

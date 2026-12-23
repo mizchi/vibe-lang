@@ -149,7 +149,7 @@ unused branches inside the core's own passes are not worth a seam and stay.
 | the parser, the merge, package contracts | imports of a `.wasm` module |
 | the checker, whole: codegen reads its types, and it is what stops an ill-typed compiler source. The passes that only validate effects stay for the second reason | |
 | desugaring, `derive`, trait dictionaries | |
-| effects by evidence passing | handlers that use `resume` as a value |
+| effects by evidence passing | handlers that suspend their body: an arm uses `resume` as a value, or its `return` or `throw` leaves the handled body |
 | linear codegen on the bump lane | reference counting, inline WebAssembly text |
 | | `Async` entries, sleeping, host futures and streams, async component composition |
 | | per-module effect lowering, the replay of an earlier build's effect passes |
@@ -164,9 +164,12 @@ When compiler source starts to use a left-out feature, the build stops with that
 message. Write the source without the feature, or move the feature into the core
 by deleting the refusing declaration and the `#cfg` on the real one.
 
-To leave out another feature, first find out that nothing uses it. Build the
-bootstrap compiler with `VIBE_COVERAGE=1` and run both of its jobs, the merge and
-the compile. Run the merge with an empty `VIBE_BUILD_CACHE_DIR`: with a warm cache
+To leave out another feature, first find out that nothing uses it. Delete
+`_build/merge_flatten_compiler.wasm.fingerprint`, or the build reuses the tool it
+has, and build the bootstrap compiler with `VIBE_COVERAGE=1`. Run both of its
+jobs, the merge and the compile, with `VIBE_COV_OUT` set. An empty report means
+the tool was not instrumented, not that nothing is used. Delete the fingerprint
+again afterwards, so no later build reuses the instrumented tool. Run the merge with an empty `VIBE_BUILD_CACHE_DIR`: with a warm cache
 the package-contract builder looks unused, and a fresh checkout needs it. A
 refusal must stop the compile. Never answer with an empty result.
 

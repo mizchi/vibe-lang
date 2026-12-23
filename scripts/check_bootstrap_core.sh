@@ -24,15 +24,18 @@
 #   bash scripts/check_bootstrap_core.sh --generation DIR
 #   bash scripts/check_bootstrap_core.sh --stage1 W --stage1-entry NAME --stage2 W
 #       (the self-test's probe: another compiler in stage1's place)
+#   bash scripts/check_bootstrap_core.sh --print-stage1 [--generation DIR]
+#       which bootstrap compiler the gate would ask, and nothing else
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 . scripts/resolve_stage2.sh
 
-STAGE1="" STAGE2="" STAGE1_ENTRY="cli_main_bootstrap" GENERATION=""
+STAGE1="" STAGE2="" STAGE1_ENTRY="cli_main_bootstrap" GENERATION="" PRINT_STAGE1=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --generation) GENERATION="$2"; shift 2 ;;
+    --print-stage1) PRINT_STAGE1=1; shift ;;
     --stage1) STAGE1="$2"; shift 2 ;;
     --stage1-entry) STAGE1_ENTRY="$2"; shift 2 ;;
     --stage2) STAGE2="$2"; shift 2 ;;
@@ -78,6 +81,7 @@ if [ -z "$STAGE1" ]; then
   STAGE1="$(bootstrap_of "$GENERATION")" || exit 1
 fi
 [ -s "$STAGE1" ] && [ -s "$STAGE2" ] || die "missing compiler: '$STAGE1' or '$STAGE2'"
+[ "$PRINT_STAGE1" = 0 ] || { printf '%s\n' "$STAGE1"; exit 0; }
 
 # Under the preopen dir: the compilers read these paths from inside wasm.
 WORK="$(mktemp -d "$ROOT_DIR/_build/bootstrap_core.XXXXXX")"
@@ -230,6 +234,44 @@ fn main() -> Int {
 }
 VIBE
 
+cat > "$WORK/arm_return.vibe" <<'VIBE'
+effect Ask {
+  Get() -> Int
+}
+
+fn ask() -> Int with Ask {
+  perform Ask::Get() + 1
+}
+
+fn main() -> Int {
+  let r = handle {
+    ask()
+  } with {
+    Ask::Get() => return 5
+  }
+  r * 10
+}
+VIBE
+
+cat > "$WORK/arm_throw.vibe" <<'VIBE'
+effect Ask {
+  Get() -> Int
+}
+
+fn main() -> Int {
+  handle {
+    handle {
+      perform Ask::Get() + 1
+    } with {
+      Ask::Get() => throw("from arm")
+      Exception[String]::Throw(_) => 4
+    }
+  } with {
+    Exception[String]::Throw(_) => 5
+  }
+}
+VIBE
+
 cat > "$WORK/async_sleep.vibe" <<'VIBE'
 export fn run() -> Int with Async {
   sleep(1)
@@ -245,9 +287,11 @@ VIBE
 
 keep core_program main
 refuse inline_wasm main 'inline WebAssembly text (`wasm_add`)'
-refuse stored_resume main 'handlers that use `resume` as a value'
-refuse suspending_function main 'handlers that use `resume` as a value'
-refuse suspending_closure main 'handlers that use `resume` as a value'
+refuse stored_resume main 'handlers that suspend their body'
+refuse suspending_function main 'handlers that suspend their body'
+refuse suspending_closure main 'handlers that suspend their body'
+refuse arm_return main 'handlers that suspend their body'
+refuse arm_throw main 'handlers that suspend their body'
 refuse async_sleep run '`Async` entries, sleeping and host futures or streams'
 refuse async_component run 'async component composition'
 echo "bootstrap-core: ok"
