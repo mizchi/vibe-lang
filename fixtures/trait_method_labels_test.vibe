@@ -132,15 +132,29 @@ fn nested(_ sq: Sq) -> Int {
   inner(sq)
 }
 
-// A callback's parameter needs its type written for the dot call; the
-// qualified call names the type itself.
+fn passed[A](_ a: A) -> A {
+  a
+}
+
+// The receiver is a `T` by its own annotation, by the call around the lambda,
+// or by the call that returned it.
 fn over_values[T: Shape](_ xs: Array[T]) -> Array[Int] {
   let looped = for x in xs {
     x.sub(a = 10, b = 1)
   }
   let dotted = Array::map(xs, f = (x: T) -> x.sub(a = 10, b = 1))
+  let late = Array::map(xs, f = (x) -> x.sub(a = 10, b = 1))
   let qualified = Array::map(xs, f = (x) -> T::sub(s = x, a = 10, b = 1))
-  Array::concat(looped, Array::concat(dotted, qualified))
+  Array::concat(Array::concat(looped, late), Array::concat(dotted, qualified))
+}
+
+fn of_result[T: Shape](_ v: T) -> Int {
+  let bound = passed(v)
+  bound.sub(a = 10, b = 1) * 1000 + passed(v).sub(a = 10, b = 1)
+}
+
+fn of_nested[T: Shape](_ xs: Array[T]) -> Array[Int] {
+  Array::fold(xs, init = [], f = (acc, x) -> Array::concat(acc, Array::map([x], f = (y) -> y.sub(a = 10, b = 1) + x.sub(a = 1, b = 10))))
 }
 
 fn of_option[T: Shape](_ o: Option[T]) -> Int {
@@ -152,8 +166,10 @@ fn of_option[T: Shape](_ o: Option[T]) -> Int {
 
 test "a receiver bound by a loop, a callback and a pattern" {
   let xs = [Sq::{ side: 100 }, Sq::{ side: 200 }]
-  inspect(over_values(xs), content = "[109, 209, 109, 209, 109, 209]")
+  inspect(over_values(xs), content = "[109, 209, 109, 209, 109, 209, 109, 209]")
   inspect(of_option(Some(Sq::{ side: 100 })), content = "109")
+  inspect(of_result(Sq::{ side: 100 }), content = "109109")
+  inspect(of_nested(xs), content = "[200, 400]")
 }
 
 test "the labels a trait declares" {

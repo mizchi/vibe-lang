@@ -51,13 +51,13 @@ and typed-equality offset/key rows that codegen reads independently of it.
 Syntax trees use the existing [AST Binary ABI](ast_binary_abi.md), including
 exact IEEE-754 float bits. There is no second syntax codec.
 
-## Wire format: `vCHK` version 2
+## Wire format: `vCHK` version 3
 
-Four bytes `vCHK`, unsigned canonical LEB128 version `2`, two unsigned checksum
+Four bytes `vCHK`, unsigned canonical LEB128 version `3`, two unsigned checksum
 values, then the five fields in table order. The AST field includes its `vAST`
 header. The canonical TypeEnv chain includes Show-wrapper facts; unavailable
-facts differ from an explicitly empty wrapper set. Older transport versions
-are rejected. Arrays encode a count followed by elements; tuples and structs retain
+facts differ from an explicitly empty wrapper set. A trait definition carries
+the parameter labels of each method. Older transport versions are rejected. Arrays encode a count followed by elements; tuples and structs retain
 field order. Primitive encodings and checked readers come from the AST codec.
 
 Checksums cover every payload byte using the codegen body cache's arithmetic:
@@ -88,7 +88,7 @@ its codec and conformance tests.
 
 `EnvShowWrappers` stores precise direct-wrapper names, names whose dependency
 metadata is unavailable, and the canonical tail. The distinction survives
-worker TypeEnv v10, combined environment/lowering v11, and complete module v2
+worker TypeEnv v11, combined environment/lowering v12, and complete module v3
 transport. Text facts carry a checksum over both name lists; damaged facts
 invalidate the whole record. An absent node retains conservative collection.
 
@@ -108,7 +108,7 @@ must refresh even when the typed public interface is unchanged.
 
 ## Module format and cache policy
 
-`vMOD` version 2 starts with four magic bytes, a canonical unsigned version
+`vMOD` version 3 starts with four magic bytes, a canonical unsigned version
 varint, then two little-endian unsigned 32-bit checksum fields. Its payload is
 an exact binary input identity, the complete located parser AST, the five
 `vCHK` program fields, packed lowering offsets, equality offsets and equality

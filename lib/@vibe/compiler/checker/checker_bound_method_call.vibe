@@ -17,14 +17,13 @@ import @vibe/compiler/core {
   builtin_param_labels,
   env_bind_with_origin,
   env_lookup,
-  subst_apply,
   subst_bounds_for,
   trait_method_param_labels,
   trait_method_sig_binders_deep
 }
 
 import ./checker_pinned_formal.vibe {
-  open_formal_name_for_var
+  formal_var_in_scope, open_formal_name_for_var
 }
 
 import ./checker_throw_kind_of_type.vibe {
@@ -94,71 +93,34 @@ export fn bound_method_call_env(expr: Expr, env: TypeEnv, s: Subst) -> TypeEnv {
 }
 
 /// `v.method(..)` on a value whose type is the type parameter `T` in scope is
-/// the call `T::method(v, ..)`: that name, and `env` with its signature and
-/// header bound to it. None for any other receiver, and for a method no bound
-/// of `T` declares.
-export fn bound_method_receiver_env(receiver: Type, method: String, env: TypeEnv, defs: Array[TypeDef], s: Subst) -> Option[(String, TypeEnv)] {
+/// the call `T::method(v, ..)`. The first answer is that name, and `env` with
+/// its signature and header bound to it. The second is the refusal where there
+/// is no such call: lowering read the method as a struct field and failed
+/// there, on a program that had checked clean. Both are None for any other
+/// receiver.
+///
+/// A `T` that an inner function hides in `scope` -- the type parameters in
+/// scope at the call -- is refused too: lowering finds a witness by the name
+/// `T`, so the call ran the method of the inner `T` on a value of the outer.
+export fn bound_method_receiver(receiver: Type, method: String, scope: Array[(Int, String)], env: TypeEnv, defs: Array[TypeDef], s: Subst) -> (Option[(String, TypeEnv)], Option[String]) {
   match receiver {
     CtVar(id) => {
       let formal = open_formal_name_for_var(id = id, s = s)
       if formal == "" {
-        None
+        (None, None)
       } else {
-        // The bounds are recorded on the variable the formal was declared as.
-        let vid = match env_lookup(env = env, name = formal) {
-          Some(CtVar(declared)) => match subst_apply(s = s, ty = CtVar(declared)) {
-            CtVar(rep) => if rep == id {
-              declared
-            } else {
-              id
+        match formal_var_in_scope(id = id, name = formal, scope = scope, s = s) {
+          Some(vid) => match (resolve_bound_method(vid = vid, method = method, env = env, defs = defs, s = s), bound_method_header(vid = vid, method = method, env = env, s = s)) {
+            (Some(ty), Some(names)) => {
+              let name = String::concat(formal, String::concat("::", method))
+              (Some((name, env_bind_with_origin(env = env, name = name, ty = ty, origin = BindingOriginFunctionHeader(names)))), None)
             },
-            _ => id
+            _ => (None, Some("bound the type parameter `" + formal + "` by a trait that declares `" + method + "`: no bound on `" + formal + "` gives its values a method of that name"))
           },
-          _ => id
-        }
-        match (resolve_bound_method(vid = vid, method = method, env = env, defs = defs, s = s), bound_method_header(vid = vid, method = method, env = env, s = s)) {
-          (Some(ty), Some(names)) => {
-            let name = String::concat(formal, String::concat("::", method))
-            Some((name, env_bind_with_origin(env = env, name = name, ty = ty, origin = BindingOriginFunctionHeader(names))))
-          },
-          _ => None
+          None => (None, Some("rename the type parameter `" + formal + "` of the inner function: the receiver of `." + method + "(..)` has the type `" + formal + "` of the function around it, which the inner `" + formal + "` hides"))
         }
       }
     },
-    _ => None
-  }
-}
-
-/// The refusal for `v.method(..)` on a value of a type parameter in scope
-/// that no bound gives such a method: lowering reads it as a struct field and
-/// failed there, on a program that had checked clean.
-export fn bound_method_missing_message(receiver: Type, method: String, s: Subst) -> Option[String] {
-  match receiver {
-    CtVar(id) => {
-      let formal = open_formal_name_for_var(id = id, s = s)
-      if formal == "" {
-        None
-      } else {
-        Some("bound the type parameter `" + formal + "` by a trait that declares `" + method + "`: no bound on `" + formal + "` gives its values a method of that name")
-      }
-    },
-    _ => None
-  }
-}
-
-/// The refusal for `x.method(..)` on a receiver whose type became the type
-/// parameter in scope only after the call was checked, as an unannotated
-/// callback parameter's does (`Array::map(xs, f = (x) -> x.size())`). Lowering
-/// finds the witness through the receiver's written type, and without one it
-/// read `method` as a struct field and trapped at run time.
-export fn bound_method_late_receiver_message(id: Int, method: String, env: TypeEnv, defs: Array[TypeDef], s: Subst) -> Option[String] {
-  let formal = open_formal_name_for_var(id = id, s = s)
-  if formal == "" {
-    None
-  } else {
-    match bound_method_receiver_env(receiver = CtVar(id), method = method, env = env, defs = defs, s = s) {
-      Some((name, _)) => Some("write this call as `" + name + "(..)` with the receiver as its first argument, or annotate the receiver with its type `" + formal + "`: `." + method + "(..)` needs the type written where the receiver is bound"),
-      None => bound_method_missing_message(receiver = CtVar(id), method = method, s = s)
-    }
+    _ => (None, None)
   }
 }

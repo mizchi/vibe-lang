@@ -485,9 +485,9 @@ never opened, but the directory every import resolves against.
 The successful check also populates the typed-lowering memo. `cache.out`
 freezes that result, including legitimately empty tables; absence is an
 infrastructure failure. Its first line is
-`checked-worker-cache<TAB>1<TAB><fingerprint>`, followed by a complete v11
+`checked-worker-cache<TAB>1<TAB><fingerprint>`, followed by a complete v12
 persistent module record with a v8 lowering table. The coordinator retains
-this product separately from the v10 `env.out` used by dependent checks.
+this product separately from the v11 `env.out` used by dependent checks.
 
 Three-column publication rows (`fingerprint<TAB>envfile<TAB>cachefile`) require
 that exact fingerprint/version header, a readable complete lowering table,

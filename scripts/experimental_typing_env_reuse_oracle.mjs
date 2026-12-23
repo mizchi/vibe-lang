@@ -197,7 +197,7 @@ function expectCounts(name, actual, rechecked, reused, planned = 2, dependencyTr
 }
 
 function segment(text) { return `${text.length}:${text}`; }
-const logicalInputTag = "vibe-typing-dependency-transport-env:v10";
+const logicalInputTag = "vibe-typing-dependency-transport-env:v11";
 function parseSegment(text, start) {
   const colon = text.indexOf(":", start);
   if (colon < start || !/^\d+$/.test(text.slice(start, colon))) fail("invalid TDRE sidecar segment");
@@ -417,7 +417,7 @@ function stageCacheMajor(stage2) {
 }
 
 function typeEnvPath(stage2, cache, target, major = stageCacheMajor(stage2)) {
-  return stableCachePath(cache, `${major}|cg-${stageCodegenFingerprint(stage2)}`, "selfhost_type_env_v10", target, ".tsv");
+  return stableCachePath(cache, `${major}|cg-${stageCodegenFingerprint(stage2)}`, "selfhost_type_env_v11", target, ".tsv");
 }
 
 // Derive the exact referenced TypeEnv filename from the target conservative

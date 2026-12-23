@@ -3343,14 +3343,14 @@ semantically irrelevant and avoid quadratic canonical serialization. TDRE9 does
 not replace exact transport text with a compact fingerprint. It validates and
 republishes the decoded environment under the ordinary conservative fingerprint.
 It does not use the
-trace-only `vibe-module-interface:v7` observation as a production key, and
+trace-only `vibe-module-interface:v8` observation as a production key, and
 malformed, missing, stale, torn, or cross-spliced aliases, witnesses, and targets
 fall back to a full check. The alias remains incompatible with the incremental
 invalidation trace lane so the two identities cannot be confused.
 
-The v9 TypeEnv codec round-trips every current `TypeEnv` variant, including
+The v11 TypeEnv codec round-trips every current `TypeEnv` variant, including
 trait definitions, impls, generic impl bounds, trait-header parameters,
-positional method-generic binders/bounds, kinded constructors, applied types,
+positional method-generic binders/bounds, method parameter labels, kinded constructors, applied types,
 method `TypeExpr` metadata, and binding provenance. The binding-provenance
 transition bumps the global persistent cache namespace from v22 to v23 and
 replaces TDRE8 aliases/witnesses with disjoint TDRE9 namespaces and `TDRE9A` /
@@ -3360,7 +3360,7 @@ reinterpreted. A
 sidecar is still only an alias to a conservative
 TypeEnv commit, not a `CheckedProgram` or lossless typed-IR transport.
 
-Persistent storage uses a **v10 module record** (#2546), containing the
+Persistent storage uses a **v12 module record** (#2546), containing the
 length-delimited TypeEnv payload and its typed-lowering v8 section in one file.
 One atomic `Fs::write_file` publishes both outputs, and a cache read validates
 both before installing the lowering rows for that module path and fingerprint.
@@ -3370,14 +3370,14 @@ becomes an empty table. An explicit `lowering\tmissing` section represents a
 worker result without transported rows: its environment can be read, but it
 cannot skip the next module check. A checked empty table remains reusable.
 
-The separate offsets cache path is removed. TypeEnv v9 remains the standalone
+The separate offsets cache path is removed. TypeEnv v11 remains the standalone
 worker/dependency transport and the input to transport-identity observations;
 adding lowering data to disk does not change those identities. The TDRE9 target
-binding covers the **entire canonical v10 record**, including lowering rows.
+binding covers the **entire canonical v12 record**, including lowering rows.
 A hit copied to a new conservative fingerprint preserves that exact record.
-Old v9 disk entries fail closed in the v10 namespace.
+Older disk entries fail closed in the v12 namespace.
 
-A witness is published only after that module's canonical v10 module target and
+A witness is published only after that module's canonical v12 module target and
 when every direct dependency already has a validated witness for its conservative
 fingerprint. Alias and witness both bind the logical input, target conservative
 fingerprint, and exact canonical target text. Reuse reads the raw target,
@@ -3611,7 +3611,7 @@ version-tagged `implementation_fingerprint`, `interface_fingerprint`,
 `checked_env_fingerprint`, and `persistent_type_env_transport_fingerprint`,
 the observed current TypeDb decision (`rechecked`
 or `reused`), and aggregate work telemetry. The interface identity hashes a canonical
-`vibe-module-interface:v7` serialization of exported inferred value/function
+`vibe-module-interface:v8` serialization of exported inferred value/function
 types (including effects), exported public type/trait/effect/effectset
 declarations, and re-exports. A name an aggregate `export { .. }` lists is
 looked up as a value first; the three kinds that have no value binding --
@@ -3684,7 +3684,7 @@ TypeEnv-v9; the transport remains TypeEnv-only—not a `CheckedProgram`, typed I
 exported interface, cache key, or reuse decision.
 
 These observation identities have intentionally different authorities.
-`vibe-module-interface:v7` covers only the exported API surface. In particular,
+`vibe-module-interface:v8` covers only the exported API surface. In particular,
 `SImpl` has no exported/public bit, so impl declarations are excluded from that
 interface identity rather than being silently treated as public declarations.
 Impl bounds and targets are module-visible trait-resolution state and are

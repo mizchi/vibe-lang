@@ -718,6 +718,11 @@ test "a call through a bound takes the trait's labels" {
 A trait may leave its parameters unnamed (`area(Self) -> Int`). A call through
 the trait then passes them by position, and a label on one is a build error.
 
+The receiver of `v.sub(..)` may get its type from the call around it, as `x`
+does in `Array::map(vs, f = (x) -> x.sub(a = 10, b = 1))`. An inner function
+that declares its own `[T]` hides the outer one, so a method call on a value of
+the outer `T` is a build error there; rename one of the two.
+
 ### Optional arguments: `x: T = default` (#3120) and `x?: T` (#1500)
 
 A parameter with a **default** can be left out by the caller. The body sees

@@ -345,3 +345,50 @@ export fn formal_name_for_var(id: Int, s: Subst, open_only: Bool) -> String {
   }
   found
 }
+
+/// The type parameters in scope at a method call on a `receiver`, as
+/// `(variable, name)` in declaration order: of two rows with one name, the
+/// later is the one the name means here. Only a receiver that is a type
+/// variable can be a value of one, so any other gets none.
+export fn open_formal_scope(_ receiver: Type) -> Array[(Int, String)] {
+  let out: Array[(Int, String)] = []
+  let mut i = if receiver is CtVar(_) {
+    0
+  } else {
+    Array::length(eq_formal_vars)
+  }
+  while i < Array::length(eq_formal_vars) {
+    if eq_group_is_open(Array::get(eq_formal_group, at = i)) {
+      Array::push(out, value = Array::get(eq_formal_vars, at = i))
+    } else {
+      ()
+    }
+    i = i + 1
+  }
+  out
+}
+
+/// The variable the type parameter `name` was declared as in `scope`, where
+/// variable `id` stands for a parameter of that name. A bound is recorded on
+/// that variable, and unification may have left `id` as the survivor. None
+/// when `name` means another parameter in `scope`: an inner function that
+/// declares `[T]` again hides the `T` of the function around it.
+export fn formal_var_in_scope(id: Int, name: String, scope: Array[(Int, String)], s: Subst) -> Option[Int] {
+  let mut found: Option[Int] = None
+  for row in scope {
+    let (vid, bound) = row
+    if bound == name {
+      found = match subst_apply(s = s, ty = CtVar(vid)) {
+        CtVar(rep) => if rep == id {
+          Some(vid)
+        } else {
+          None
+        },
+        _ => None
+      }
+    } else {
+      ()
+    }
+  }
+  found
+}
