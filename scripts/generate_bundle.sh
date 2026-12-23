@@ -1062,13 +1062,15 @@ bootstrap_merge_flatten_tool() {
   local seed_merged seed_modsrc
   seed_merged="$(mktemp "$PROJECT_ROOT/_build/seed_merged_source.XXXXXX")"
   seed_modsrc="$(mktemp "$PROJECT_ROOT/_build/seed_module_source.XXXXXX")"
-  # Pass 1: the seed flattens the live tree. With no `#cfg` flag (#2498): the
-  # tool only merges, so its output does not depend on what telemetry it
-  # carries, and pinning the flag keeps one tool (and one stamp) for every
-  # COMPILER_CFG instead of rebuilding it whenever a caller switches.
+  # Pass 1: the seed flattens the live tree, with one `#cfg` flag. `bootstrap`
+  # swaps each language feature the compiler's own source does not use for a
+  # refusal (docs/internal/operations/bootstrap.md, "What the bootstrap
+  # compiler leaves out"), so pass 3 has less to compile. COMPILER_CFG stays
+  # out of it (#2498): it selects what the PRODUCT contains, which the merge
+  # flatten below resolves, so one tool (and one stamp) serves every value.
   rm -f "$seed_merged" "$seed_merged.diag"
   (cd "$PROJECT_ROOT" && \
-    export VIBE_CFG= VIBE_EMIT_MERGED_SOURCE=1 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
+    export VIBE_CFG=bootstrap VIBE_EMIT_MERGED_SOURCE=1 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
       VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" && \
     run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke cli_main "$seed_wasm" \
       lib/@vibe/compiler/cli_adapter.vibe "$seed_merged" cli_main >"$tool_log.seedflat" 2>&1) || true

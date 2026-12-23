@@ -7,6 +7,7 @@ import @vibe/compiler/core {
   Stmt,
   TypeExpr,
   apply_top_level_fn_alias_renames,
+  bootstrap_left_out,
   builtin_callee_resolution,
   expr_children,
   is_runtime_scheduled_effect,
@@ -1128,6 +1129,73 @@ fn lc_install_entry_boundary(stmts: Array[Stmt], boundary_name: String, sleep_ma
   }
 }
 
+/// What `lc_inject_async_sleep_boundary` found the program to need.
+struct AsyncMachineryNeed {
+  decl_needed: Bool;
+  sleep_machinery: Bool;
+  hf_machinery: Bool;
+  hs_machinery: Bool;
+  calls_host_stream_close: Bool;
+  calls_host_stream_option_next: Bool;
+  entry_has_async: Bool;
+  entry_async_calls: Bool;
+  has_spawn_suspend: Bool
+}
+
+#cfg(not(bootstrap))
+/// Inject the `Async` declaration, the sleep / host-stream / host-future
+/// machinery and the entry boundary that `need` names. Returns an error, or "".
+fn lc_install_async_machinery(stmts: Array[Stmt], boundary_name: String, need: AsyncMachineryNeed) -> String {
+  if need.decl_needed {
+    let ops: Array[(String, Array[TypeExpr], TypeExpr)] = [
+      ("Suspend", [TyName("Int")], TyName("Int"))
+    ]
+    Array::push(stmts, value = SEffectDef(false, "Async", lc_fresh_string_array(), ops, ProgramHandled))
+  } else {
+    ()
+  }
+  if !need.sleep_machinery {
+    ()
+  } else {
+    lc_inject_sleep_machinery(stmts = stmts, entry_has_async = need.entry_has_async)
+  }
+  if !need.hs_machinery {
+    ()
+  } else {
+    lc_inject_host_stream_machinery(stmts = stmts, calls_host_stream_close = need.calls_host_stream_close, calls_host_stream_option_next = need.calls_host_stream_option_next)
+  }
+  if need.hf_machinery {
+    lc_ws_track_inject(stmts)
+  } else {
+    ()
+  }
+  // #3192: the boundary takes the suspend-class spelling whenever the program
+  // step-compiles a closure for `Async`, not only when it spawns suspendable
+  // tasks: an `Async` closure literal the entry calls beside a
+  // `TaskGroup::run` is compiled to the step convention, which the
+  // tail-resumptive spelling cannot call, so the convention guard refused
+  // exactly these programs. A program whose only `Async` handler would be
+  // this boundary step-compiles nothing, so it keeps the tail-resumptive one.
+  // #3523: an entry that reaches an `Async` function of its own takes the
+  // suspend-class spelling whether or not anything is step-compiled. The
+  // tail-resumptive one is lowered by the evidence pass, which cannot see
+  // through the concurrency package's higher-order functions, so a program
+  // that only imported `@vibe/concurrent` was refused.
+  let step_boundary = need.has_spawn_suspend || need.entry_async_calls || (need.entry_has_async && (need.sleep_machinery || need.hf_machinery || need.hs_machinery) && suspend_prepass_splits(stmts = stmts, eff = "Async"))
+  if need.entry_has_async && (need.sleep_machinery || need.hf_machinery || need.hs_machinery || need.entry_async_calls) {
+    lc_install_entry_boundary(stmts = stmts, boundary_name = boundary_name, sleep_machinery = need.sleep_machinery, hf_machinery = need.hf_machinery, hs_machinery = need.hs_machinery, step_boundary = step_boundary)
+  } else {
+    ()
+  }
+  ""
+}
+
+#cfg(bootstrap)
+/// No `Async` machinery in the bootstrap compiler.
+fn lc_install_async_machinery(stmts: Array[Stmt], boundary_name: String, need: AsyncMachineryNeed) -> String {
+  bootstrap_left_out("`Async` entries, sleeping and host futures or streams")
+}
+
 export fn lc_inject_async_sleep_boundary(stmts: Array[Stmt], entry_name: String) -> String {
   let boundary_name = lc_resolve_boundary_name(stmts = stmts, entry_name = entry_name)
   let mut entry_has_async = false
@@ -1381,48 +1449,21 @@ export fn lc_inject_async_sleep_boundary(stmts: Array[Stmt], entry_name: String)
   // no read source, where the in-guest scheduler's poller arm turns it
   // into a deterministic deadlock trap, spec §3.13).
   let decl_needed = !has_async_decl && (sleep_machinery || hf_machinery || hs_machinery || entry_async_calls || (has_aw_poll && has_async_handle))
-  if decl_needed {
-    let ops: Array[(String, Array[TypeExpr], TypeExpr)] = [
-      ("Suspend", [TyName("Int")], TyName("Int"))
-    ]
-    Array::push(stmts, value = SEffectDef(false, "Async", lc_fresh_string_array(), ops, ProgramHandled))
+  if decl_needed || sleep_machinery || hs_machinery || hf_machinery || entry_async_calls {
+    lc_install_async_machinery(stmts = stmts, boundary_name = boundary_name, need = AsyncMachineryNeed::{
+      decl_needed: decl_needed,
+      sleep_machinery: sleep_machinery,
+      hf_machinery: hf_machinery,
+      hs_machinery: hs_machinery,
+      calls_host_stream_close: calls_host_stream_close,
+      calls_host_stream_option_next: calls_host_stream_option_next,
+      entry_has_async: entry_has_async,
+      entry_async_calls: entry_async_calls,
+      has_spawn_suspend: has_spawn_suspend
+    })
   } else {
-    ()
+    ""
   }
-  if !sleep_machinery {
-    ()
-  } else {
-    lc_inject_sleep_machinery(stmts = stmts, entry_has_async = entry_has_async)
-  }
-  if !hs_machinery {
-    ()
-  } else {
-    lc_inject_host_stream_machinery(stmts = stmts, calls_host_stream_close = calls_host_stream_close, calls_host_stream_option_next = calls_host_stream_option_next)
-  }
-  if hf_machinery {
-    lc_ws_track_inject(stmts)
-  } else {
-    ()
-  }
-  // #3192: the boundary takes the suspend-class spelling whenever the program
-  // step-compiles a closure for `Async`, not only when it spawns suspendable
-  // tasks: an `Async` closure literal the entry calls beside a
-  // `TaskGroup::run` is compiled to the step convention, which the
-  // tail-resumptive spelling cannot call, so the convention guard refused
-  // exactly these programs. A program whose only `Async` handler would be
-  // this boundary step-compiles nothing, so it keeps the tail-resumptive one.
-  // #3523: an entry that reaches an `Async` function of its own takes the
-  // suspend-class spelling whether or not anything is step-compiled. The
-  // tail-resumptive one is lowered by the evidence pass, which cannot see
-  // through the concurrency package's higher-order functions, so a program
-  // that only imported `@vibe/concurrent` was refused.
-  let step_boundary = has_spawn_suspend || entry_async_calls || (entry_has_async && (sleep_machinery || hf_machinery || hs_machinery) && suspend_prepass_splits(stmts = stmts, eff = "Async"))
-  if entry_has_async && (sleep_machinery || hf_machinery || hs_machinery || entry_async_calls) {
-    lc_install_entry_boundary(stmts = stmts, boundary_name = boundary_name, sleep_machinery = sleep_machinery, hf_machinery = hf_machinery, hs_machinery = hs_machinery, step_boundary = step_boundary)
-  } else {
-    ()
-  }
-  ""
 }
 
 // #2388 measurement: is each pre-codegen pass sound to run on one module at

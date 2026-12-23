@@ -15,6 +15,7 @@ import @vibe/compiler/core {
   Pat,
   Stmt,
   TypeExpr,
+  bootstrap_left_out,
   builtin_callee_resolution,
   expr_children,
   is_exception_effect_name,
@@ -433,6 +434,7 @@ fn scps_lower_handle_sites_with(stmts: Array[Stmt], extra: Array[String]) -> Arr
   }
 }
 
+#cfg(not(bootstrap))
 // review-lint: allow-program-walk (drives the pass: builds its tables, then rewrites each statement in turn)
 /// Phase 2 over every statement: step-split the literals that need a
 /// CPS-mode effect and fix up argument conventions (scps_prepass_expr).
@@ -467,6 +469,34 @@ fn scps_prepass_stmts(stmts: Array[Stmt], ecfgs: Array[(String, Array[String], A
     }
     scps_census_replaced(stmts = stmts, i = ip)
     ip = ip + 1
+  }
+}
+
+/// The one feature behind the three `#cfg(bootstrap)` declarations below. Each
+/// reports it as an error, which fails the compile.
+fn scps_left_out() -> String {
+  bootstrap_left_out("handlers that suspend their body: an arm uses `resume` as a value, or its `return` or `throw` leaves the handled body")
+}
+
+#cfg(not(bootstrap))
+/// Whether `scps_transform_handle` can drive a suspended body.
+fn scps_has_driver() -> Bool {
+  true
+}
+
+#cfg(bootstrap)
+/// Never; the refusal of `scps_transform_handle` is the one to report.
+fn scps_has_driver() -> Bool {
+  false
+}
+
+#cfg(bootstrap)
+/// No step-compiled closures in the bootstrap compiler; see `scps_left_out`.
+fn scps_prepass_stmts(stmts: Array[Stmt], ecfgs: Array[(String, Array[String], Array[String])], ctx: (Array[Stmt], Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], Array[(Int, Bool, Bool, String, Option[TypeExpr], String)], Array[String], Array[Array[String]], Array[String], Array[(String, Array[String])]), st: (Array[Int], Array[String], Array[String], Array[String], Array[String], Array[Stmt], Array[String]), split_effs: Array[String]) -> Unit {
+  if Array::length(ecfgs) > 0 {
+    Array::push(scps_st_errs(st), value = scps_left_out())
+  } else {
+    ()
   }
 }
 
@@ -640,6 +670,7 @@ fn scps_referenced_elsewhere(stmts: Array[Stmt], at: Int, name: String) -> Bool 
 // failure (a value-referencing arm can never compile on the replay path,
 // so silence is not an option).
 
+#cfg(not(bootstrap))
 fn scps_transform_handle(body: Expr, arms: Array[(Pat, Expr)], ik: String, why: String, ctx: (Array[Stmt], Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], Array[(Int, Bool, Bool, String, Option[TypeExpr], String)], Array[String], Array[Array[String]], Array[String], Array[(String, Array[String])]), st: (Array[Int], Array[String], Array[String], Array[String], Array[String], Array[Stmt], Array[String]), scope: Array[(String, String, Bool)]) -> Option[Expr] {
   let errs = scps_st_errs(st)
   let (_, _, _, _, _, _, groups) = ctx
@@ -796,6 +827,14 @@ fn scps_transform_handle(body: Expr, arms: Array[(Pat, Expr)], ik: String, why: 
       }
     }
   }
+}
+
+#cfg(bootstrap)
+/// No driver for a suspended body in the bootstrap compiler; see
+/// `scps_left_out`.
+fn scps_transform_handle(body: Expr, arms: Array[(Pat, Expr)], ik: String, why: String, ctx: (Array[Stmt], Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], Array[(Int, Bool, Bool, String, Option[TypeExpr], String)], Array[String], Array[Array[String]], Array[String], Array[(String, Array[String])]), st: (Array[Int], Array[String], Array[String], Array[String], Array[String], Array[Stmt], Array[String]), scope: Array[(String, String, Bool)]) -> Option[Expr] {
+  Array::push(scps_st_errs(st), value = scps_left_out())
+  None
 }
 
 /// Is argument `a` (found in a proven-slot position at a by-name call
@@ -1110,6 +1149,7 @@ fn scps_param_slot_inert(fname: String, slot: Int, eff: String, needing: Array[S
 // must not re-enter evidence_dict_pass's needing collection (the clone
 // no longer performs anything directly).
 
+#cfg(not(bootstrap))
 fn scps_emit_clone(eff: String, fname: String, ctx: (Array[Stmt], Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], Array[(Int, Bool, Bool, String, Option[TypeExpr], String)], Array[String], Array[Array[String]], Array[String], Array[(String, Array[String])]), st: (Array[Int], Array[String], Array[String], Array[String], Array[String], Array[Stmt], Array[String])) -> Unit {
   let (stmts, _, fn_defs, _, _, _, _) = ctx
   let errs = scps_st_errs(st)
@@ -1223,6 +1263,13 @@ fn scps_emit_clone(eff: String, fname: String, ctx: (Array[Stmt], Array[(String,
       _ => Array::push(errs, value = String::concat(String::concat("suspend lowering: internal error -- `", fname), "` is not a plain top-level function definition"))
     }
   }
+}
+
+#cfg(bootstrap)
+/// No suspending clone of a function in the bootstrap compiler; see
+/// `scps_left_out`.
+fn scps_emit_clone(eff: String, fname: String, ctx: (Array[Stmt], Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], Array[(Int, Bool, Bool, String, Option[TypeExpr], String)], Array[String], Array[Array[String]], Array[String], Array[(String, Array[String])]), st: (Array[Int], Array[String], Array[String], Array[String], Array[String], Array[Stmt], Array[String])) -> Unit {
+  Array::push(scps_st_errs(st), value = scps_left_out())
 }
 
 // --- the whole-program rewrite walk. Bottom-up at EHandle: inner sites
@@ -1522,7 +1569,7 @@ fn scps_rewrite(e: Expr, ctx: (Array[Stmt], Array[(String, Array[(String, Array[
         "resume"
       }
       let lowered = scps_rewrite_triggered_handle(rbody = rbody, rarms = rarms, triggered = triggered, why = why, ctx = ctx, st = st, scope = scope, return_frame = return_frame)
-      if throw_escape && Array::length(scps_st_errs(st)) > emark {
+      if throw_escape && scps_has_driver() && Array::length(scps_st_errs(st)) > emark {
         // The driver cannot take this handle; its refusal would blame a
         // `resume` capture the program does not have. Name the real conflict.
         Array::truncate(scps_st_errs(st), length = emark)
