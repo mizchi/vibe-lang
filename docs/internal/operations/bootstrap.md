@@ -80,9 +80,10 @@ first two of a generation:
    (`cli_adapter_cli_main_with_lanes.vibe`) instead of the full CLI. It can
    merge the live tree and compile a generated flat source on the bump lane.
    The gc backend, the editor and query tools, the LSP server and the FS-compile
-   lane with its typecheck walk are not reachable from it, so the seed does not
-   compile them (12.9 MB of flat source instead of 16.3 MB). This is **stage1**
-   (`_build/merge_flatten_compiler.wasm`).
+   lane with its typecheck walk are not reachable from it, and the language
+   features the compiler's own source does not use are left out (below), so the
+   seed compiles neither (11.6 MB of flat source instead of 16.3 MB). This is
+   **stage1** (`_build/merge_flatten_compiler.wasm`).
 2. The bootstrap compiler merges the live tree and compiles the resulting flat
    source before it is published (the #979 sticky-failure guard). The product
    is **stage2**: the entry calls the same compile and strip as `cli_main`, so
@@ -136,6 +137,42 @@ everything, so `build_compiler_seed_assets.sh` sets
 A self-compile recurses deeply, so it runs with `--stack-size=131072` (128 MB).
 `run_wasm_vibe_host_runner.sh` raises the soft `ulimit -s` to fit; no manual
 `ulimit` is needed. Where the hard limit is lower, a crash names both numbers.
+
+### What the bootstrap compiler leaves out
+
+The bootstrap compiler compiles one program: the compiler. Its **core** is what
+that program needs. Whole features that program does not use are left out; small
+unused branches inside the core's own passes are not worth a seam and stay.
+
+| In the core | Left out |
+|---|---|
+| the parser, the merge, package contracts | imports of a `.wasm` module |
+| the checker, whole: codegen reads its types, and it is what stops an ill-typed compiler source. The passes that only validate effects stay for the second reason | |
+| desugaring, `derive`, trait dictionaries | |
+| effects by evidence passing | handlers that use `resume` as a value |
+| linear codegen on the bump lane | reference counting, inline WebAssembly text |
+| | `Async` entries, sleeping, host futures and streams, async component composition |
+| | per-module effect lowering, the replay of an earlier build's effect passes |
+
+A left-out feature is a pair of declarations with one signature. The real one
+carries `#cfg(not(bootstrap))`; the other carries `#cfg(bootstrap)` and refuses
+with `bootstrap_left_out` (`core/bootstrap_core.vibe`), naming the feature.
+`generate_bundle.sh` sets the flag for the one flatten that becomes stage1, so
+stage2 and every compiler a user runs have the real declarations.
+
+When compiler source starts to use a left-out feature, the build stops with that
+message. Write the source without the feature, or move the feature into the core
+by deleting the refusing declaration and the `#cfg` on the real one.
+
+To leave out another feature, first find out that nothing uses it. Build the
+bootstrap compiler with `VIBE_COVERAGE=1` and run both of its jobs, the merge and
+the compile. Run the merge with an empty `VIBE_BUILD_CACHE_DIR`: with a warm cache
+the package-contract builder looks unused, and a fresh checkout needs it. A
+refusal must stop the compile. Never answer with an empty result.
+
+`scripts/check_bootstrap_core.sh` compiles one probe program per feature that a
+generated source can ask for. Stage2 must accept it and stage1 must refuse it by
+name.
 
 ### Rust-style staged build
 
