@@ -158,20 +158,20 @@ if ! grep -qE '^export let cli_adapter_module_source' "$OUT_ADAPTER"; then
   exit 1
 fi
 
-if ! grep -qF 'push_grouped_source_pair(groups, "core", source_0())' "$OUT"; then
+if ! grep -qF 'push_grouped_source_pair(groups = groups, group_name = "core", pair = source_0())' "$OUT"; then
   echo "generate-bundle self-test: missing core group mapping" >&2
   cat "$OUT" >&2
   exit 1
 fi
 
-if ! grep -qF 'push_grouped_source_pair(groups, "syntax", source_1())' "$OUT"; then
+if ! grep -qF 'push_grouped_source_pair(groups = groups, group_name = "syntax", pair = source_1())' "$OUT"; then
   echo "generate-bundle self-test: missing syntax group mapping" >&2
   cat "$OUT" >&2
   exit 1
 fi
 
 # source_2 is cli_adapter.vibe (entry group)
-if ! grep -qF 'push_grouped_source_pair(groups, "entry", source_2())' "$OUT"; then
+if ! grep -qF 'push_grouped_source_pair(groups = groups, group_name = "entry", pair = source_2())' "$OUT"; then
   echo "generate-bundle self-test: missing entry group mapping" >&2
   cat "$OUT" >&2
   exit 1
@@ -183,15 +183,23 @@ adapter_module_block="$(sed -n '/export let cli_adapter_module_source/,/^}/p' "$
 adapter_merged_value_block="$adapter_merged_block"
 adapter_module_value_block="$adapter_module_block"
 
-if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, cli_adapter_source_1())'; then
+if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, value = cli_adapter_source_1())'; then
   echo "generate-bundle self-test: adapter closure missing token source" >&2
   cat "$OUT_ADAPTER" >&2
   exit 1
 fi
 
-if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, cli_adapter_source_2())'; then
+if ! printf '%s\n' "$adapter_sources_block" | grep -qF 'Array::push(sources, value = cli_adapter_source_2())'; then
   echo "generate-bundle self-test: adapter closure missing adapter source" >&2
   cat "$OUT_ADAPTER" >&2
+  exit 1
+fi
+
+# Dependency order, by LOCAL number: cli_adapter.vibe is manifest row 3 and
+# local source 2, because index.vibe above it is left out.
+adapter_ordered="$(sed -n '/export let cli_adapter_ordered_sources/,/^}/p' "$OUT_ADAPTER" | grep -oE 'cli_adapter_source_[0-9]+' | tr '\n' ' ')"
+if [ "$adapter_ordered" != "cli_adapter_source_0 cli_adapter_source_1 cli_adapter_source_2 " ]; then
+  echo "generate-bundle self-test: wrong dependency order: $adapter_ordered" >&2
   exit 1
 fi
 

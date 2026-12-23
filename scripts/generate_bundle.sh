@@ -616,61 +616,29 @@ while IFS= read -r idx; do
 done < "$main_index_rows_file"
 rm -f "$main_index_rows_file"
 
-# Build lookup set for bundle reachability filter
-is_bundle_reachable() {
-  local target="$1"
-  local idx
-  for idx in "${BUNDLE_REACHABLE_INDEXES[@]}"; do
-    if [ "$idx" = "$target" ]; then
-      return 0
-    fi
-  done
-  return 1
-}
+# Manifest index -> answer, as sparse indexed arrays (bash 3.2 has no
+# associative ones). The writers below ask once per manifest row; a scan of the
+# list per question, most of them in a subshell of its own, was several seconds
+# of every generation.
+BUNDLE_REACHABLE_AT=()
+for idx in "${BUNDLE_REACHABLE_INDEXES[@]}"; do
+  BUNDLE_REACHABLE_AT[$idx]=1
+done
+MAIN_ORDERED_AT=()
+for idx in "${MAIN_ORDERED_INDEXES[@]}"; do
+  MAIN_ORDERED_AT[$idx]=1
+done
+ADAPTER_LOCAL_AT=()
+i=0
+for idx in "${CLI_ADAPTER_INDEXES[@]}"; do
+  ADAPTER_LOCAL_AT[$idx]="$i"
+  i=$((i + 1))
+done
 
 if [ "${#FILES[@]}" -eq 0 ]; then
   echo "error: manifest contains no compiler sources: $MANIFEST" >&2
   exit 1
 fi
-
-find_adapter_local_index() {
-  local target="$1"
-  local i=0
-  local idx
-  for idx in "${CLI_ADAPTER_INDEXES[@]}"; do
-    if [ "$idx" = "$target" ]; then
-      echo "$i"
-      return 0
-    fi
-    i=$((i + 1))
-  done
-  return 1
-}
-
-find_bundle_local_index() {
-  local target="$1"
-  local pair manifest_idx local_idx
-  for pair in "${BUNDLE_SOURCE_INDEXES[@]}"; do
-    manifest_idx="${pair%%:*}"
-    local_idx="${pair#*:}"
-    if [ "$manifest_idx" = "$target" ]; then
-      echo "$local_idx"
-      return 0
-    fi
-  done
-  return 1
-}
-
-is_main_ordered() {
-  local target="$1"
-  local idx
-  for idx in "${MAIN_ORDERED_INDEXES[@]}"; do
-    if [ "$idx" = "$target" ]; then
-      return 0
-    fi
-  done
-  return 1
-}
 
 write_vibe_string_literal_from_file() {
   local filepath="$1"
@@ -916,7 +884,7 @@ write_adapter_bundle() {
   echo "export let cli_adapter_ordered_sources = () -> Array[(String, String)] {"
   echo "  let sources = Array::slice([(\"\", \"\")], start = 0, end = 0)"
   for idx in "${CLI_ADAPTER_ORDERED_INDEXES[@]}"; do
-    adapter_local_idx="$(find_adapter_local_index "$idx")"
+    adapter_local_idx="${ADAPTER_LOCAL_AT[$idx]}"
     echo "  Array::push(sources, value = cli_adapter_source_$adapter_local_idx())"
   done
   echo "  sources"
@@ -1402,11 +1370,12 @@ trace_begin "compiler sources bundle"; BUNDLE_TOK="$TRACE_TOKEN"
   echo ""
   # Only include files reachable from entry points (adapter + GC backend)
   BUNDLE_SOURCE_INDEXES=()
+  BUNDLE_LOCAL_AT=()
   BUNDLE_SOURCE_RECORDS=()
   bundle_local_idx=0
   idx=0
   for f in "${FILES[@]}"; do
-    if ! is_bundle_reachable "$idx"; then
+    if [ -z "${BUNDLE_REACHABLE_AT[$idx]:-}" ]; then
       idx=$((idx + 1))
       continue
     fi
@@ -1430,6 +1399,7 @@ trace_begin "compiler sources bundle"; BUNDLE_TOK="$TRACE_TOKEN"
     fi
     BUNDLE_SOURCE_RECORDS+=("source_$bundle_local_idx" "$relpath" "$filepath")
     BUNDLE_SOURCE_INDEXES+=("$idx:$bundle_local_idx")
+    BUNDLE_LOCAL_AT[$idx]="$bundle_local_idx"
     bundle_local_idx=$((bundle_local_idx + 1))
     idx=$((idx + 1))
   done
@@ -1466,7 +1436,8 @@ trace_begin "compiler sources bundle"; BUNDLE_TOK="$TRACE_TOKEN"
   echo "export let compiler_ordered_sources = () -> Array[(String, String)] {"
   echo "  let sources = Array::slice([(\"\", \"\")], start = 0, end = 0)"
   for idx in "${MAIN_ORDERED_INDEXES[@]}"; do
-    if local_idx="$(find_bundle_local_index "$idx")"; then
+    local_idx="${BUNDLE_LOCAL_AT[$idx]:-}"
+    if [ -n "$local_idx" ]; then
       echo "  Array::push(sources, value = source_$local_idx())"
     fi
   done
@@ -1478,7 +1449,7 @@ trace_begin "compiler sources bundle"; BUNDLE_TOK="$TRACE_TOKEN"
   for pair in "${BUNDLE_SOURCE_INDEXES[@]}"; do
     manifest_idx="${pair%%:*}"
     local_idx="${pair#*:}"
-    if is_main_ordered "$manifest_idx"; then
+    if [ -n "${MAIN_ORDERED_AT[$manifest_idx]:-}" ]; then
       group="${MANIFEST_GROUPS[$manifest_idx]}"
       echo "  push_grouped_source_pair(groups = groups, group_name = \"$group\", pair = source_$local_idx())"
     fi
