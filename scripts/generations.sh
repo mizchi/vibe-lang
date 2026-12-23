@@ -52,6 +52,8 @@ SKIP_RUN_INIT="${VIBE_GENERATION_SKIP_RUN_INIT:-1}"
 GENERATION_INVOKE_MODE=""
 GENERATION_ENTRY=""
 GENERATION_VALIDATION_SOURCE=""
+# What stage1 is: the "full" compiler, or the "bootstrap" one (see usage).
+STAGE1_KIND="full"
 
 usage() {
   cat >&2 <<'USAGE'
@@ -59,11 +61,17 @@ usage:
   scripts/generations.sh seed-info [--manifest PATH]
   scripts/generations.sh status [--manifest PATH] [--out-dir DIR]
   scripts/generations.sh out-dir [--manifest PATH]
-  scripts/generations.sh build [--manifest PATH] [--out-dir DIR] [--entry PATH] [--entry-name NAME] [--stage3]
+  scripts/generations.sh build [--manifest PATH] [--out-dir DIR] [--entry PATH] [--entry-name NAME] [--stage3] [--full-stage1]
   scripts/generations.sh adopt --artifact PATH [--manifest PATH] [--name NAME] [--tag TAG] [--source-commit COMMIT]
 
 The build command implements the Rust-style compiler generation policy:
 stage0 fixed seed -> stage1 current source -> stage2 current source.
+
+Generating the flat source already builds a stage1 and a stage2: the seed
+compiles the bootstrap compiler (cli_main_bootstrap, the merge and the bump
+lane only), and that validates the flat source by compiling it. A build takes
+those two when their receipt matches. Otherwise, or with --full-stage1, the
+seed compiles the whole flat source as stage1 and stage1 compiles it again.
 
 The status command is read-only: it reports the pinned seed (with sha
 verification), the current source commit, and the latest generation manifest
@@ -304,6 +312,7 @@ run_cli_compile() {
   local entry="$3"
   local out="$4"
   local compile_entry_name="${5:-$SEED_ENTRY_NAME}"
+  local invoke="${6:-cli_main}"
   local node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=$NODE_STACK_SIZE}"
   local import_abi="${VIBE_IMPORT_ABI:-}"
   if [ -z "$import_abi" ]; then
@@ -324,24 +333,7 @@ run_cli_compile() {
     fi
   fi
   mkdir -p "$(dirname "$out")"
-  if [ "$label" = "stage0(seed) -> stage1" ] && [ -n "$GENERATION_VALIDATION_SOURCE" ]; then
-    if (
-      cd "$PROJECT_ROOT"
-      VIBE_PREOPEN_DIR="$PROJECT_ROOT" VIBE_IMPORT_ABI="$import_abi" \
-        VIBE_WASM_PRE_GROW_PAGES="${VIBE_WASM_PRE_GROW_PAGES:-$WASM_PRE_GROW_PAGES}" \
-        VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE:-$DISABLE_PERSISTENT_ARTIFACT_CACHE}" \
-        VIBE_SKIP_RUN_INIT="$skip_run_init" VIBE_NODE_WASM_FLAGS="$node_flags" \
-        python3 "$SCRIPT_DIR/seed_validation_receipt.py" consume \
-          --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$entry" \
-          --seed "$compiler" --runner "$RUNNER_SCRIPT" --entry "$compile_entry_name" \
-          --receipt-source "$GENERATION_VALIDATION_SOURCE" --destination "$out"
-    ); then
-      rm -f "$out.diag"
-      return 0
-    fi
-    echo "[selfhost-gen] no matching validation product; compile stage1" >&2
-  fi
-  echo "[selfhost-gen] $label (invoke cli_main)"
+  echo "[selfhost-gen] $label (invoke $invoke)"
   # Delete the previous artifact before compiling, and check the compile's exit
   # status explicitly rather than inferring success from the artifact existing
   # (#1890). Both are needed, and neither is redundant with `set -e`:
@@ -364,7 +356,7 @@ run_cli_compile() {
       VIBE_SKIP_RUN_INIT="$skip_run_init" \
       VIBE_NODE_WASM_FLAGS="$node_flags" \
       bash "$RUNNER_SCRIPT" \
-        --invoke cli_main \
+        --invoke "$invoke" \
         "$(rel_path "$compiler")" \
         "$(rel_path "$entry")" \
         "$(rel_path "$out")" \
@@ -372,6 +364,39 @@ run_cli_compile() {
   ) || compile_rc=$?
   [ "$compile_rc" -eq 0 ] || die_compile "$label" "$out" "compile failed (exit $compile_rc)"
   [ -s "$out" ] || die_compile "$label" "$out" "did not produce output: $out"
+}
+
+# Take stage1 and stage2 from the flat source's own validation, when its
+# receipt matches this seed, source, entry, runner, tools and environment.
+reuse_validated_stages() {
+  local seed="$1" entry="$2" stage1="$3" stage2="$4" compile_entry_name="$5"
+  [ -n "$GENERATION_VALIDATION_SOURCE" ] || return 1
+  local import_abi="${VIBE_IMPORT_ABI:-}"
+  if [ -z "$import_abi" ]; then
+    import_abi="$(detect_wasm_host_import_abi "$seed")"
+  fi
+  local rc=0
+  trace_begin "reuse validated stage1 and stage2"
+  local tok="$TRACE_TOKEN"
+  (
+    cd "$PROJECT_ROOT"
+    VIBE_PREOPEN_DIR="$PROJECT_ROOT" VIBE_IMPORT_ABI="${import_abi:-tagged}" \
+      VIBE_WASM_PRE_GROW_PAGES="${VIBE_WASM_PRE_GROW_PAGES:-$WASM_PRE_GROW_PAGES}" \
+      VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE:-$DISABLE_PERSISTENT_ARTIFACT_CACHE}" \
+      VIBE_SKIP_RUN_INIT="${VIBE_SKIP_RUN_INIT:-$SKIP_RUN_INIT}" \
+      VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=$NODE_STACK_SIZE}" \
+      python3 "$SCRIPT_DIR/seed_validation_receipt.py" consume \
+        --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$entry" \
+        --seed "$seed" --runner "$RUNNER_SCRIPT" --entry "$compile_entry_name" \
+        --receipt-source "$GENERATION_VALIDATION_SOURCE" \
+        --stage1-destination "$stage1" --destination "$stage2"
+  ) || rc=$?
+  trace_end "$tok" "$rc"
+  if [ "$rc" -ne 0 ]; then
+    echo "[selfhost-gen] no matching validation product; compile stage1" >&2
+    return 1
+  fi
+  rm -f "$stage1.diag" "$stage2.diag"
 }
 
 use_selfbuild_invoke() {
@@ -597,7 +622,11 @@ validate_compiler_artifact_if_enabled() {
   cat >"$sample_src" <<'VIBE'
 export let answer = () -> Int { 40 + 2 }
 VIBE
-  run_cli_compile "validate $label compiler -> sample" "$compiler" "$sample_src" "$sample_wasm" answer
+  local invoke="cli_main"
+  if [ "$label" = "stage1" ] && [ "$STAGE1_KIND" = "bootstrap" ]; then
+    invoke="cli_main_bootstrap"
+  fi
+  run_cli_compile "validate $label compiler -> sample" "$compiler" "$sample_src" "$sample_wasm" answer "$invoke"
   magic="$(od -An -t x1 -N 4 "$sample_wasm" | tr -d ' \n')"
   if [ "$magic" != "0061736d" ]; then
     die "$label sample artifact is not wasm (magic=$magic)"
@@ -620,7 +649,7 @@ write_generation_manifest() {
   local stage3="${7:-}"
   local entry_sha256="$8"
   local generation_json="$out_dir/generation.json"
-  node - "$PROJECT_ROOT" "$manifest" "$generation_json" "$entry" "$stage0" "$stage1" "$stage2" "$stage3" "$(git_commit)" "$(git_dirty)" "$entry_sha256" <<'NODE'
+  node - "$PROJECT_ROOT" "$manifest" "$generation_json" "$entry" "$stage0" "$stage1" "$stage2" "$stage3" "$(git_commit)" "$(git_dirty)" "$entry_sha256" "$STAGE1_KIND" <<'NODE'
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -637,6 +666,7 @@ const [
   sourceCommit,
   dirty,
   entrySha256,
+  stage1Kind,
 ] = process.argv.slice(2);
 
 const seedManifest = JSON.parse(fs.readFileSync(seedManifestPath, "utf8"));
@@ -654,7 +684,7 @@ const artifact = (p, builtBy) => ({
 
 const stages = {
   stage0: artifact(stage0Path, "fixed-seed"),
-  stage1: artifact(stage1Path, "stage0"),
+  stage1: { ...artifact(stage1Path, "stage0"), compiler: stage1Kind },
   stage2: artifact(stage2Path, "stage1"),
 };
 
@@ -798,6 +828,7 @@ command_build() {
   local entry=""
   local entry_name=""
   local build_stage3=0
+  local full_stage1=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --manifest) manifest="$(abs_path "$2")"; shift 2 ;;
@@ -813,6 +844,7 @@ command_build() {
       # entry_name a build asked for (#1137).
       --entry-name) entry_name="$2"; shift 2 ;;
       --stage3) build_stage3=1; shift ;;
+      --full-stage1) full_stage1=1; shift ;;
       --skip-run-validation) VALIDATE_RUN=0; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown build arg: $1" ;;
@@ -868,9 +900,15 @@ command_build() {
   entry_sha256="$(sha256_file "$(abs_path "$entry")")"
   cp "$SEED_ARTIFACT_PATH" "$stage0"
   validate_wasm_if_available stage0 "$stage0"
-  run_generation_compile "stage0(seed) -> stage1" "$stage0" "$entry" "$stage1" "$entry_name"
-  validate_wasm_if_available stage1 "$stage1"
-  run_generation_compile "stage1 -> stage2" "$stage1" "$entry" "$stage2" "$entry_name"
+  if [ "$full_stage1" -eq 0 ] && [ "$GENERATION_INVOKE_MODE" = "cli" ] && \
+    reuse_validated_stages "$stage0" "$entry" "$stage1" "$stage2" "$GENERATION_COMPILE_ENTRY_NAME"; then
+    STAGE1_KIND="bootstrap"
+    validate_wasm_if_available stage1 "$stage1"
+  else
+    run_generation_compile "stage0(seed) -> stage1" "$stage0" "$entry" "$stage1" "$entry_name"
+    validate_wasm_if_available stage1 "$stage1"
+    run_generation_compile "stage1 -> stage2" "$stage1" "$entry" "$stage2" "$entry_name"
+  fi
   validate_wasm_if_available stage2 "$stage2"
   if [ "$GENERATION_INVOKE_MODE" = "cli" ]; then
     validate_compiler_artifact_if_enabled stage1 "$stage1" "$out_dir"

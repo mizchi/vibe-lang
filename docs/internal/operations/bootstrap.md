@@ -71,45 +71,78 @@ to follow a stage0 -> stage1 -> stage2 -> bootstrap bump.
 `bootstrap/seed.json`: the artifact sha256 always, and the name, tag and source
 commit when given. A bootstrap bump commits that manifest change on its own.
 
-### Reuse of a validated stage1 product
+### The bootstrap compiler as stage1
 
-Source generation already compiles its candidate flat source with the pinned
-seed before publishing it (the #979 sticky-failure guard). It retains that
-successful product in `<module-source>.seed-validation.wasm`, together with a
-`<module-source>.seed-validation.json` receipt. Validation uses `cli_main` for
-the compiler and `main` when generating the portable CLI.
+Generating the flat module source already takes two compiles, and they are the
+first two of a generation:
 
-The first stage may consume that product only when source bytes, seed bytes,
-entry, runner/host implementation, Node/bash tools and the normalized compile
-environment match the receipt. The product digest is checked again before an
-atomic stage1 write. The log explicitly records a reuse. This works both for
-fresh source generation and `VIBE_PREBUILT_MODULE_SOURCE`; optional sidecars
-travel with the generated-source CI cache. Different hosts or environments may
-conservatively miss the receipt. Known CI job/run identity is orchestration
-metadata; restoring a cache in another job does not by itself invalidate it.
-Step-local Actions file-command paths and Git ref metadata are also
-orchestration; actual source/seed hashes bind the compiled inputs. Compiler
-options, unknown settings, roots and actual tool hashes remain bound.
-CI checks that a fresh validation in both compiler-build and compiler-gate
-supplies stage1. Tool setup precedes validation; gate scheduling controls are
-orchestration metadata. A restored receipt may still miss after an actual
-toolchain change. Validation and publication run from the same project
-directory, including when generation is invoked from another directory;
-relative output paths still resolve from the caller's directory.
+1. The seed compiles the **bootstrap compiler**, rooted at `cli_main_bootstrap`
+   (`cli_adapter_cli_main_with_lanes.vibe`) instead of the full CLI. It can
+   merge the live tree and compile a generated flat source on the bump lane.
+   The gc backend, the editor and query tools, the LSP server and the FS-compile
+   lane with its typecheck walk are not reachable from it, so the seed does not
+   compile them (12.9 MB of flat source instead of 16.3 MB). This is **stage1**
+   (`_build/merge_flatten_compiler.wasm`).
+2. The bootstrap compiler merges the live tree and compiles the resulting flat
+   source before it is published (the #979 sticky-failure guard). The product
+   is **stage2**: the entry calls the same compile and strip as `cli_main`, so
+   its bytes are the ones a full stage1 produces.
 
-A missing, stale, unsupported or damaged receipt follows the ordinary verified
-stage0-to-stage1 compile. Filesystem/emission/source-map requests and immutable
-heap-policy evaluation do not reuse a product. Receipt publication follows
-successful source validation, with the receipt written last: interruption can
-cause a miss but cannot make a partial product valid. An unsuccessful validation
-still fails without replacing the previous complete flat source. Stage1 sample
-validation and stage1-to-stage2-to-stage3 checks remain in place.
+Both are kept beside the source as `<module-source>.seed-validation.stage1.wasm`
+and `<module-source>.seed-validation.wasm`, with a
+`<module-source>.seed-validation.json` receipt. The entry compiled is `cli_main`
+for the compiler and `main` for the portable CLI. `generations.sh build` takes
+stage1 and stage2 from there, together or not at all, and `generation.json`
+records `stages.stage1.compiler` as `bootstrap`. The log says
+`reuse verified validation products as stage1 and stage2`.
+
+A build may consume them only when source bytes, seed bytes, bootstrap compiler
+bytes, entry, runner/host implementation, Node/bash tools and the normalized
+compile environment match the receipt. Both digests are checked again before
+the stages are written. This works both for fresh source generation and
+`VIBE_PREBUILT_MODULE_SOURCE`; optional sidecars travel with the
+generated-source CI cache. Different hosts or environments may conservatively
+miss the receipt. Known CI job/run identity is orchestration metadata;
+restoring a cache in another job does not by itself invalidate it. Step-local
+Actions file-command paths and Git ref metadata are also orchestration; actual
+source/seed hashes bind the compiled inputs. Compiler options, unknown
+settings, roots and actual tool hashes remain bound. CI checks that a fresh
+validation in both compiler-build and compiler-gate supplies the two stages.
+Tool setup precedes validation; gate scheduling controls are orchestration
+metadata. A restored receipt may still miss after an actual toolchain change.
+Validation and publication run from the same project directory, including when
+generation is invoked from another directory; relative output paths still
+resolve from the caller's directory.
+
+A missing, stale, unsupported or damaged receipt falls back to the full route:
+the seed compiles the whole flat source as stage1, and that stage1 compiles it
+again as stage2 (`stages.stage1.compiler` is `full`).
+`generations.sh build --full-stage1` asks for that route directly; its stage2
+must equal the default one byte for byte. A coverage or gc request
+(`VIBE_COVERAGE=1`, `VIBE_BACKEND=gc`) validates with the seed and takes the
+full route too, because the bootstrap compiler has neither lane. Filesystem/emission/source-map
+requests and immutable heap-policy evaluation do not reuse products. Receipt
+publication follows successful source validation, with the receipt written
+last: interruption can cause a miss but cannot make a partial product valid. An
+unsuccessful validation still fails without replacing the previous complete
+flat source. Stage samples and the stage2-to-stage3 check remain in place.
+
+The default route no longer has the seed type-check and compile code outside
+the bootstrap compiler; it still parses all of it, to flatten the tree. The full
+route and a release's prebuilt module source do need the seed to accept
+everything, so `build_compiler_seed_assets.sh` sets
+`VIBE_BUNDLE_VALIDATE_WITH_SEED=1`, which validates with the seed.
+
+A self-compile recurses deeply, so it runs with `--stack-size=131072` (128 MB).
+`run_wasm_vibe_host_runner.sh` raises the soft `ulimit -s` to fit; no manual
+`ulimit` is needed. Where the hard limit is lower, a crash names both numbers.
 
 ### Rust-style staged build
 
 - **stage0**: the pinned seed. Used only to build the new compiler source.
-- **stage1**: the compiler stage0 builds from the current source.
-- **stage2**: the compiler stage1 builds from the same source. Release and bump
+- **stage1**: the compiler stage0 builds from the current source. By default
+  the bootstrap compiler above, not the full CLI.
+- **stage2**: the full compiler stage1 builds from the same source. Release and bump
   candidates are stage2.
 - **stage3**: optional. Stage2 rebuilds the same source; stage2 and stage3 must
   be byte-identical.
@@ -124,8 +157,8 @@ A bootstrap bump requires at least:
 
 - `pkf run full-gate` is green (staged generation + `scripts/compiler_gate.sh`).
 - A generation with the new seed as stage0 gives `stage3 == stage2`. A seed
-  that reproduces itself gives `stage0 == stage1 == stage2 == stage3`, the
-  fixpoint and the strongest state a bump candidate can be in.
+  that reproduces itself gives `stage0 == stage2 == stage3` (stage1 too, with
+  `--full-stage1`), the fixpoint and the strongest state a bump candidate can be in.
 - `bash scripts/ensure_generated.sh --force` succeeds, and `--check` is ok
   afterwards.
 - `scripts/check_vibe_fmt.sh` is clean.

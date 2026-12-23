@@ -14,7 +14,7 @@
 // the error paths must still produce.
 
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -157,4 +157,105 @@ test("the runner has no process.exit() call but the drain fallback", () => {
   const calls = code.match(/process\.exit\(/g) || [];
   assert.equal(calls.length, 1, "process.exit( must appear only in exitAfterDrain's fallback timer");
   assert.match(code, /setTimeout\(\(\) => process\.exit\(code\), EXIT_DRAIN_GRACE_MS\);\n\s*fallback\.unref\(\);/);
+});
+
+test("a compiler entry runs once: the runner does not run _start before it", () => {
+  // `_start` stands for the synthesized one that calls the entry itself.
+  for (const entry of ["cli_main", "cli_main_bootstrap"]) {
+    withGuest({ _start: trapNow, [entry]: exitThenTrap(5) }, (_dir, wasm) => {
+      const r = run(["--invoke", entry, wasm]);
+      assert.equal(r.status, 5, `${entry}: ${r.stderr}`);
+    });
+  }
+  // The control: an entry the runner does not know does get _start first.
+  withGuest({ _start: trapNow, other_entry: exitThenTrap(5) }, (_dir, wasm) => {
+    assert.equal(run(["--invoke", "other_entry", wasm]).status, 1);
+  });
+});
+
+// Run the shell runner under `limits` with a fake `node` that prints the OS
+// stack limit it inherited and exits with `status`.
+function runShellRunner(limits, flags, status) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-runner-stack-"));
+  try {
+    fs.writeFileSync(
+      path.join(dir, "node"),
+      `#!/bin/sh\ncase "$*" in *wasm_vibe_host_runner.js*) echo "limit=$(ulimit -S -s)"; exit ${status} ;; esac\necho v0.0.0-fake\n`,
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir, VIBE_NODE_WASM_FLAGS: flags };
+    delete env.VIBE_NODE_STACK_SIZE;
+    delete env.VIBE_NODE_EXTRA_FLAGS;
+    const script = path.join(__dirname, "run_wasm_vibe_host_runner.sh");
+    const r = spawnSync("bash", ["-c", `${limits} && exec bash "$0" x.wasm`, script], { encoding: "utf8", env, timeout: 60000 });
+    return { ...r, limit: (/^limit=(.*)$/m.exec(r.stdout) || [])[1] };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the shell runner raises the OS stack to fit the --stack-size it passes", () => {
+  const raised = runShellRunner("ulimit -S -s 4096", "--stack-size=16384", 0);
+  assert.equal(raised.status, 0, raised.stderr);
+  assert.equal(raised.limit, "32768");
+  // node reads the number as decimal; a leading zero is not octal.
+  const zero = runShellRunner("ulimit -S -s 4096", "--stack-size=016384", 0);
+  assert.equal(zero.status, 0, zero.stderr);
+  assert.equal(zero.limit, "32768");
+  // A limit that already fits is left alone.
+  const kept = runShellRunner("ulimit -S -s 8192", "--stack-size=2000", 0);
+  assert.equal(kept.limit, "8192");
+});
+
+test("a crash under a hard limit too small for --stack-size says so", () => {
+  const small = "ulimit -S -s 4096 && ulimit -H -s 8192";
+  const crashed = runShellRunner(small, "--stack-size=16384", 139);
+  assert.equal(crashed.status, 139);
+  assert.equal(crashed.limit, "8192");
+  assert.match(crashed.stderr, /--stack-size=16384 \(KB\) while the OS stack limit is 8192 KB/);
+  // Any other status passes through without the explanation.
+  const failed = runShellRunner(small, "--stack-size=16384", 3);
+  assert.equal(failed.status, 3);
+  assert.doesNotMatch(failed.stderr, /OS stack limit/);
+});
+
+test("the shell runner passes a termination signal to a node it could not exec", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-runner-signal-"));
+  try {
+    // The fake node reports its pid, then its stdin, then waits for a signal.
+    fs.writeFileSync(
+      path.join(dir, "node"),
+      '#!/bin/bash\ncase "$*" in *wasm_vibe_host_runner.js*) trap "echo got-term; exit 7" TERM; echo "pid=$$"; read -r l; echo "stdin=$l"; while :; do sleep 0.1; done ;; esac\necho v0.0.0-fake\n',
+      { mode: 0o755 },
+    );
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir, VIBE_NODE_WASM_FLAGS: "--stack-size=16384" };
+    delete env.VIBE_NODE_STACK_SIZE;
+    delete env.VIBE_NODE_EXTRA_FLAGS;
+    const script = path.join(__dirname, "run_wasm_vibe_host_runner.sh");
+    const child = spawn("bash", ["-c", 'ulimit -S -s 4096 && ulimit -H -s 8192 && exec bash "$0" x.wasm', script], { env, stdio: ["pipe", "pipe", "inherit"] });
+    let out = "";
+    // If forwarding breaks, the fake node outlives the wrapper and holds
+    // stdout open: kill it by the pid it reported, so the test fails here.
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      const fake = /^pid=(\d+)$/m.exec(out);
+      if (fake) process.kill(Number(fake[1]), "SIGKILL");
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+    }, 20000);
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+      if (String(chunk).includes("stdin=")) child.kill("SIGTERM");
+    });
+    child.stdin.write("hello\n");
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    clearTimeout(deadline);
+    assert.equal(timedOut, false, "the signal did not reach node");
+    assert.match(out, /stdin=hello/);
+    assert.match(out, /got-term/);
+    assert.equal(code, 7);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
