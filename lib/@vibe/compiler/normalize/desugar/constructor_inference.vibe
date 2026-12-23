@@ -45,7 +45,7 @@ import ./generic_dispatch.vibe {
 }
 
 import ./models.vibe {
-  DictGen
+  DictGen, lambda_gen_marker
 }
 
 import ./nested_witness.vibe {
@@ -168,7 +168,7 @@ export fn infer_constructor_arg_type_name(arg: Expr, gens: Array[DictGen], struc
       }
     },
     ELetRec(name, value, body) => {
-      let body_vars = constructor_let_rec_var_types(name = name, value = value, var_types = var_types)
+      let body_vars = constructor_let_rec_var_types(name = name, value = value, var_types = var_types, fn_returns = fn_returns)
       infer_constructor_arg_type_name(arg = body, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
     },
     EAssign(_, _, continuation, _) => infer_constructor_arg_type_name(arg = continuation, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
@@ -254,7 +254,7 @@ fn collect_parameterized_loop_constructors(expr: Expr, expected: Array[String], 
         collect_parameterized_loop_constructors(expr = body, expected = expected, valid = valid, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
       },
       ELetRec(name, value, body) => {
-        let body_vars = constructor_let_rec_var_types(name = name, value = value, var_types = var_types)
+        let body_vars = constructor_let_rec_var_types(name = name, value = value, var_types = var_types, fn_returns = fn_returns)
         collect_parameterized_loop_constructors(expr = value, expected = expected, valid = valid, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
         collect_parameterized_loop_constructors(expr = body, expected = expected, valid = valid, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
       },
@@ -318,7 +318,10 @@ fn infer_parameterized_loop_constructor(body: Expr, gens: Array[DictGen], struct
 /// prepend their receiver before entering this helper.
 fn infer_constructor_generic_call_type_name(name: String, args: Array[Expr], whole: Expr, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
   match lookup_gen_entry(gens = gens, name = name) {
-    Some(gen) => {
+    // A local binding hides the program's generic of its spelling.
+    Some(gen) => if gen.impl_trait != lambda_gen_marker() && constructor_binding_is_masked(var_types = var_types, name = name) {
+      infer_arg_type_name(arg = whole, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    } else {
       let mut i = 0
       let mut result = None
       while i < Array::length(gen.threaded) {
@@ -371,7 +374,7 @@ fn infer_constructor_handler_arm_type_name(arm_body: Expr, expected: String, gen
     },
     EReturn(inner) => infer_constructor_handler_arm_type_name(arm_body = inner, expected = expected, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
     ELetRec(name, value, body) => {
-      let body_vars = constructor_let_rec_var_types(name = name, value = value, var_types = var_types)
+      let body_vars = constructor_let_rec_var_types(name = name, value = value, var_types = var_types, fn_returns = fn_returns)
       infer_constructor_handler_arm_type_name(arm_body = body, expected = expected, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
     },
     EAssign(_, _, continuation, _) => infer_constructor_handler_arm_type_name(arm_body = continuation, expected = expected, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
@@ -517,7 +520,7 @@ fn constructor_payload_call_is_active(_ name: String) -> Bool {
 }
 
 fn constructor_callable_body_var_types(tparams: Array[String], params: Array[(String, Option[TypeExpr])], args: Array[Expr], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  let mut body_vars = seed_var_types(params = params, tparams = tparams, base = var_types)
+  let mut body_vars = dtd_mask_shadowed_params(var_types = seed_var_types(params = params, tparams = tparams, base = var_types), ps = params, fn_returns = fn_returns)
   let mut i = 0
   while i < Array::length(params) {
     let (name, _) = Array::get(params, at = i)
@@ -570,7 +573,7 @@ fn collect_constructor_perform_payloads(expr: Expr, op: String, payload_index: I
       collect_constructor_perform_payloads(expr = body, op = op, payload_index = payload_index, out = out, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
     },
     ELetRec(name, val, body) => {
-      let body_vars = constructor_let_rec_var_types(name = name, value = val, var_types = var_types)
+      let body_vars = constructor_let_rec_var_types(name = name, value = val, var_types = var_types, fn_returns = fn_returns)
       collect_constructor_perform_payloads(expr = val, op = op, payload_index = payload_index, out = out, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
       collect_constructor_perform_payloads(expr = body, op = op, payload_index = payload_index, out = out, gens = gens, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns)
     },
@@ -686,7 +689,7 @@ export fn handler_arm_var_types(body: Expr, pat: Pat, gens: Array[DictGen], stru
   } else {
     ()
   }
-  arm_body_scope(names = handler_arm_binder_names(pat), rows = rows, var_types = var_types, fn_returns = fn_returns)
+  binder_scope(env = var_types, names = handler_arm_binder_names(pat), rows = rows, fn_returns = fn_returns)
 }
 
 /// The rows a handler arm's binders get from the operations its body performs.
@@ -707,14 +710,6 @@ fn constructor_perform_rows_into(rows: Array[(String, String)], body: Expr, pat:
     },
     _ => ()
   }
-}
-
-/// `binder_scope` for an arm, plus the mask that keeps a function of a
-/// binder's spelling from typing a call through the binder.
-fn arm_body_scope(names: Array[String], rows: Array[(String, String)], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  dtd_mask_shadowed_params(var_types = binder_scope(env = var_types, names = names, rows = rows), ps = for n in names {
-    (n, None)
-  }, fn_returns = fn_returns)
 }
 
 /// The rows a constructor pattern's binders get from a scrutinee spelled as
@@ -842,7 +837,7 @@ export fn match_arm_var_types(scrut: Expr, pat: Pat, gens: Array[DictGen], struc
         Some(head) => Array::push(rows, value = (name, head)),
         None => ()
       }
-      let with_return = extend_local_fn_return(var_types = arm_body_scope(names = names, rows = rows, var_types = var_types, fn_returns = fn_returns), name = name, value = scrut)
+      let with_return = extend_local_fn_return(var_types = binder_scope(env = var_types, names = names, rows = rows, fn_returns = fn_returns), name = name, value = scrut)
       match lookup_var_type_keyed(var_types = with_return, prefix = local_fn_return_key_prefix(), name = name) {
         Some(_) => with_return,
         None => match scrut {
@@ -851,7 +846,7 @@ export fn match_arm_var_types(scrut: Expr, pat: Pat, gens: Array[DictGen], struc
         }
       }
     } else {
-      arm_body_scope(names = names, rows = [], var_types = var_types, fn_returns = fn_returns)
+      binder_scope(env = var_types, names = names, rows = [], fn_returns = fn_returns)
     },
     PCtor(_, _) => {
       let spelled: Array[(String, String)] = []
@@ -860,9 +855,9 @@ export fn match_arm_var_types(scrut: Expr, pat: Pat, gens: Array[DictGen], struc
       } else {
         arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
       }
-      arm_body_scope(names = names, rows = rows, var_types = var_types, fn_returns = fn_returns)
+      binder_scope(env = var_types, names = names, rows = rows, fn_returns = fn_returns)
     },
-    _ => arm_body_scope(names = names, rows = arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), var_types = var_types, fn_returns = fn_returns)
+    _ => binder_scope(env = var_types, names = names, rows = arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
   }
 }
 
@@ -876,13 +871,13 @@ fn constructor_let_var_types(name: String, value: Expr, gens: Array[DictGen], st
   }
   extend_local_fn_return(var_types = binder_scope(env = var_types, names = [
     name
-  ], rows = rows), name = name, value = value)
+  ], rows = rows, fn_returns = fn_returns), name = name, value = value)
 }
 
 /// `constructor_let_var_types` for `let rec`, whose value is read inside its
 /// own binding and so gives it no constructor.
-fn constructor_let_rec_var_types(name: String, value: Expr, var_types: Array[(String, String)]) -> Array[(String, String)] {
+fn constructor_let_rec_var_types(name: String, value: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
   extend_local_fn_return(var_types = binder_scope(env = var_types, names = [
     name
-  ], rows = []), name = name, value = value)
+  ], rows = [], fn_returns = fn_returns), name = name, value = value)
 }

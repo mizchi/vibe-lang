@@ -16,6 +16,10 @@ import ./argument_types.vibe {
   infer_arg_type_name
 }
 
+import ./binding_shape_queries.vibe {
+  constructor_binding_is_masked
+}
+
 import ./formal_scope.vibe {
   formal_in_scope, is_marked_formal_name
 }
@@ -220,11 +224,11 @@ fn fn_return_is_future(fn_returns: Array[(String, String)], fname: String) -> Bo
 /// function-type sentinel separates "returns a function" from "return
 /// annotation omitted"; the latter falls back to the array loop, as it did
 /// before this classification was shared.
-fn for_await_is_pull_source(inner: Expr, fn_returns: Array[(String, String)]) -> Bool {
+fn for_await_is_pull_source(inner: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
   match inner {
     EFn(_, _, _, _, _, _) => true,
     ECall(callee, _, _, _) => match callee {
-      EIdent(fname, _) => fn_return_is_fn_type(fn_returns = fn_returns, fname = fname),
+      EIdent(fname, _) => fn_return_is_fn_type(fn_returns = fn_returns, fname = fname) && !constructor_binding_is_masked(var_types = var_types, name = fname),
       _ => false
     },
     _ => false
@@ -280,7 +284,7 @@ export fn classify_trait_free_for_loop(name: String, idx: Option[String], iter: 
     } else {
       classify_indexed_for_loop(name = name, idx = idx, iter = iter, riter = riter, rbody = rbody, for_off = for_off, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     },
-    None => if for_await_is_pull_source(inner = riter, fn_returns = fn_returns) {
+    None => if for_await_is_pull_source(inner = riter, var_types = var_types, fn_returns = fn_returns) {
       build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
     } else {
       EForIn(name, idx, riter, rbody, for_off)
@@ -393,7 +397,7 @@ export fn classify_sync_for_loop(name: String, idx: Option[String], iter: Expr, 
         None => classify_indexed_for_loop(name = name, idx = idx, iter = iter, riter = riter, rbody = rbody, for_off = for_off, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
     },
-    None => if for_await_is_pull_source(inner = riter, fn_returns = fn_returns) {
+    None => if for_await_is_pull_source(inner = riter, var_types = var_types, fn_returns = fn_returns) {
       build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
     } else {
       EForIn(name, idx, riter, rbody, for_off)

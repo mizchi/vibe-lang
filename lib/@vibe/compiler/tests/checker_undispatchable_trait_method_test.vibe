@@ -1,7 +1,11 @@
 //# Imports
 
+import @vibe/compiler/core {
+  Stmt, TypeExpr
+}
+
 import @vibe/compiler/checker {
-  check_program
+  bound_method_sites, check_program
 }
 
 import @vibe/compiler/syntax {
@@ -155,4 +159,18 @@ test "a dot call on a value whose type is concrete needs no carrier" {
 
 test "a nested binder of the same name carries its own witness" {
   assert_eq(first_located_error(size_trait + "fn outer[T: Size]() -> Int { let g = [T: Size](x: T) -> Int { T::size(x) + x.size() }\n  g(1) }\n"), "")
+}
+
+// A nested module's type declaration makes the checker run the statements a
+// second time; the first run's rows must not outlive it. No syntax makes a
+// nested module (#728), so this one is appended to the parsed program.
+test "a dot call checked twice is filed once" {
+  let source = size_trait + "fn one[T: Size](x: T) -> Int { x.size() }\n"
+  let (tokens, starts, _) = lex_with_offsets(source)
+  let stmts = parse_program_located(tokens = tokens, starts = starts, source = source)
+  Array::push(stmts, value = SModule(false, "Inner", [
+    STypeAlias(false, "Local", [], TyName("Int"))
+  ]))
+  let _ = check_program(stmts, checked_error_row = false)
+  assert_eq(Array::length(bound_method_sites), 1)
 }

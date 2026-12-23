@@ -38,7 +38,7 @@ import ./assert_eq_scope.vibe {
 }
 
 import ./binder_scope.vibe {
-  binder_scope, mask_shadowed_names
+  binder_scope
 }
 
 import ./binding_environments.vibe {
@@ -194,7 +194,7 @@ import ./let_environments.vibe {
 }
 
 import ./models.vibe {
-  DictGen
+  DictGen, lambda_gen_marker
 }
 
 import ./name_encoding.vibe {
@@ -1164,7 +1164,7 @@ fn assert_eq_operand_scope(name: String, val: Expr, struct_sets: Array[(String, 
     None => ()
   }
   shape_rows_of_binding_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-  binder_scope(env = var_types, names = [name], rows = rows)
+  binder_scope(env = var_types, names = [name], rows = rows, fn_returns = fn_returns)
 }
 
 fn lower_assert_eq(args: Array[Expr], call_off: Int, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
@@ -1523,9 +1523,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
             // a threaded generic's dictionary is not handed to it, and in
             // `var_types`, so a call through it is not typed by that
             // function's declared result (Codex on #3299).
-            let body_vars = dtd_mask_shadowed_params(var_types = railway_bind_var_types(name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), ps = [
-              (name, None)
-            ], fn_returns = fn_returns)
+            let body_vars = railway_bind_var_types(name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
             let rwrest = rewrite_under_binders(names = [name], expr = rest, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
             lower_try_bind(val = rwval, name = name, rest = rwrest)
           },
@@ -1990,9 +1988,8 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       let loop_names = for param in params {
         param.0
       }
-      let loop_vars = dtd_mask_shadowed_params(var_types = mask_shadowed_names(base = var_types, names = loop_names), ps = for n in loop_names {
-        (n, None)
-      }, fn_returns = fn_returns)
+      let loop_vars = binder_scope(env = var_types, names = loop_names, rows = [
+      ], fn_returns = fn_returns)
       ELoop(for param in params {
         let (name, init) = param
         (name, rewrite_expr(expr = init, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns))
@@ -2777,15 +2774,6 @@ fn threaded_from_lambda_sig(bounds: Array[(String, Array[String])], params: Arra
     bi = bi + 1
   }
   threaded
-}
-
-/// The marker that separates a LAMBDA binder's gen from `build_gens`'s.
-///
-/// `impl_trait` is read only under `match gen.impl_target { Some(target) =>`,
-/// and a lambda gen's target is always None, so the field is free here and
-/// the two producers stay distinguishable without widening `DictGen`.
-fn lambda_gen_marker() -> String {
-  "__lambda_binder"
 }
 
 fn dict_gen_of_lambda(name: String, tparams: Array[String], threaded: Array[(String, String, Int)]) -> DictGen {

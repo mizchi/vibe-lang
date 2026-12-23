@@ -1538,7 +1538,9 @@ dispatched here". A callback's own parameter (`h: (T) -> Int`) is no carrier,
 because the call site has no value of `T` to read. A call whose argument does
 not say what the parameter stands for (`via([])`, or the result of an
 unannotated lambda) is refused by `vibe build` / `vibe run` / `vibe test`:
-annotate that argument.
+annotate that argument. The exception is an `Eq` bound whose arguments hold no
+value of the parameter: `same_opt(None, None)` under
+`fn same_opt[T: Eq](_ a: Option[T], _ b: Option[T])` needs no annotation.
 
 Generic interpolation requires a renderer when the operand still has a type
 parameter, including inside a container or tuple. For example, write `render(value)` using a `(T) -> String` callback

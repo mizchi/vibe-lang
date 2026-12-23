@@ -382,7 +382,12 @@ to hold a change against: a program answers what it answers when the outer
 binding has another name. Where a lane passes no checker rows, a name this
 pass cannot type has no type, not the outer one's. The other half: an alias (`let y = x`, or a
 value whose every branch is `x`) knows everything `x` is known as, through
-`alias_rows_into`. Pinned by `fixtures/shadowed_binding_types_test.vibe` and
+`alias_rows_into`. The table of the program's functions is outside that
+environment, so `binder_scope` also marks a name that hides a function, and a
+reader of the table for a called name asks through `called_fn_fact`: a
+parameter `make: () -> Option[Int]` is not typed by `fn make() -> Array[Int]`.
+Pinned by `fixtures/shadowed_binding_types_test.vibe`,
+`fixtures/shadowed_function_types_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 
 **The bound itself is required** (#2474): `==` / `!=`

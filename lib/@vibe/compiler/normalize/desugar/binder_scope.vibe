@@ -28,7 +28,7 @@ import ./env_keys.vibe {
 }
 
 import ./type_names.vibe {
-  lookup_var_type, render_mask_key, render_masked
+  fn_exists, lookup_var_type, render_mask_key, render_masked
 }
 
 /// Whether outer row `key` is shadowed by a binding of a name in `names`: the
@@ -160,10 +160,11 @@ fn answered_before(rows: Array[(String, String)], count: Int, key: String) -> Bo
 ///
 /// A name that had a type outside and has none of its own gets the render mask
 /// (`render_mask_key`), as a `let` does (#3434): the renderer then asks the
-/// checker, and a build with no checker rows refuses the interpolation.
-export fn binder_scope(env: Array[(String, String)], names: Array[String], rows: Array[(String, String)]) -> Array[(String, String)] {
+/// checker, and a build with no checker rows refuses the interpolation. One
+/// that hides a function of the program gets the mask `called_fn_fact` reads.
+export fn binder_scope(env: Array[(String, String)], names: Array[String], rows: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
   let shadows = names_shadow_rows(env = env, names = names)
-  if !shadows && Array::length(rows) == 0 {
+  if !shadows && Array::length(rows) == 0 && !hides_a_function(names = names, fn_returns = fn_returns) {
     env
   } else {
     let out = array_empty()
@@ -187,7 +188,32 @@ export fn binder_scope(env: Array[(String, String)], names: Array[String], rows:
     } else {
       ()
     }
+    hidden_fn_masks_into(out = out, names = names, fn_returns = fn_returns)
     out
+  }
+}
+
+fn hides_a_function(names: Array[String], fn_returns: Array[(String, String)]) -> Bool {
+  let mut any = false
+  for name in names {
+    any = any || fn_exists(fn_returns = fn_returns, fname = name)
+  }
+  any
+}
+
+/// One mask row for each of `names` the program has a function of. A call
+/// through the local must not be typed by that function (#3024):
+/// `called_fn_fact` reads the mask.
+export fn hidden_fn_masks_into(out: Array[(String, String)], names: Array[String], fn_returns: Array[(String, String)]) -> Unit {
+  let mut i = 0
+  while i < Array::length(names) {
+    let name = Array::get(names, at = i)
+    if fn_exists(fn_returns = fn_returns, fname = name) {
+      Array::push(out, value = (String::concat(constructor_mask_key_prefix(), name), ""))
+    } else {
+      ()
+    }
+    i = i + 1
   }
 }
 
@@ -195,13 +221,14 @@ export fn binder_scope(env: Array[(String, String)], names: Array[String], rows:
 /// so the caller must truncate `env` to its old length after the body.
 /// `rewrite_expr` uses it at a `let`: a copy there made a function's `let`s
 /// quadratic in the environment's length (~28 MB of the self-compile heap).
-export fn push_binder_scope(env: Array[(String, String)], names: Array[String], rows: Array[(String, String)]) -> Array[(String, String)] {
+export fn push_binder_scope(env: Array[(String, String)], names: Array[String], rows: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
   if names_shadow_rows(env = env, names = names) {
-    binder_scope(env = env, names = names, rows = rows)
+    binder_scope(env = env, names = names, rows = rows, fn_returns = fn_returns)
   } else {
     for row in rows {
       Array::push(env, value = row)
     }
+    hidden_fn_masks_into(out = env, names = names, fn_returns = fn_returns)
     env
   }
 }

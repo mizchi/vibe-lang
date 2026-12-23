@@ -13,7 +13,7 @@ import ./argument_types.vibe {
 }
 
 import ./binder_scope.vibe {
-  binder_scope, mask_shadowed_names
+  binder_scope
 }
 
 import ./binding_shape_queries.vibe {
@@ -161,7 +161,7 @@ fn railway_let_var_types(name: String, val: Expr, struct_sets: Array[(String, Ar
     Some(tname) => Array::push(rows, value = (name, tname)),
     None => ()
   }
-  binder_scope(env = var_types, names = [name], rows = rows)
+  binder_scope(env = var_types, names = [name], rows = rows, fn_returns = fn_returns)
 }
 
 /// #635: standalone railway-sentinel lowering. Walks an expr and rewrites only
@@ -268,7 +268,7 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
       ELet(name, new_val, railway_rw(expr = body, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns, changed = changed), soff)
     },
     ELetRec(name, val, body) => {
-      let rec_vars = mask_shadowed_names(base = var_types, names = [name])
+      let rec_vars = binder_scope(env = var_types, names = [name], rows = [], fn_returns = fn_returns)
       ELetRec(name, railway_rw(expr = val, struct_sets = struct_sets, var_types = rec_vars, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = rec_vars, fn_returns = fn_returns, changed = changed))
     },
     ELetMut(name, val, body, soff) => {
@@ -288,7 +288,7 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
         // binders (see arm_binder_var_types) — this walk runs BEFORE the
         // checker, so the arm body's `binding.field` reads rewrite to
         // positional `__rec_field` here too.
-        let arm_vars = binder_scope(env = var_types, names = dtd_pat_binder_names(p), rows = arm_binder_rows(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns))
+        let arm_vars = binder_scope(env = var_types, names = dtd_pat_binder_names(p), rows = arm_binder_rows(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
         Array::push(out, value = (p, railway_rw(expr = b, struct_sets = struct_sets, var_types = arm_vars, fn_returns = fn_returns, changed = changed)))
         i = i + 1
       }
@@ -299,7 +299,8 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
       let mut i = 0
       while i < Array::length(arms) {
         let (p, b) = Array::get(arms, at = i)
-        Array::push(out, value = (p, railway_rw(expr = b, struct_sets = struct_sets, var_types = mask_shadowed_names(base = var_types, names = handler_arm_binder_names(p)), fn_returns = fn_returns, changed = changed)))
+        Array::push(out, value = (p, railway_rw(expr = b, struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = handler_arm_binder_names(p), rows = [
+        ], fn_returns = fn_returns), fn_returns = fn_returns, changed = changed)))
         i = i + 1
       }
       EHandle(railway_rw(expr = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), out)
@@ -308,13 +309,13 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
     ELoop(params, body) => ELoop(for param in params {
       let (name, init) = param
       (name, railway_rw(expr = init, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed))
-    }, railway_rw(expr = body, struct_sets = struct_sets, var_types = mask_shadowed_names(base = var_types, names = for param in params {
+    }, railway_rw(expr = body, struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = for param in params {
       param.0
-    }), fn_returns = fn_returns, changed = changed)),
-    EForIn(name, idx, iter, body, for_off) => EForIn(name, idx, railway_rw(expr = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = mask_shadowed_names(base = var_types, names = match idx {
+    }, rows = [], fn_returns = fn_returns), fn_returns = fn_returns, changed = changed)),
+    EForIn(name, idx, iter, body, for_off) => EForIn(name, idx, railway_rw(expr = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = match idx {
       Some(iname) => [name, iname],
       None => [name]
-    }), fn_returns = fn_returns, changed = changed), for_off),
+    }, rows = [], fn_returns = fn_returns), fn_returns = fn_returns, changed = changed), for_off),
     EBinOp(op, l, r, boff) => EBinOp(op, railway_rw(expr = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), boff),
     EUnaryOp(op, e) => EUnaryOp(op, railway_rw(expr = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)),
     EFn(tp, bs, ps, ret, eff, body) => EFn(tp, bs, ps, ret, eff, railway_rw(expr = body, struct_sets = struct_sets, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = ps, tparams = tp, base = var_types), ps = ps, fn_returns = fn_returns), fn_returns = fn_returns, changed = changed)),

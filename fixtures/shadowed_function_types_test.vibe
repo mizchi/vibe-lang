@@ -1,0 +1,160 @@
+// #4265: a call through a local binding used to be typed by the top-level
+// function of the same name, so a witness was selected for the type that
+// function returns. Here `make` and the others are top-level functions whose
+// results differ from what the local bindings of those names return. The
+// expected value is what the program answers when the local has another name.
+trait Tag[F[_]] {
+  tag(F[Int]) -> Int
+}
+
+impl Tag for Option {
+  tag(xs: Option[Int]) -> Int {
+    1
+  }
+}
+
+impl Tag for Array {
+  tag(xs: Array[Int]) -> Int {
+    2
+  }
+}
+
+trait Label {
+  label(Self) -> String
+}
+
+impl Label for Int {
+  label(x: Int) -> String {
+    "int"
+  }
+}
+
+impl Label for String {
+  label(x: String) -> String {
+    "string"
+  }
+}
+
+fn tag_of[F[_]: Tag](_ x: F[Int]) -> Int {
+  F::tag(x)
+}
+
+fn tag_first[F[_]: Tag](_ xs: Array[F[Int]]) -> Int {
+  F::tag(xs[0])
+}
+
+fn label_opt[T: Label](_ x: Option[T]) -> String {
+  match x {
+    Some(v) => T::label(v),
+    None => "none"
+  }
+}
+
+fn same_opt[T: Eq](_ a: Option[T], _ b: Option[T]) -> Bool {
+  a == b
+}
+
+fn make() -> Array[Int] {
+  [8, 9]
+}
+
+fn number() -> Int {
+  7
+}
+
+fn float() -> Float64 {
+  1.5
+}
+
+fn wrapped() -> Option[Int] {
+  Some(3)
+}
+
+fn keep[F[_]: Tag](_ x: F[Int]) -> F[Int] {
+  x
+}
+
+fn boxed[T](_ x: T) -> Array[T] {
+  [x]
+}
+
+fn source() -> () -> Option[Int] {
+  () -> None
+}
+
+fn called(_ make: () -> Option[Int]) -> Int {
+  let r: Option[Int] = make()
+  tag_of(r)
+}
+
+fn main_answers() -> (Int, Int, Int) {
+  (tag_of(make()), number(), tag_of(boxed(1)))
+}
+
+test "the functions themselves keep their own types" {
+  let (made, n, kept) = main_answers()
+  assert_eq(made, 2)
+  assert_eq(n, 7)
+  assert_eq(kept, 2)
+  assert_eq(tag_of(keep([1])), 2)
+}
+
+test "a constructor witness reads what the local returns" {
+  let make = () -> {
+    Some(5)
+  }
+  assert_eq(tag_of(make()), 1)
+  assert_eq(tag_first([make()]), 1)
+  assert_eq(called(wrapped), 1)
+}
+
+test "a witness nested in the argument reads what the local returns" {
+  let wrapped = () -> {
+    Some("s")
+  }
+  inspect(label_opt(wrapped()), "string")
+}
+
+test "an `Eq` witness compares what the local returns by content" {
+  let from_alias = () -> {
+    let number = float
+    same_opt(Some(number()), Some(1.5))
+  }
+  let from_arm = match Some(float) {
+    Some(number) => same_opt(Some(number()), Some(1.5)),
+    None => false
+  }
+  let mut from_for = false
+  for number in [float] {
+    from_for = same_opt(Some(number()), Some(1.5))
+  }
+  let from_param = (number: () -> Float64) -> same_opt(Some(number()), Some(1.5))
+  let (number, _) = (float, 0)
+  assert_eq(from_alias(), true)
+  assert_eq(from_arm, true)
+  assert_eq(from_for, true)
+  assert_eq(from_param(float), true)
+  assert_eq(same_opt(Some(number()), Some(1.5)), true)
+}
+
+test "a local hides a generic function of its name" {
+  let keep = (_x: Option[Int]) -> {
+    [1]
+  }
+  let boxed = (x: Int) -> Option[Int] {
+    Some(x)
+  }
+  assert_eq(tag_of(keep(Some(1))), 2)
+  assert_eq(tag_of(boxed(1)), 1)
+}
+
+test "a loop over a local's result is not a loop over a pull source" {
+  let source = () -> {
+    [1, 2, 3]
+  }
+  let mut sum = 0
+  for x in source() {
+    sum = sum + x
+  }
+  assert_eq(sum, 6)
+}

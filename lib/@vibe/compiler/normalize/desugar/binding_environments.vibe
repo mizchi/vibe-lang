@@ -13,7 +13,7 @@ import ./argument_types.vibe {
 }
 
 import ./binder_scope.vibe {
-  alias_rows_into, binder_scope, mask_shadowed_names
+  alias_rows_into, binder_scope
 }
 
 import ./binding_names.vibe {
@@ -25,7 +25,7 @@ import ./binding_shape_inference.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  dtd_ascribed_type, dtd_mask_shadowed_fn_into, shape_is_composite
+  dtd_ascribed_type, shape_is_composite
 }
 
 import ./equality_inference.vibe {
@@ -107,7 +107,7 @@ export fn dtd_exception_kind_arm_var_types(p: Pat, var_types: Array[(String, Str
 /// The environment of the body of `let name = val`: `let_rows` over the outer
 /// environment without the rows `name` shadows (`binder_scope`).
 export fn bind_let_env(var_types: Array[(String, String)], name: String, val: Expr, inferred: Option[String], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  binder_scope(env = var_types, names = [name], rows = let_rows(name = name, val = val, inferred = inferred, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
+  binder_scope(env = var_types, names = [name], rows = let_rows(name = name, val = val, inferred = inferred, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns)
 }
 
 /// Every row a binding of `name` to `val` has. `var_types` is the environment
@@ -146,7 +146,6 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
     Some(tname) => Array::push(rows, value = (name, tname)),
     None => ()
   }
-  dtd_mask_shadowed_fn_into(out = rows, name = name, fn_returns = fn_returns)
   impl_target_rows_into(rows = rows, name = name, value = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   shape_rows_of_binding_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   eq_shape_rows_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
@@ -235,7 +234,8 @@ fn eq_shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, st
         None => if Array::length(tparams) > 0 {
           ""
         } else {
-          infer_shape(e = fn_body_tail_expr(fbody), struct_sets = struct_sets, var_types = mask_shadowed_names(base = var_types, names = tail_binders(params = params, body = fbody)), fn_returns = fn_returns)
+          infer_shape(e = fn_body_tail_expr(fbody), struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = tail_binders(params = params, body = fbody), rows = [
+          ], fn_returns = fn_returns), fn_returns = fn_returns)
         }
       },
       EArray(items) => if Array::length(items) == 0 {
