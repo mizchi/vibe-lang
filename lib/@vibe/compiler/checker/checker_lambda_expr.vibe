@@ -62,6 +62,7 @@ import @vibe/compiler/core {
   env_bind_mut,
   env_has_reexport_surface_binding,
   env_lookup,
+  env_trait_entries,
   find_typedef,
   fresh_var,
   instantiate,
@@ -1129,7 +1130,7 @@ export fn resolve_impl_self_field_reads(binding_name: String, val: Expr, vt: Typ
     let owner_full = String::substring(binding_name, start = 0, end = sep)
     let owner = impl_method_owner_head(owner_full)
     let method = String::substring(binding_name, start = sep + 2, end = String::length(binding_name))
-    match impl_method_target(chain = env, full = env, type_name = owner, owner_full = owner_full, method_name = method) {
+    match impl_method_target_in(env = env, type_name = owner, owner_full = owner_full, method_name = method) {
       None => s,
       Some(target) => {
         let self_rep = match subst_apply(s = s, ty = vt) {
@@ -1220,6 +1221,13 @@ fn impl_method_target(chain: TypeEnv, full: TypeEnv, type_name: String, owner_fu
   }
 }
 
+/// `impl_method_target` asks about traits and impls only, once per trait in
+/// scope, so it walks those entries alone.
+fn impl_method_target_in(env: TypeEnv, type_name: String, owner_full: String, method_name: String) -> Option[Type] {
+  let traits = env_trait_entries(env)
+  impl_method_target(chain = traits, full = traits, type_name = type_name, owner_full = owner_full, method_name = method_name)
+}
+
 /// The recorded target of the impl of `trait_name` for `type_name` that the
 /// binding owner `owner_full` belongs to (`impl_key_matches`).
 fn env_trait_impl_target_for(env: TypeEnv, trait_name: String, type_name: String, owner_full: String) -> Option[Type] {
@@ -1258,7 +1266,7 @@ export fn bind_impl_self_type(env: TypeEnv, binding_name: String, defs: Array[Ty
   } else {
     let owner_full = String::substring(binding_name, start = 0, end = sep)
     let method = String::substring(binding_name, start = sep + 2, end = String::length(binding_name))
-    match impl_method_target(chain = env, full = env, type_name = impl_method_owner_head(owner_full), owner_full = owner_full, method_name = method) {
+    match impl_method_target_in(env = env, type_name = impl_method_owner_head(owner_full), owner_full = owner_full, method_name = method) {
       Some(target) => if impl_self_target_is_type(target = target, defs = defs) {
         env_bind(env = env, name = impl_self_type_key, ty = target)
       } else {

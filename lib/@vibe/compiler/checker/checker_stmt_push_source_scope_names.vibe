@@ -1370,23 +1370,23 @@ export fn duplicate_value_decl_note(seen: Array[String], dname: String, errors: 
 
 /// #3548: the same note for a declaration written with `fn` / `let`, located
 /// at the repeated declaration itself -- the k-th one of that name, so `seen`
-/// keeps every repetition to count them -- and leading with the edit.
-export fn duplicate_declared_value_note(seen: Array[String], dname: String, errors: Array[String]) -> Unit {
+/// counts every repetition -- and leading with the edit.
+export fn duplicate_declared_value_note(seen: MutMap[String, Int], dname: String, errors: Array[String]) -> Unit {
   if dname == "_" {
     ()
   } else if String::contains(dname, needle = "::") || String::contains(dname, needle = "$") {
     // An impl method's binding is written nowhere as `fn` / `let`.
-    duplicate_value_decl_note(seen = seen, dname = dname, errors = errors)
-  } else {
-    let mut k = 1
-    for n in seen {
-      if n == dname {
-        k = k + 1
-      } else {
-        ()
-      }
+    if MutMap::has(seen, k = dname) {
+      Array::push(errors, value = String::concat("duplicate declaration: ", dname))
+    } else {
+      MutMap::set(seen, k = dname, v = 1)
     }
-    Array::push(seen, value = dname)
+  } else {
+    let k = match MutMap::get(seen, k = dname) {
+      Some(n) => n + 1,
+      None => 1
+    }
+    MutMap::set(seen, k = dname, v = k)
     if k > 1 {
       Array::push(errors, value = String::concat("rename or remove one of the two: `", String::concat(dname, String::concat("` is declared more than once at the top level, and every use would silently take the last one (duplicate declaration: ", String::concat(dname, String::concat(") [@fn=", String::concat(dname, String::concat("#", String::concat(Int::to_string(k), "]")))))))))
     } else {

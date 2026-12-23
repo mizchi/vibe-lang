@@ -674,6 +674,22 @@ fn effect_lowering_prelude_split_checked(stmts: Array[Stmt], entry_name: String,
   throw(bootstrap_left_out("per-module effect lowering"))
 }
 
+#cfg(not(bootstrap))
+/// The merged and per-module lanes reach the lowering without this pass
+/// having run, so it runs here for every caller.
+fn desugar_trait_dicts_before_lowering(stmts: Array[Stmt], eq_offsets: Array[Int], eq_keys: Array[String]) -> Unit with Exception {
+  desugar_trait_dicts_with_typed_eq(stmts = stmts, typed_eq_offsets = eq_offsets, typed_eq_keys = eq_keys)
+}
+
+#cfg(bootstrap)
+/// The bootstrap compiler has one compile lane, `compile_source_wasi_only_impl`,
+/// and it runs this pass right after the check. Running it again walked the
+/// whole compiler to change nothing. The full compiler does run it again, so
+/// stage2 == stage3 compares the two answers on every build.
+fn desugar_trait_dicts_before_lowering(stmts: Array[Stmt], eq_offsets: Array[Int], eq_keys: Array[String]) -> Unit with Exception {
+  ()
+}
+
 /// Pre-#2828-rung-2 arity: no launcher grants (fail-closed). Kept for the
 /// ~20 existing callers, tests included.
 export fn effect_lowering_prelude(stmts: Array[Stmt], entry_name: String, linked_imports: Array[(String, String, Int, Int)], iw_names: Array[String], iw_wats: Array[String], checker_eq_offsets: Array[Int], checker_eq_type_keys: Array[String]) -> Array[String] with Exception {
@@ -735,7 +751,7 @@ export fn effect_lowering_prelude_grants(stmts: Array[Stmt], entry_name: String,
     // convergence point — runs here on the fully merged program before generic
     // type params are stripped (just below). No-op unless a method-bearing trait
     // is declared, and idempotent if an earlier pipeline stage already desugared.
-    desugar_trait_dicts_with_typed_eq(stmts = stmts, typed_eq_offsets = checker_eq_offsets, typed_eq_keys = checker_eq_type_keys)
+    desugar_trait_dicts_before_lowering(stmts = stmts, eq_offsets = checker_eq_offsets, eq_keys = checker_eq_type_keys)
     // #1262: split eligible tuple-literal `let mut`s (what every `loop (s = ..)`
     // lowers to) into scalar `let mut`s -- no per-iteration tuple box. Runs on
     // both linear entries (compile_module has the same call); gc/interp lanes
