@@ -22,6 +22,7 @@ import @vibe/compiler/core {
   env_cache_binding,
   env_cache_complete,
   env_cache_read_snapshot,
+  env_cache_refresh,
   env_cached,
   env_cached_after_tail_change,
   env_flat_bindings,
@@ -681,6 +682,45 @@ test "complete snapshots preserve mutable facts and nearest binding order" {
   let local = env_cache_complete(env_bind_mut(env = inner, name = "local", ty = CtBool, escapes = false))
   assert(env_mut_escape(env = local, name = "local") is Some(false))
   assert(env_mut_escape(env = local, name = "cell") is None)
+}
+
+test "a refreshed snapshot answers what the chain under it answers" {
+  let mut env = env_bind(env = EnvEmpty, name = "f", ty = CtInt)
+  env = env_bind(env = env, name = "g", ty = CtInt)
+  let base = env_bind(env = env_cache_complete(env), name = "tucked", ty = CtChar)
+  // `f` and `g` have rows in the index; `late` arrives while a rebind is in
+  // front of it, so it has none.
+  env = env_bind(env = base, name = "f", ty = CtBool)
+  env = env_bind(env = env, name = "late", ty = CtString)
+  env = env_bind(env = env, name = "f", ty = CtString)
+  env = env_bind_with_origin(env = env, name = "g", ty = CtUnknown, origin = BindingOriginReExportSurface("facade", "g"))
+  let fresh = env_cache_refresh(env)
+  match fresh {
+    EnvCached(_, _, _) => (),
+    _ => assert(false)
+  }
+  assert(env_lookup(env = fresh, name = "f") is Some(CtString))
+  assert(env_lookup(env = fresh, name = "g") is None)
+  assert(env_lookup_binding_including_surface(env = fresh, name = "g") is Some(_))
+  assert(env_lookup(env = fresh, name = "late") is Some(CtString))
+  assert(env_lookup(env = fresh, name = "tucked") is Some(CtChar))
+  assert(env_lookup(env = fresh, name = "missing") is None)
+  // The branch it came from keeps its own answers.
+  assert(env_lookup(env = base, name = "f") is Some(CtInt))
+  assert(env_lookup(env = base, name = "late") is None)
+  // A second refresh starts from the first one.
+  let again = env_cache_refresh(env_bind(env = env_bind(env = fresh, name = "g", ty = CtBool), name = "more", ty = CtInt))
+  assert(env_lookup(env = again, name = "g") is Some(CtBool))
+  assert(env_lookup(env = again, name = "f") is Some(CtString))
+  assert(env_lookup(env = again, name = "late") is Some(CtString))
+  assert(env_lookup(env = again, name = "more") is Some(CtInt))
+}
+
+test "a refresh needs a complete snapshot" {
+  let partial = env_cached(names = ["f"], bindings = [env_value_binding(CtInt)], rest = EnvEmpty)
+  let env = env_cache_refresh(env_bind(env = partial, name = "f", ty = CtBool))
+  assert(env is EnvBind(_, _, _))
+  assert(env_lookup(env = env, name = "f") is Some(CtBool))
 }
 
 test "refreshing provenance drops miss authority before adding marker bindings" {
