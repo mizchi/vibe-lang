@@ -17,7 +17,7 @@ import ./binding_environments.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  dtd_mask_shadowed_fn_into
+  dtd_mask_shadowed_fn_into, dtd_pat_binder_names, starts_upper
 }
 
 import ./constructor_inference.vibe {
@@ -44,14 +44,72 @@ import ./type_names.vibe {
   extend_local_fn_return
 }
 
+import ./utilities.vibe {
+  str_array_contains
+}
+
+/// The variable `val` always is: every branch of its `if` / `match` ends in
+/// that one name (`let c = if b { c } else { c }`). `None` for anything else,
+/// a constructor and a name the arm's own pattern binds included.
+fn branches_end_in(_ val: Expr) -> Option[Expr] {
+  match val {
+    EIdent(n, _) => if starts_upper(n) {
+      None
+    } else {
+      Some(val)
+    },
+    EIf(_, t, f) => same_variable(a = branches_end_in(t), b = branches_end_in(f)),
+    ESeq(_, last) => branches_end_in(last),
+    EMatch(_, arms) => {
+      let mut out = None
+      let mut i = 0
+      while i < Array::length(arms) {
+        let (p, body) = Array::get(arms, at = i)
+        let tail = match branches_end_in(body) {
+          Some(EIdent(n, off)) => if str_array_contains(arr = dtd_pat_binder_names(p), val = n) {
+            None
+          } else {
+            Some(EIdent(n, off))
+          },
+          _ => None
+        }
+        out = if i == 0 {
+          tail
+        } else {
+          same_variable(a = out, b = tail)
+        }
+        i = i + 1
+      }
+      out
+    },
+    _ => None
+  }
+}
+
+fn same_variable(a: Option[Expr], b: Option[Expr]) -> Option[Expr] {
+  match (a, b) {
+    (Some(EIdent(x, off)), Some(EIdent(y, _))) => if x == y {
+      Some(EIdent(x, off))
+    } else {
+      None
+    },
+    _ => None
+  }
+}
+
 /// The environment of the body of `let name = val` / `let mut name = val`:
 /// what the value says about `name`, over the outer environment without the
 /// rows `name` shadows (#4265). A value this pass cannot type leaves `name`
-/// with no type, never with the outer binding's.
+/// with no type, never with the outer binding's. One whose every branch is the
+/// same variable is typed as that variable.
 ///
 /// The rows may be appended to `var_types` in place (`push_binder_scope`), so
 /// the caller truncates it after the body.
 export fn let_body_var_types(name: String, val: Expr, body: Expr, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let val = match branches_end_in(val) {
+    Some(variable) => variable,
+    None => val
+  }
   let inferred = if result_uses_constructor_witness(expr = val, gens = gens) {
     anon_or_constructor_infer(val = val, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   } else {

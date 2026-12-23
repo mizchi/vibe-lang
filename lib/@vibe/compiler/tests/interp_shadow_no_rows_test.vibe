@@ -2,16 +2,17 @@
 
 // #3434 (Codex on #3453), #3456: with no typed row for a render argument --
 // the desugar run with no rows, located AST or not -- an untyped shadowing
-// `let` has no checker type, and it keeps the outer binding's entries: a
-// same-type shadow renders as that type. Seeding it as a fresh name sent the
-// shapes below to `__to_string` -- a `Char` as its code point, an `Option` as
-// an address -- and let a struct with no Show past the missing-Show refusal.
+// `let` has no checker type. It has the type its own value gives it: a value
+// whose every branch is the shadowed variable renders as that variable, where
+// `__to_string` printed a `Char` as its code point and an `Option` as an
+// address, and let a struct with no Show past the missing-Show refusal. Any
+// other value this pass cannot type leaves the name untyped, never with the
+// outer binding's type (#4265).
 // The lanes users reach hand the rows over (`vibe check` since #3456, the
 // merged `--debug` build lanes since #3625). A build lane left without rows
 // -- a linked entry no import-resolving check answered for --
 // runs `desugar_trait_dicts_rowless_build`, which refuses an interpolated
-// untyped shadow with the edit instead: there, a shadow that changes the type
-// rendered as the outer type.
+// untyped shadow with the edit instead.
 
 import @vibe/compiler/normalize {
   desugar_trait_dicts, desugar_trait_dicts_rowless_build
@@ -99,4 +100,39 @@ test "#3456: the rowless build lane renders an annotated shadow and a plain name
   inspect(rowless_build_refusal(annotated), content = "clean")
   let plain = "fn f(b: Option[Int]) -> String {\n  \"\\{b}\"\n}\n"
   inspect(rowless_build_refusal(plain), content = "clean")
+}
+
+/// `f`'s parameter `outer` is what the pattern's `xs` shadows, or not.
+fn arm_renders(outer: String, pattern: String, scrutinee: String) -> String {
+  String::concat("fn f(", String::concat(outer, String::concat(": Int, ys: ", String::concat(scrutinee, String::concat(") -> String {\n  match ys {\n    ", String::concat(pattern, " => \"\\{xs}\",\n    _ => \"\"\n  }\n}\n"))))))
+}
+
+test "a pattern binder whose shape the scrutinee gives needs no checker row" {
+  inspect(rowless_build_refusal(arm_renders(outer = "other", pattern = "Some(xs)", scrutinee = "Option[Array[Int]]")), content = "clean")
+  inspect(rowless_build_refusal(arm_renders(outer = "xs", pattern = "Some(xs)", scrutinee = "Option[Array[Int]]")), content = "clean")
+  inspect(rowless_build_refusal(arm_renders(outer = "xs", pattern = "Some(xs)", scrutinee = "Option[(Int, String)]")), content = "clean")
+}
+
+test "a pattern binder nothing types is refused where it shadows a typed name" {
+  let src = "fn f(xs: Int, k: (Int) -> Option[Array[Int]]) -> String {\n  match k(xs) {\n    Some(xs) => \"\\{xs}\",\n    None => \"\"\n  }\n}\n"
+  let msg = rowless_build_refusal(src)
+  inspect(String::contains(msg, needle = "where a pattern binds it, copy it into an annotated `let` and interpolate that"), content = "true")
+}
+
+test "#4265: a shadow of another type is never rendered as the outer one" {
+  // Both arms are an `Int`, and the outer `c` a `Char`: `5` printed the
+  // character of code point 5.
+  let ints = "fn f(c: Char, b: Bool) -> String {\n  let c = if b {\n    5\n  } else {\n    6\n  }\n  \"\\{c}\"\n}\n"
+  inspect(String::contains(desugared(ints), needle = "Char::to_int(c)"), content = "false")
+  inspect(String::starts_with(rowless_build_refusal(ints), prefix = "annotate the `let` that rebinds `c`"), content = "true")
+  // `c` in the arm is the payload the pattern binds, not the outer `c`.
+  let payload = "fn f(c: Char, o: Result[Int, Int]) -> String {\n  let c = match o {\n    Ok(c) => c,\n    Err(c) => c\n  }\n  \"\\{c}\"\n}\n"
+  inspect(String::contains(desugared(payload), needle = "Char::to_int(c)"), content = "false")
+}
+
+test "a value whose every branch is one variable is typed as it" {
+  let renamed = "fn f(c: Char, o: Option[Int], b: Bool) -> String {\n  let d = match o {\n    Some(_) => if b {\n      c\n    } else {\n      c\n    },\n    None => c\n  }\n  \"\\{d}\"\n}\n"
+  inspect(String::contains(desugared(renamed), needle = "Char::to_int(d)"), content = "true")
+  let mixed = "fn f(c: Char, n: Int, b: Bool) -> String {\n  let d = if b {\n    Char::to_int(c)\n  } else {\n    n\n  }\n  \"\\{d}\"\n}\n"
+  inspect(String::contains(desugared(mixed), needle = "Char::to_int(d)"), content = "false")
 }

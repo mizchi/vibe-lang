@@ -1,0 +1,142 @@
+//# A bound that names its own constructor formal and others
+//# (`[F[_]: Pairs[F, G], G[_]]`), at parameters that hold them nested
+//# (`xs: Array[F[Int]], ys: Array[G[Int]]`). The witness is the impl of both,
+//# so a call reads every formal the bound mentions before it looks for one.
+//# With `F` alone replaced, `Pairs[Option, G]` matched no impl, and a correct
+//# program was refused with advice to add a body its impl already had.
+//#
+//# Three impls differ in one constructor each and answer in their own hundred,
+//# so a wrong dictionary or swapped arguments is a wrong number.
+
+trait Pairs[F[_], G[_]] {
+  pair(F[Int], G[Int]) -> Int
+}
+
+impl Pairs[Option, Array] for Option {
+  pair(x: Option[Int], y: Array[Int]) -> Int {
+    match x {
+      Some(n) => 100 + n * 10 + y[0],
+      None => 0
+    }
+  }
+}
+
+impl Pairs[Option, Option] for Option {
+  pair(x: Option[Int], y: Option[Int]) -> Int {
+    match (x, y) {
+      (Some(n), Some(m)) => 200 + n * 10 + m,
+      _ => 0
+    }
+  }
+}
+
+impl Pairs[Array, Option] for Array {
+  pair(x: Array[Int], y: Option[Int]) -> Int {
+    match y {
+      Some(m) => 300 + x[0] * 10 + m,
+      None => 0
+    }
+  }
+}
+
+/// A bound that names a constructor and an ordinary formal.
+trait Conv[F[_], A] {
+  conv(F[Int], A) -> A
+}
+
+impl Conv[Option, Int] for Option {
+  conv(_ x: Option[Int], a: Int) -> Int {
+    a + 1
+  }
+}
+
+impl Conv[Option, String] for Option {
+  conv(_ x: Option[Int], a: String) -> String {
+    a + "!"
+  }
+}
+
+fn both_nested[F[_]: Pairs[F, G], G[_]](xs: Array[F[Int]], ys: Array[G[Int]]) -> Int {
+  F::pair(xs[0], ys[0])
+}
+
+fn first_nested[F[_]: Pairs[F, G], G[_]](xs: Array[F[Int]], y: G[Int]) -> Int {
+  F::pair(xs[0], y)
+}
+
+fn second_nested[F[_]: Pairs[F, G], G[_]](x: F[Int], ys: Array[G[Int]]) -> Int {
+  F::pair(x, ys[0])
+}
+
+fn neither_nested[F[_]: Pairs[F, G], G[_]](x: F[Int], y: G[Int]) -> Int {
+  F::pair(x, y)
+}
+
+fn bound_on_second[F[_], G[_]: Pairs[G, F]](xs: Array[F[Int]], ys: Array[G[Int]]) -> Int {
+  G::pair(ys[0], xs[0])
+}
+
+fn forward[H[_]: Pairs[H, K], K[_]](xs: Array[H[Int]], ys: Array[K[Int]]) -> Int {
+  both_nested(xs = xs, ys = ys)
+}
+
+/// The caller's formals are the callee's, spelled the other way round.
+fn forward_swapped[G[_]: Pairs[G, F], F[_]](xs: Array[G[Int]], ys: Array[F[Int]]) -> Int {
+  both_nested(xs = xs, ys = ys) * 1000 + forward(xs = xs, ys = ys)
+}
+
+fn forward_swapped_bare[G[_]: Pairs[G, F], F[_]](x: G[Int], y: F[Int]) -> Int {
+  neither_nested(x = x, y = y)
+}
+
+fn conv_nested[F[_]: Conv[F, A], A](xs: Array[F[Int]], a: A) -> A {
+  F::conv(xs[0], a)
+}
+
+test "each pair of constructors selects its own impl" {
+  inspect(both_nested(xs = [Some(4)], ys = [[2]]), "142")
+  inspect(both_nested(xs = [Some(4)], ys = [Some(2)]), "242")
+  inspect(both_nested(xs = [[4]], ys = [Some(2)]), "342")
+}
+
+test "one of the two formals nested" {
+  inspect(first_nested(xs = [Some(4)], y = [2]), "142")
+  inspect(first_nested(xs = [[4]], y = Some(2)), "342")
+  inspect(second_nested(x = Some(4), ys = [[2]]), "142")
+  inspect(second_nested(x = [4], ys = [Some(2)]), "342")
+  inspect(neither_nested(x = Some(4), y = Some(2)), "242")
+}
+
+test "the bound sits on the second formal" {
+  inspect(bound_on_second(xs = [[2]], ys = [Some(4)]), "142")
+  inspect(bound_on_second(xs = [Some(2)], ys = [[4]]), "342")
+}
+
+test "a bounded generic forwards the witness of both" {
+  inspect(forward(xs = [Some(4)], ys = [[2]]), "142")
+  inspect(forward(xs = [[4]], ys = [Some(2)]), "342")
+}
+
+test "the caller spells the callee's formals the other way round" {
+  inspect(forward_swapped(xs = [Some(4)], ys = [[2]]), "142142")
+  inspect(forward_swapped(xs = [[4]], ys = [Some(2)]), "342342")
+  inspect(forward_swapped_bare(x = Some(4), y = [2]), "142")
+  inspect(forward_swapped_bare(x = [4], y = Some(2)), "342")
+}
+
+test "an ordinary formal beside the constructor" {
+  inspect(conv_nested(xs = [Some(1)], a = 4), "5")
+  inspect(conv_nested(xs = [Some(1)], a = "s"), "s!")
+}
+
+test "a local generic lambda reads both" {
+  let nested = [F[_]: Pairs[F, G], G[_]](xs: Array[F[Int]], ys: Array[G[Int]]) -> Int {
+    F::pair(xs[0], ys[0])
+  }
+  let bare = [F[_]: Pairs[F, G], G[_]](x: F[Int], y: G[Int]) -> Int {
+    F::pair(x, y)
+  }
+  inspect(nested([Some(4)], [[2]]), "142")
+  inspect(nested([[4]], [Some(2)]), "342")
+  inspect(bare(Some(4), [2]), "142")
+}

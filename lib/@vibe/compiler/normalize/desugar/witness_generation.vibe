@@ -15,6 +15,7 @@ import @vibe/ast {
   trait_ref_args,
   trait_ref_from_key,
   trait_ref_name,
+  type_param_arity,
   type_param_name
 }
 
@@ -41,8 +42,7 @@ import ./generic_dispatch.vibe {
   lookup_gen,
   lookup_gen_entry,
   matching_generic_impl_method,
-  narrow_applied_trait_candidates,
-  specialize_applied_trait_for_target
+  narrow_applied_trait_candidates
 }
 
 import ./method_witnesses.vibe {
@@ -149,6 +149,35 @@ fn constructor_substs_from_recvs(recvs: Array[(String, Int)], orig_args: Array[E
       ()
     }
     i = i + 1
+  }
+  out
+}
+
+/// What each constructor formal that the bound `trait_name` mentions stands for
+/// at a call: read from its receiver (`F[..]`), or by matching the annotation
+/// of a parameter that holds it deeper (`Array[G[Int]]`). A formal no argument
+/// says is left out, so the bound keeps its spelling.
+fn constructor_substs_at_call(trait_name: String, type_params: Array[String], constructor_recvs: Array[(String, Int)], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let out = constructor_substs_from_recvs(recvs = constructor_recvs, orig_args = orig_args, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  for tp in type_params {
+    let formal = type_param_name(tp)
+    let mut known = type_param_arity(tp) == 0 || !trait_ref_mentions_param(trait_name = trait_name, params = [
+      formal
+    ])
+    for entry in out {
+      known = known || entry.0 == formal
+    }
+    let mut i = 0
+    while !known && i < Array::length(param_types) {
+      match constructor_from_annotation(formal = formal, type_params = type_params, recv_idx = i, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+        Some(head) => {
+          push_constructor_subst(substs = out, formal = formal, actual = head)
+          known = true
+        },
+        None => ()
+      }
+      i = i + 1
+    }
   }
   out
 }
@@ -544,7 +573,7 @@ fn unread_receiver_msg(type_param: String, trait_name: String, constructor: Bool
 /// from its dictionary, so it still needs the type. An argument whose type
 /// cannot be read is refused with the edit, rather than emitting the call
 /// short its dictionary, which fails wasm validation.
-fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params: Array[String], nested_recvs: Array[(String, Int, TypeExpr)], orig_args: Array[Expr], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], fn_returns: Array[(String, String)], gens: Array[DictGen]) -> Option[Expr] with Exception {
+fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params: Array[String], constructor_recvs: Array[(String, Int)], nested_recvs: Array[(String, Int, TypeExpr)], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], fn_returns: Array[(String, String)], gens: Array[DictGen]) -> Option[Expr] with Exception {
   let binding = nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   let constructor = is_constructor_formal(tparams = callee_type_params, name = type_param)
   let target = match binding {
@@ -560,18 +589,14 @@ fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params:
     Some(t) => {
       let nm = impl_target_head(t)
       let named_trait = if constructor {
-        // A bound may name its own formal (`F: Mappable[F]`).
-        specialize_trait_constructors(trait_name = trait_name, substs = [
-          (type_param, nm)
-        ])
+        // A bound may name its own formal and others (`F: Pairs[F, G]`).
+        let substs = constructor_substs_at_call(trait_name = trait_name, type_params = callee_type_params, constructor_recvs = constructor_recvs, param_types = param_types, orig_args = orig_args, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        push_constructor_subst(substs = substs, formal = type_param, actual = nm)
+        specialize_trait_constructors(trait_name = trait_name, substs = substs)
       } else {
         trait_name
       }
-      let concrete_trait = specialize_applied_trait_for_target(trait_name = named_trait, callee_params = callee_type_params, actual_target = t, gens = gens)
-      match dict_for_trait_in_scope(dict_binds = dict_binds, traits = traits, tparam = nm, trait_name = concrete_trait) {
-        Some(dict) => Some(dict),
-        None => build_concrete_dict_for_target(raw_target = t, trait_name = concrete_trait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = None)
-      }
+      dict_for_call_target(target = t, nm = nm, trait_name = named_trait, callee_type_params = callee_type_params, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens, arg_expr = None)
     },
     None => throw(unread_receiver_msg(type_param = type_param, trait_name = trait_name, constructor = constructor))
   }
@@ -747,6 +772,21 @@ fn constructor_from_annotation(formal: String, type_params: Array[String], recv_
   }
 }
 
+/// The dictionary of `trait_name` for `target`, whose head is `nm`: the
+/// caller's own when `nm` is a formal in scope, and one built from the impls
+/// otherwise. A bound several of them still fit is refused with the edit.
+fn dict_for_call_target(target: TypeExpr, nm: String, trait_name: String, callee_type_params: Array[String], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], fn_returns: Array[(String, String)], gens: Array[DictGen], arg_expr: Option[Expr]) -> Option[Expr] with Exception {
+  let (concrete_trait, ambiguous, from_bounds) = resolve_applied_trait_for_call(trait_name = trait_name, callee_type_params = callee_type_params, target = target, nm = nm, dict_binds = dict_binds, gens = gens, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  match dict_for_trait_in_scope(dict_binds = dict_binds, traits = traits, tparam = nm, trait_name = concrete_trait) {
+    Some(dict) => Some(dict),
+    None => if Array::length(ambiguous) > 0 {
+      throw(ambiguous_applied_trait_msg(trait_name = concrete_trait, callee_type_params = callee_type_params, param_types = param_types, target = target, candidates = ambiguous, from_bounds = from_bounds))
+    } else {
+      build_concrete_dict_for_target(raw_target = target, trait_name = concrete_trait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = arg_expr)
+    }
+  }
+}
+
 /// None when any receiver's witness cannot be determined (the call is then left
 /// unrewritten). Each bound is satisfied either by a concrete dict literal (the
 /// receiver type is syntactically known) or by forwarding the caller's own dict
@@ -804,7 +844,7 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
         }
       }
     } else if ok && is_nested_recv_index(recv_idx_raw) {
-      match synth_nested_dict(type_param = type_param, trait_name = trait_name, callee_type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens) {
+      match synth_nested_dict(type_param = type_param, trait_name = trait_name, callee_type_params = callee_type_params, constructor_recvs = constructor_recvs, nested_recvs = nested_recvs, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens) {
         Some(dict) => Array::push(dicts, value = dict),
         None => {
           ok = false
@@ -857,7 +897,7 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
             inferred_name
           }
           let resolved_trait = if is_constructor_recv {
-            let substs = constructor_substs_from_recvs(recvs = constructor_recvs, orig_args = orig_args, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+            let substs = constructor_substs_at_call(trait_name = trait_name, type_params = callee_type_params, constructor_recvs = constructor_recvs, param_types = param_types, orig_args = orig_args, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
             push_constructor_subst(substs = substs, formal = type_param, actual = nm)
             specialize_trait_constructors(trait_name = trait_name, substs = substs)
           } else {
@@ -872,21 +912,10 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
             Some(inferred) => inferred,
             None => TyName(nm)
           }
-          let (concrete_trait, ambiguous, from_bounds) = resolve_applied_trait_for_call(trait_name = resolved_trait, callee_type_params = callee_type_params, target = target, nm = nm, dict_binds = dict_binds, gens = gens, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-          match dict_for_trait_in_scope(dict_binds = dict_binds, traits = traits, tparam = nm, trait_name = concrete_trait) {
+          match dict_for_call_target(target = target, nm = nm, trait_name = resolved_trait, callee_type_params = callee_type_params, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens, arg_expr = Some(recv_arg)) {
             Some(dict) => Array::push(dicts, value = dict),
             None => {
-              if Array::length(ambiguous) > 0 {
-                throw(ambiguous_applied_trait_msg(trait_name = concrete_trait, callee_type_params = callee_type_params, param_types = param_types, target = target, candidates = ambiguous, from_bounds = from_bounds))
-              } else {
-                ()
-              }
-              match build_concrete_dict_for_target(raw_target = target, trait_name = concrete_trait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = Some(recv_arg)) {
-                Some(dict) => Array::push(dicts, value = dict),
-                None => {
-                  ok = false
-                }
-              }
+              ok = false
             }
           }
         },

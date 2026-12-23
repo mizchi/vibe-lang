@@ -762,11 +762,9 @@ fn interp_expand(arg: Expr, derived_only: Bool, gens: Array[DictGen], traits: Ar
 /// and one naming `typed_render_unknown_name` for a type no row can spell
 /// (a closure, a record), which seeds the name as fresh. So a missing row is
 /// no answer at all: a lane that passes no rows, or an unlocated name. Such a
-/// name keeps the outer binding's entries, as before #3434; a lane that wants
-/// the shadow's own type must hand the rows over (`vibe check` does). Reading
-/// a missing row as a fresh name instead rendered a same-type `Char` shadow as
-/// its code point and an `Option` one as an address, and let a `Raw` without
-/// `Show` past the missing-Show refusal.
+/// name has the type its own binding gave it, or none (#4265); a lane that
+/// wants the shadow's type must hand the rows over (`vibe check` does), and a
+/// build that cannot is refused (`refuse_rowless_masked_render`).
 /// #3559: `H::to_string(x)` names the one renderer `derive (Show)` generates
 /// for a generic `H`, and that renderer erases the formals: `H::{ v: [1, 2] }`
 /// printed `H { v: 280 }` while `"\{x}"` printed the content. Where this pass
@@ -901,20 +899,22 @@ fn refuse_unrenderable_render_row(var_types: Array[(String, String)], arg: Expr)
   }
 }
 
-/// #3456: on a build lane with no checker rows (`dtd_rowless_build`), a
-/// masked name -- an untyped `let` that shadows a typed one -- has only the
-/// outer binding's type to render through, which is wrong whenever the shadow
-/// changes the type (`let b = if c { 5 } else { 6 }` over `b: Option[Int]`
-/// printed as an `Option`). Refused with the edit instead of answered.
-fn refuse_rowless_masked_render(var_types: Array[(String, String)], arg: Expr) -> Unit with Exception {
+/// #3456: on a build lane with no checker rows (`dtd_rowless_build`), nothing
+/// says what a masked name is -- a binding that shadows a typed name and has no
+/// type of its own (`let b = if c { 5 } else { 6 }` over `b: Option[Int]`) --
+/// and the runtime renderer would print an address for all but the scalars.
+/// Refused with the edit instead of answered. A name whose shape the binding
+/// itself recorded (`match ys { Some(xs) => .. }` over `ys: Option[Array[Int]]`)
+/// is rendered through that shape and needs no row.
+fn refuse_rowless_masked_render(var_types: Array[(String, String)], arg: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit with Exception {
   match arg {
-    EIdent(n, off) => if Array::get(dtd_rowless_build, at = 0) && render_masked(var_types = var_types, name = n) {
+    EIdent(n, off) => if Array::get(dtd_rowless_build, at = 0) && render_masked(var_types = var_types, name = n) && String::length(interp_shape(infer_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))) == 0 {
       let at = if off >= 0 {
-        String::concat(" [@off=", String::concat(Int::to_string(off), "]"))
+        " [@off=\{off}]"
       } else {
         ""
       }
-      throw(String::concat("annotate the `let` that rebinds `", String::concat(n, String::concat("` with its type (`let ", String::concat(n, String::concat(": T = ...`): this build has no type for an unannotated `let` that shadows a typed name, so it cannot tell how to render `\\{", String::concat(n, String::concat("}`", at))))))))
+      throw("annotate the `let` that rebinds `" + n + "` with its type (`let " + n + ": T = ...`), or, where a pattern binds it, copy it into an annotated `let` and interpolate that: this build has no type for an unannotated binding that shadows a typed name, so it cannot tell how to render `\\{" + n + "}`" + at)
     } else {
       ()
     },
@@ -940,7 +940,7 @@ fn fresh_render_row_needs_seeding(_ ty: TypeExpr) -> Bool {
 }
 
 fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[Expr] with Exception {
-  refuse_rowless_masked_render(var_types = var_types, arg = arg)
+  refuse_rowless_masked_render(var_types = var_types, arg = arg, struct_sets = struct_sets, fn_returns = fn_returns)
   refuse_unrenderable_render_row(var_types = var_types, arg = arg)
   // #3434: a masked name is read as the binding in scope, not through the
   // stale entries of an outer one it shadows (`render_classify_var_types`).
@@ -2790,10 +2790,10 @@ fn lambda_gen_marker() -> String {
 
 fn dict_gen_of_lambda(name: String, tparams: Array[String], threaded: Array[(String, String, Int)]) -> DictGen {
   dict_gen_of_lambda_nested(name = name, tparams = tparams, threaded = threaded, nested_recvs = [
-  ])
+  ], param_types = [])
 }
 
-fn dict_gen_of_lambda_nested(name: String, tparams: Array[String], threaded: Array[(String, String, Int)], nested_recvs: Array[(String, Int, TypeExpr)]) -> DictGen {
+fn dict_gen_of_lambda_nested(name: String, tparams: Array[String], threaded: Array[(String, String, Int)], nested_recvs: Array[(String, Int, TypeExpr)], param_types: Array[Option[TypeExpr]]) -> DictGen {
   DictGen::{
     name: name,
     type_params: tparams,
@@ -2804,7 +2804,7 @@ fn dict_gen_of_lambda_nested(name: String, tparams: Array[String], threaded: Arr
     impl_target: None,
     constructor_recvs: [],
     nested_recvs: nested_recvs,
-    param_types: []
+    param_types: param_types
   }
 }
 
@@ -2875,7 +2875,7 @@ fn lambda_dict_gen(name: String, val: Expr, traits: Array[(String, Array[(String
       let own = threaded_from_lambda_sig(bounds = bounds, params = params, traits = traits)
       let threaded = concat_threaded(a = threaded_from_outer_binds(outer = dict_binds, inner_tp = tparams), b = own)
       if Array::length(threaded) > 0 {
-        Some(dict_gen_of_lambda_nested(name = name, tparams = tparams, threaded = threaded, nested_recvs = lambda_nested_recvs(bounds = bounds, params = params)))
+        Some(dict_gen_of_lambda_nested(name = name, tparams = tparams, threaded = threaded, nested_recvs = lambda_nested_recvs(bounds = bounds, params = params), param_types = param_types_of(params)))
       } else {
         None
       }

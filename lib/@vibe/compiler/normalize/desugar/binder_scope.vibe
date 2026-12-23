@@ -114,6 +114,44 @@ export fn mask_shadowed_names(base: Array[(String, String)], names: Array[String
   }
 }
 
+/// Append to `rows` what `env` knows of the variable `source` as rows of
+/// `name`, a binding of the same value (`let y = x`). A key `rows` already
+/// answers is left alone. Without this an alias knew only what a value's own
+/// syntax tells: `x: Option[T]` records its payload's type, `let y = x` did
+/// not, and `"\{y}"` printed the payload's address.
+export fn alias_rows_into(rows: Array[(String, String)], name: String, source: String, env: Array[(String, String)]) -> Unit {
+  let names = [source]
+  let dollar_names = dollar_spellings(names)
+  let own = Array::length(rows)
+  let mut b = 0
+  while b < Array::length(env) {
+    let (key, fact) = Array::get(env, at = b)
+    if String::length(fact) > 0 && row_is_shadowed(key = key, names = names, dollar_names = dollar_names) {
+      let alias_key = String::concat(String::substring(key, start = 0, end = String::length(key) - String::length(source)), name)
+      if !answered_before(rows = rows, count = own, key = alias_key) {
+        Array::push(rows, value = (alias_key, fact))
+      } else {
+        ()
+      }
+    } else {
+      ()
+    }
+    b = b + 1
+  }
+}
+
+/// Does one of the first `count` rows hold a fact for `key`?
+fn answered_before(rows: Array[(String, String)], count: Int, key: String) -> Bool {
+  let mut hit = false
+  let mut i = 0
+  while !hit && i < count {
+    let (k, fact) = Array::get(rows, at = i)
+    hit = k == key && String::length(fact) > 0
+    i = i + 1
+  }
+  hit
+}
+
 /// The environment of a binder's body: `env` without the rows `names` shadow,
 /// then `rows`, the ones the binding itself has. `rows` is computed against
 /// `env`, because the bound value may name an outer binding of the same

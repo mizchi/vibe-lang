@@ -85,30 +85,41 @@ export fn collect_constructor_recvs(tparams: Array[String], params: Array[(Strin
   out
 }
 
+/// Record what the constructor formal `formal` stands for at a call. The last
+/// record of a formal is the one read.
 export fn push_constructor_subst(substs: Array[(String, String)], formal: String, actual: String) -> Unit {
   Array::push(substs, value = (formal, actual))
 }
 
-fn replace_trait_constructor_arg(te: TypeExpr, formal: String, actual: String) -> TypeExpr {
+fn constructor_subst_of(substs: Array[(String, String)], name: String) -> String {
+  let mut out = name
+  for entry in substs {
+    let (formal, actual) = entry
+    if formal == name {
+      out = actual
+    } else {
+      ()
+    }
+  }
+  out
+}
+
+/// `te` with every constructor formal of `substs` replaced at once. One at a
+/// time would replace a formal of the caller that a previous step put there:
+/// under `[G[_]: Pairs[G, F], F[_]]`, a call of `[F[_]: Pairs[F, G], G[_]]`
+/// reads `F` as `G` and `G` as `F`.
+fn replace_trait_constructor_args(te: TypeExpr, substs: Array[(String, String)]) -> TypeExpr {
   match te {
-    TyName(name) => if name == formal {
-      TyName(actual)
-    } else {
-      te
-    },
-    TyApp(name, args) => TyApp(if name == formal {
-      actual
-    } else {
-      name
-    }, for arg in args {
-      replace_trait_constructor_arg(te = arg, formal = formal, actual = actual)
+    TyName(name) => TyName(constructor_subst_of(substs = substs, name = name)),
+    TyApp(name, args) => TyApp(constructor_subst_of(substs = substs, name = name), for arg in args {
+      replace_trait_constructor_args(te = arg, substs = substs)
     }),
     TyTuple(items) => TyTuple(for item in items {
-      replace_trait_constructor_arg(te = item, formal = formal, actual = actual)
+      replace_trait_constructor_args(te = item, substs = substs)
     }),
     TyFn(params, ret, effect) => TyFn(for param in params {
-      replace_trait_constructor_arg(te = param, formal = formal, actual = actual)
-    }, replace_trait_constructor_arg(te = ret, formal = formal, actual = actual), effect),
+      replace_trait_constructor_args(te = param, substs = substs)
+    }, replace_trait_constructor_args(te = ret, substs = substs), effect),
     TyUnit => TyUnit
   }
 }
@@ -118,24 +129,9 @@ fn replace_trait_constructor_arg(te: TypeExpr, formal: String, actual: String) -
 /// once call-site receivers identify them.
 export fn specialize_trait_constructors(trait_name: String, substs: Array[(String, String)]) -> String {
   match trait_ref_from_key(trait_name) {
-    Some(reference) => {
-      let mut out = reference
-      let mut i = 0
-      while i < Array::length(substs) {
-        let (formal, actual) = Array::get(substs, at = i)
-        out = replace_trait_constructor_arg(te = out, formal = formal, actual = actual)
-        i = i + 1
-      }
-      trait_ref_key(eq_expand_alias_ty(out))
-    },
+    Some(reference) => trait_ref_key(eq_expand_alias_ty(replace_trait_constructor_args(te = reference, substs = substs))),
     None => trait_name
   }
-}
-
-fn specialize_trait_constructor(trait_name: String, formal: String, actual: String) -> String {
-  let substs = array_empty()
-  Array::push(substs, value = (formal, actual))
-  specialize_trait_constructors(trait_name = trait_name, substs = substs)
 }
 
 /// The first element of an array-literal receiver (for a bounded generic impl

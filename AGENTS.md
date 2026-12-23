@@ -359,13 +359,14 @@ rows.
 `[F[_]: Pick](xs: Array[F[Int]])`. The scan for a nested formal skipped the
 head of a type application, so no dictionary was threaded and `x.pick(..)` on
 an element checked clean and built a module that does not load. The call reads
-`F` from the head of the argument's type. Where no parameter carries the
+`F` from the head of the argument's type, and so every other constructor formal
+the bound names (`G` of `F: Pairs[F, G]`), nested or not. Where no parameter carries the
 formal, a method called on a value (`x.size()`) is refused by `vibe check` like
 the qualified `T::size`; the checker files each such call's method offset
 (`bound_method_sites`), because only it knows the receiver's type. A
 constructor argument whose type is not known at the call is refused with the
 edit, at the call, where it used to emit the call without its dictionary.
-Pinned by `fixtures/constructor_nested_witness_test.vibe`,
+Pinned by `fixtures/constructor_{nested,pair}_witness_test.vibe`,
 `fixtures/err_{constructor_witness_unreadable,eq_shadowed_witness_target}_refused.vibe`
 and `fixtures/typecheck/err_dot_call_no_*witness_carrier.vibe`.
 
@@ -378,7 +379,11 @@ after a clean check. Every binder now builds its body's environment with
 rows of its names; the bound value is read outside the binding, so
 `match (b, a) { (a, b) => .. }` and `let a = [a]` see the outer names. The rule
 to hold a change against: a program answers what it answers when the outer
-binding has another name. Pinned by `fixtures/shadowed_binding_types_test.vibe`.
+binding has another name. Where a lane passes no checker rows, a name this
+pass cannot type has no type, not the outer one's. The other half: an alias (`let y = x`, or a
+value whose every branch is `x`) knows everything `x` is known as, through
+`alias_rows_into`. Pinned by `fixtures/shadowed_binding_types_test.vibe` and
+`fixtures/interp_shadowed_formal_show_test.vibe`.
 
 **The bound itself is required** (#2474): `==` / `!=`
 on an operand whose type mentions a formal with no `Eq` bound (bare `T`,

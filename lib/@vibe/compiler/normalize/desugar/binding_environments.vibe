@@ -13,7 +13,11 @@ import ./argument_types.vibe {
 }
 
 import ./binder_scope.vibe {
-  binder_scope
+  alias_rows_into, binder_scope, mask_shadowed_names
+}
+
+import ./binding_names.vibe {
+  strip_label_tilde
 }
 
 import ./binding_shape_inference.vibe {
@@ -151,7 +155,46 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
   } else {
     ()
   }
+  match val {
+    EIdent(source, _) => alias_rows_into(rows = rows, name = name, source = source, env = var_types),
+    _ => ()
+  }
   rows
+}
+
+/// The names a function binds around the expression its body ends in
+/// (`fn_body_tail_expr`): its parameters, and the `let`s that expression is
+/// under. None of them is an outer variable of the same spelling.
+fn tail_binders(params: Array[(String, Option[TypeExpr])], body: Expr) -> Array[String] {
+  let out: Array[String] = []
+  for param in params {
+    Array::push(out, value = strip_label_tilde(param.0))
+  }
+  let mut rest = body
+  let mut more = true
+  while more {
+    match rest {
+      ELet(n, _, next, _) => {
+        Array::push(out, value = n)
+        rest = next
+      },
+      ELetMut(n, _, next, _) => {
+        Array::push(out, value = n)
+        rest = next
+      },
+      ELetRec(n, _, next) => {
+        Array::push(out, value = n)
+        rest = next
+      },
+      ESeq(_, next) => {
+        rest = next
+      },
+      _ => {
+        more = false
+      }
+    }
+  }
+  out
 }
 
 /// Equality keeps a deeper type shape than the general rendering/type-head
@@ -183,7 +226,7 @@ fn eq_shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, st
     ann_sh
   } else {
     match val {
-      EFn(tparams, _, _, ret, _, fbody) => match ret {
+      EFn(tparams, _, params, ret, _, fbody) => match ret {
         Some(rt) => if ty_mentions_name_in(t = rt, names = tparams) {
           ""
         } else {
@@ -192,7 +235,7 @@ fn eq_shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, st
         None => if Array::length(tparams) > 0 {
           ""
         } else {
-          infer_shape(e = fn_body_tail_expr(fbody), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+          infer_shape(e = fn_body_tail_expr(fbody), struct_sets = struct_sets, var_types = mask_shadowed_names(base = var_types, names = tail_binders(params = params, body = fbody)), fn_returns = fn_returns)
         }
       },
       EArray(items) => if Array::length(items) == 0 {
