@@ -439,6 +439,60 @@ export fn trait_method_sig_binders_deep(env: TypeEnv, trait_name: String, method
   }
 }
 
+/// The name a `Trait::operation` wrapper gives a parameter its trait does not
+/// name (`derive_trait_namespace_operations`).
+export fn trait_operation_generated_param(_ name: String) -> String {
+  String::concat("__trait_", name)
+}
+
+/// Is `name` one `trait_operation_generated_param` made, rather than the
+/// label the trait gives the parameter (#4249)?
+export fn trait_operation_param_is_generated(_ name: String) -> Bool {
+  String::starts_with(name, prefix = "__trait_")
+}
+
+/// #4249: what a call writes for each parameter of `method` (`x`, `x?`,
+/// `"_ x"`, or `_` for a parameter the trait does not name), from the trait
+/// that declares it: `trait_name` itself, then its supertraits in the order
+/// `trait_method_sig_binders_deep` reads them. A builtin trait records none,
+/// so all of its parameters read as `_`.
+export fn trait_method_param_labels(env: TypeEnv, trait_name: String, method_name: String) -> Option[Array[String]] {
+  match trait_definition(env = env, name = trait_name) {
+    None => None,
+    Some((supers, methods, _, method_gens)) => {
+      let mut found: Option[Array[String]] = None
+      for sig in methods {
+        if (found is None) && sig.0 == method_name {
+          let labels: Array[String] = []
+          for row in method_gens {
+            if Array::length(labels) == 0 && row.0 == method_name {
+              for label in row.3 {
+                Array::push(labels, value = label)
+              }
+            } else {
+              ()
+            }
+          }
+          while Array::length(labels) < Array::length(sig.1) {
+            Array::push(labels, value = "_")
+          }
+          found = Some(labels)
+        } else {
+          ()
+        }
+      }
+      for sup in supers {
+        if found is None {
+          found = trait_method_param_labels(env = env, trait_name = sup, method_name = method_name)
+        } else {
+          ()
+        }
+      }
+      found
+    }
+  }
+}
+
 /// Like `trait_method_sig` but follows supertraits transitively, so a method
 /// inherited from a supertrait (`trait B: A` calling an `A` method on `[T: B]`)
 /// resolves. Trait hierarchies are acyclic, so the recursion terminates.

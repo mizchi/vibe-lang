@@ -21,6 +21,7 @@ import @vibe/compiler/core {
   overlapping_impl_target_for,
   subst_apply,
   trait_definition,
+  trait_method_param_labels,
   trait_method_sig_binders_deep,
   trait_supers,
   type_to_string,
@@ -36,7 +37,11 @@ import @vibe/ast {
 }
 
 import @vibe/parser {
-  print_type_expr
+  print_type_expr, trait_method_param_texts
+}
+
+import ./checker_call_header.vibe {
+  checker_declared_header_names, checker_header_name_is_positional
 }
 
 import ./checker_resolve.vibe {
@@ -432,7 +437,7 @@ fn fresh_binder_name(_ taken: Array[String]) -> String {
 /// `tail` the origin marker. `unbound` lists the generics the method declares
 /// no binder for, which a `WrittenOther` edit declares first; `taken` is
 /// every name a suggested fresh binder must avoid.
-fn method_generic_message(shown: String, trait_disp: String, method: String, method_names: Array[String], unbound: Array[String], taken: Array[String], sparams: Array[TypeExpr], sret: TypeExpr, param: String, miss: GenericMiss, has: Type, want: Type, tail: String) -> String {
+fn method_generic_message(shown: String, trait_disp: String, method: String, method_names: Array[String], unbound: Array[String], taken: Array[String], trait_labels: Array[String], sparams: Array[TypeExpr], sret: TypeExpr, param: String, miss: GenericMiss, has: Type, want: Type, tail: String) -> String {
   let formals = String::join(method_names, sep = ", ")
   let has_text = type_to_string(has)
   let position = if String::length(param) > 0 {
@@ -537,7 +542,7 @@ fn method_generic_message(shown: String, trait_disp: String, method: String, met
     ": trait `",
     trait_disp,
     "` declares `",
-    signature_text(method = method, params = sparams, ret = sret),
+    signature_text(method = method, labels = trait_labels, params = sparams, ret = sret),
     "` generic over `",
     formals,
     "`, and a caller through the trait chooses `",
@@ -716,15 +721,11 @@ fn param_base(_ raw_name: String) -> String {
   }
 }
 
-fn signature_text(method: String, params: Array[TypeExpr], ret: TypeExpr) -> String {
-  let parts: Array[String] = []
-  for p in params {
-    Array::push(parts, value = print_type_expr(p))
-  }
+fn signature_text(method: String, labels: Array[String], params: Array[TypeExpr], ret: TypeExpr) -> String {
   String::join([
     method,
     "(",
-    String::join(parts, sep = ", "),
+    String::join(trait_method_param_texts(params = params, labels = labels), sep = ", "),
     ") -> ",
     print_type_expr(ret)
   ], sep = "")
@@ -1022,7 +1023,7 @@ fn declaring_method_bounds(env: TypeEnv, trait_key: String, method: String) -> A
       let (supers, methods, _, method_gens) = def
       if method_declared_here(methods = methods, method = method) {
         for g in method_gens {
-          let (mname, _, gbounds) = g
+          let (mname, _, gbounds, _) = g
           if mname == method {
             for b in gbounds {
               Array::push(out, value = b)
@@ -1317,6 +1318,157 @@ fn check_binder_bounds(origin: ImplMethodOrigin, env: TypeEnv, trait_head: Strin
   }
 }
 
+//# Labels
+
+/// ADR-0120 D6 (#4249): an impl method takes the labels and the `_` positions
+/// its trait declares. A call through the trait (`T::sub(s = v, a = 10, b =
+/// 1)`, `Shape::sub(..)`) is placed by the TRAIT's labels and then dispatched
+/// to this function by position, so an impl that writes `sub(self, b: Int, a:
+/// Int)` received `10` as `b` after a clean check. The types cannot show it:
+/// both are `Int`.
+///
+/// A parameter the trait does not name is positional for a caller through the
+/// trait whatever the impl calls it, so the impl's own label is left alone
+/// there: it is what a direct `P::sub(..)` call writes.
+///
+/// Answers true when the parameters are the trait's in another order. That is
+/// one refusal for the whole list -- renaming each would leave the body
+/// reading the wrong one.
+fn check_impl_param_labels(origin: ImplMethodOrigin, trait_head: String, owner: String, trait_disp: String, method: String, labels: Array[String], params: Array[(String, Option[TypeExpr])], binding: String, declares: String, errors: Array[String]) -> Bool {
+  let shown = String::join(["`", owner, "::", method, "`"], sep = "")
+  let headers = checker_declared_header_names(name = binding, raw = for param in params {
+    param.0
+  })
+  let wanted: Array[String] = []
+  let written: Array[String] = []
+  let mut same = true
+  let mut permuted = Array::length(labels) == Array::length(headers)
+  let mut i = 0
+  while i < Array::length(labels) && i < Array::length(headers) {
+    let label = param_base(Array::get(labels, at = i))
+    let header = param_base(Array::get(headers, at = i))
+    if label != "_" {
+      let both_positional = checker_header_name_is_positional(label) && checker_header_name_is_positional(header)
+      Array::push(wanted, value = label)
+      Array::push(written, value = if both_positional {
+        label
+      } else {
+        header
+      })
+      if !both_positional && label != header {
+        same = false
+      } else {
+        ()
+      }
+    } else {
+      permuted = false
+    }
+    i = i + 1
+  }
+  if same {
+    return false
+  }
+  for label in wanted {
+    if !string_list_has(names = written, wanted = label) {
+      permuted = false
+    } else {
+      ()
+    }
+  }
+  if permuted {
+    Array::push(errors, value = String::join([
+      "write the parameters of ",
+      shown,
+      " in the order `",
+      String::join(wanted, sep = ", "),
+      "`",
+      declares,
+      ", and a call through the trait passes them in that order",
+      origin_marker(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, part = "param", param = first_moved(wanted = wanted, written = written))
+    ], sep = ""))
+    return true
+  }
+  let mut at = 0
+  while at < Array::length(labels) && at < Array::length(headers) {
+    let label = param_base(Array::get(labels, at = at))
+    let header = param_base(Array::get(headers, at = at))
+    let (raw, _) = Array::get(params, at = at)
+    let name = param_base(raw)
+    let edit = if label == "_" {
+      ""
+    } else if checker_header_name_is_positional(label) {
+      if checker_header_name_is_positional(header) {
+        ""
+      } else {
+        String::join([
+          "write `_ ",
+          name,
+          "` for parameter `",
+          name,
+          "` of ",
+          shown
+        ], sep = "")
+      }
+    } else if label == name && checker_header_name_is_positional(header) {
+      String::join(["drop the `_` before parameter `", name, "` of ", shown], sep = "")
+    } else if checker_header_name_is_positional(header) {
+      String::join([
+        "write `",
+        label,
+        "` for parameter `_ ",
+        name,
+        "` of ",
+        shown
+      ], sep = "")
+    } else if label != header {
+      String::join([
+        "rename parameter `",
+        name,
+        "` of ",
+        shown,
+        " to `",
+        label,
+        "`"
+      ], sep = "")
+    } else {
+      ""
+    }
+    if edit != "" {
+      Array::push(errors, value = String::join([
+        edit,
+        declares,
+        ", and a call through the trait ",
+        if checker_header_name_is_positional(label) {
+          "writes no label for that argument"
+        } else {
+          String::join(["labels that argument `", label, "`"], sep = "")
+        },
+        origin_marker(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, part = "param", param = name)
+      ], sep = ""))
+    } else {
+      ()
+    }
+    at = at + 1
+  }
+  false
+}
+
+/// The first name in `written` that is not where `wanted` puts it.
+fn first_moved(wanted: Array[String], written: Array[String]) -> String {
+  let mut i = 0
+  let mut found = ""
+  while i < Array::length(written) && found == "" {
+    let name = Array::get(written, at = i)
+    if name != Array::get(wanted, at = i) && !checker_header_name_is_positional(name) {
+      found = name
+    } else {
+      ()
+    }
+    i = i + 1
+  }
+  found
+}
+
 //# Check
 
 /// #3538: hold an impl method to the signature its trait declares.
@@ -1395,6 +1547,10 @@ export fn check_impl_method_signature(origin: ImplMethodOrigin, val: Expr, vt: T
         },
         Some(found) => {
           let (sparams, sret, binders) = found
+          let trait_labels = match trait_method_param_labels(env = env, trait_name = origin.trait_key, method_name = method) {
+            Some(names) => names,
+            None => []
+          }
           // Only a method body is checked: a non-function binding that shares
           // the owner prefix (`let P::k = ..` after a body-less impl) is not
           // an implementation of anything.
@@ -1406,7 +1562,7 @@ export fn check_impl_method_signature(origin: ImplMethodOrigin, val: Expr, vt: T
             ": trait `",
             trait_disp,
             "` declares `",
-            signature_text(method = method, params = sparams, ret = sret),
+            signature_text(method = method, labels = trait_labels, params = sparams, ret = sret),
             "`"
           ], sep = "")
           let n_impl = Array::length(params)
@@ -1453,6 +1609,15 @@ export fn check_impl_method_signature(origin: ImplMethodOrigin, val: Expr, vt: T
               ], sep = ""))
             } else {
               ()
+            }
+            if check_impl_param_labels(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, labels = trait_labels, params = params, binding = if origin.fallback {
+              String::join([owner, "::", method], sep = "")
+            } else {
+              String::concat(owner_prefix, method)
+            }, declares = declares, errors = errors) {
+              // The parameters are in another order than the trait's: which
+              // type belongs to which one is only known once they are moved.
+              return
             }
             let kinded_impl = {
               let mut k = false
@@ -1645,7 +1810,7 @@ export fn check_impl_method_signature(origin: ImplMethodOrigin, val: Expr, vt: T
                         if mentions_formal(ty = want, names = method_rigid) {
                           let (_, written) = Array::get(params, at = pi)
                           let miss = generic_miss_of(written = written, own_names = own_names, impl_names = impl_names, has = has, method_names = method_names, method_rigid = method_rigid)
-                          Array::push(errors, value = method_generic_message(shown = shown, trait_disp = trait_disp, method = method, method_names = method_names, unbound = unbound_method_names(method_rigid = method_rigid, method_names = method_names, own_names = own_names), taken = binder_names_taken(own_names = own_names, impl_names = impl_names, method_names = method_names), sparams = sparams, sret = sret, param = pname, miss = miss, has = has, want = want, tail = origin_marker(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, part = "param", param = pname)))
+                          Array::push(errors, value = method_generic_message(shown = shown, trait_disp = trait_disp, method = method, method_names = method_names, unbound = unbound_method_names(method_rigid = method_rigid, method_names = method_names, own_names = own_names), taken = binder_names_taken(own_names = own_names, impl_names = impl_names, method_names = method_names), trait_labels = trait_labels, sparams = sparams, sret = sret, param = pname, miss = miss, has = has, want = want, tail = origin_marker(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, part = "param", param = pname)))
                         } else if origin.fallback && mentions_formal(ty = want, names = impl_names) {
                           let narrow = match Array::get(sparams, at = pi) {
                             TyName(sn) => if sn == "Self" {
@@ -1681,7 +1846,7 @@ export fn check_impl_method_signature(origin: ImplMethodOrigin, val: Expr, vt: T
                       if mentions_formal(ty = want_ret, names = method_rigid) {
                         let has_ret = self_as(ty = subst_apply(s = cur, ty = aret), self_ty = self_ty)
                         let miss = generic_miss_of(written = written_ret, own_names = own_names, impl_names = impl_names, has = has_ret, method_names = method_names, method_rigid = method_rigid)
-                        Array::push(errors, value = method_generic_message(shown = shown, trait_disp = trait_disp, method = method, method_names = method_names, unbound = unbound_method_names(method_rigid = method_rigid, method_names = method_names, own_names = own_names), taken = binder_names_taken(own_names = own_names, impl_names = impl_names, method_names = method_names), sparams = sparams, sret = sret, param = "", miss = miss, has = has_ret, want = want_ret, tail = origin_marker(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, part = "ret", param = "")))
+                        Array::push(errors, value = method_generic_message(shown = shown, trait_disp = trait_disp, method = method, method_names = method_names, unbound = unbound_method_names(method_rigid = method_rigid, method_names = method_names, own_names = own_names), taken = binder_names_taken(own_names = own_names, impl_names = impl_names, method_names = method_names), trait_labels = trait_labels, sparams = sparams, sret = sret, param = "", miss = miss, has = has_ret, want = want_ret, tail = origin_marker(origin = origin, trait_head = trait_head, owner = owner, trait_disp = trait_disp, method = method, part = "ret", param = "")))
                       } else if origin.fallback && mentions_formal(ty = want_ret, names = impl_names) {
                         let has_ret = self_as(ty = subst_apply(s = cur, ty = aret), self_ty = self_ty)
                         Array::push(errors, value = fallback_generic_message(origin = origin, owner = owner, method = method, trait_disp = trait_disp, impl_names = impl_names, param = "", has = has_ret, want = want_ret, narrow = ""))

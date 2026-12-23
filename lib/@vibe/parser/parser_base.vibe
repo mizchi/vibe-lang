@@ -1149,7 +1149,76 @@ fn parse_bounded_type_params_with_binder_context(tokens: Array[Token], pos: Int,
   (ArrayBuilder::freeze(names), ArrayBuilder::freeze(bounds), p)
 }
 
-fn parse_trait_methods_with_binder_context(tokens: Array[Token], pos: Int, context: Option[ParserBinderContext], printed_formals: Option[PrintedModuleSyntax]) -> (Array[(String, Array[TypeExpr], TypeExpr)], Array[(String, Array[String], Array[(String, Array[String])])], Int) with Exception {
+/// #4249: a trait method's parameter list -- each parameter's type, and what
+/// ADR-0120 lets a call write for it, spelled as a declaration's header is:
+/// `x` for `x: T`, `x?` for `x?: T`, `"_ x"` for `_ x: T`, and `_` for a bare
+/// `T`, which has no name to write.
+fn parse_trait_method_params(tokens: Array[Token], pos: Int) -> (Array[TypeExpr], Array[String], Int) with Exception {
+  let types: Array[TypeExpr] = []
+  let labels: Array[String] = []
+  let mut p = pos
+  if is_tk(tok = peek(tokens = tokens, pos = p), name = "(") {
+    p = p + 1
+    while !is_tk(tok = peek(tokens = tokens, pos = p), name = ")") {
+      let (label, ty_start, is_optional) = trait_method_param_label(tokens = tokens, pos = p)
+      let (ty, next) = parse_type_impl(tokens = tokens, pos = ty_start, mode = 0)
+      Array::push(types, value = optional_param_type(ty = ty, is_optional = is_optional))
+      Array::push(labels, value = label)
+      p = if is_tk(tok = peek(tokens = tokens, pos = next), name = ",") {
+        next + 1
+      } else if is_tk(tok = peek(tokens = tokens, pos = next), name = ")") {
+        next
+      } else {
+        throw("expected ')' or ',' in type")
+      }
+    }
+    p = p + 1
+  } else {
+    ()
+  }
+  (types, labels, p)
+}
+
+fn trait_method_param_label(tokens: Array[Token], pos: Int) -> (String, Int, Bool) with Exception {
+  let positional = positional_marker_at(tokens = tokens, pos = pos)
+  let at = if positional {
+    pos + 1
+  } else {
+    pos
+  }
+  match peek(tokens = tokens, pos = at) {
+    TIdent(name) => {
+      if is_tk(tok = peek(tokens = tokens, pos = at + 1), name = "~") {
+        throw(retired_tilde_param_error(name = name, pos = at + 1))
+      } else {
+        ()
+      }
+      let (ty_start, is_optional) = labeled_type_start(tokens = tokens, p = at)
+      if ty_start == at {
+        // `_ Self`: a bare type already takes no label.
+        if positional {
+          throw("`_` marks a named parameter as positional: write `_ x: \{name}`, or `\{name}` alone for a parameter with no name at #\{pos}")
+        } else {
+          ("_", at, false)
+        }
+      } else {
+        let spelled = if is_optional {
+          "\{name}?"
+        } else {
+          name
+        }
+        (if positional {
+          "_ \{spelled}"
+        } else {
+          spelled
+        }, ty_start, is_optional)
+      }
+    },
+    _ => ("_", at, false)
+  }
+}
+
+fn parse_trait_methods_with_binder_context(tokens: Array[Token], pos: Int, context: Option[ParserBinderContext], printed_formals: Option[PrintedModuleSyntax]) -> (Array[(String, Array[TypeExpr], TypeExpr)], Array[(String, Array[String], Array[(String, Array[String])], Array[String])], Int) with Exception {
   match peek(tokens = tokens, pos = pos) {
     TLBrace => {
       let sigs_b = ArrayBuilder::new()
@@ -1176,22 +1245,11 @@ fn parse_trait_methods_with_binder_context(tokens: Array[Token], pos: Int, conte
               TLBracket => parse_bounded_type_params_with_binder_context(tokens = tokens, pos = after_colon + 1, allow_bounds = true, separator_error = "expected ',' or ']' in method type params", context = context, printed_formals = printed_formals),
               _ => (_no_tp(), _no_tb(), after_colon)
             }
-            let (params, after_method_params) = match peek(tokens = tokens, pos = after_binder) {
-              TLParen => {
-                let (params_ty, after_paren) = parse_type_impl(tokens = tokens, pos = after_binder, mode = 1)
-                let params = match params_ty {
-                  TyUnit => empty_type_exprs(),
-                  TyTuple(elems) => elems,
-                  _ => [params_ty]
-                }
-                (params, after_paren)
-              },
-              _ => (empty_type_exprs(), after_binder)
-            }
+            let (params, labels, after_method_params) = parse_trait_method_params(tokens = tokens, pos = after_binder)
             let arrow_pos = expect_tk(tokens = tokens, pos = after_method_params, expected = "->")
             let (ret_type, after_ret) = parse_type_impl(tokens = tokens, pos = arrow_pos, mode = 0)
             ArrayBuilder::push(sigs_b, value = (method_name, params, ret_type))
-            ArrayBuilder::push(gens_b, value = (method_name, mtparams, mtbounds))
+            ArrayBuilder::push(gens_b, value = (method_name, mtparams, mtbounds, labels))
             p = match peek(tokens = tokens, pos = after_ret) {
               TSemicolon => after_ret + 1,
               _ => after_ret

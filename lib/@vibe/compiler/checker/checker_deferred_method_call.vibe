@@ -47,6 +47,10 @@ import ./checker_label_sites.vibe {
   checker_resolved_call_labels
 }
 
+import ./checker_bound_method_call.vibe {
+  bound_method_late_receiver_message
+}
+
 import ./checker_eq_unbounded_formal_msg.vibe {
   check_assignable_for
 }
@@ -131,7 +135,10 @@ export fn resolve_deferred_checks(s: Subst, c: Int, env: TypeEnv, defs: Array[Ty
   for row in rows {
     match row {
       DeferredMethod(call) => match subst_apply(s = cur_s, ty = CtVar(call.recv)) {
-        CtVar(_) => Array::push(kept, value = row),
+        CtVar(id) => match bound_method_late_receiver_message(id = id, method = call.method, env = env, defs = defs, s = cur_s) {
+          Some(message) => Array::push(errors, value = message + off_marker_len(off = call.method_off, len = String::length(call.method))),
+          None => Array::push(kept, value = row)
+        },
         resolved => {
           let (ns, nc) = resolve_method_or_place_opaque(row = call, recv = resolved, env = env, defs = defs, s = cur_s, c = cur_c, errors = errors)
           cur_s = ns

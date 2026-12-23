@@ -684,8 +684,39 @@ piped value under its slot's label (`3 |> pair(1, b = _)`).
 A label on a `_` slot is a build error naming the edit
 (``remove `xs = ` ``). `_` is accepted in a `fn` declaration (`T::f` and
 `.vpkg` declarations included) and on the lambda a top-level `let` is bound to;
-on any other lambda, and on an `impl` method, it is a parse error. An imported
-function keeps its `_` slots. A lone `_` is still the wildcard parameter.
+on any other lambda it is a parse error. An imported function keeps its `_`
+slots. A lone `_` is still the wildcard parameter.
+
+**A trait method is a declaration too** (#4249): a call through the trait --
+`T::sub(..)` under a bound, `v.sub(..)` on a value of a bounded `T`, or
+`Offset::sub(..)` -- takes the labels and `_` slots the trait writes. An
+`impl` keeps them: a renamed, reordered or differently marked parameter is a
+build error at the impl.
+
+```vibe
+trait Offset {
+  sub(_ s: Self, a: Int, b: Int) -> Int
+}
+
+struct Origin { at: Int }
+
+impl Offset for Origin {
+  sub(_ s: Origin, a: Int, b: Int) -> Int {
+    s.at + a - b
+  }
+}
+
+fn moved[T: Offset](_ v: T) -> Int {
+  T::sub(v, a = 10, b = 1)
+}
+
+test "a call through a bound takes the trait's labels" {
+  assert_eq(moved(Origin::{ at: 100 }), 109)
+}
+```
+
+A trait may leave its parameters unnamed (`area(Self) -> Int`). A call through
+the trait then passes them by position, and a label on one is a build error.
 
 ### Optional arguments: `x: T = default` (#3120) and `x?: T` (#1500)
 

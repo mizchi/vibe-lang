@@ -225,7 +225,6 @@ import ./checker_stmt_labeled_name_check_expr.vibe {
   find_other_enum_declaring_variant,
   hoist_te_applies_formal,
   hoisted_fn_signature,
-  labeled_param_base_name,
   reorder_type_decls_first,
   stmt_is_type_decl,
   struct_derives_has,
@@ -589,10 +588,12 @@ fn hoisted_scheme_bounds(tparams: Array[String], tbounds: Array[(String, Array[S
 /// exactly what the binding's own statement produces when it is reached. This
 /// consumes counter ids, so it returns the next counter with the type.
 ///
-/// Two shapes keep the #2607 mask and consume nothing: a higher-kinded formal
-/// (see `hoist_has_hkt_formal`), and an optional or labeled parameter, where a
-/// legitimate call may omit an argument and a strict arity would be a false
-/// error (#2318's surviving exclusion).
+/// A higher-kinded formal keeps the #2607 mask and consumes nothing (see
+/// `hoist_has_hkt_formal`). An optional parameter hoists like any other: the
+/// hoist binds the call header beside the type, so call placement fills an
+/// omitted slot before the arity is judged (#4249: a `Trait::op` wrapper sits
+/// after the module's last trait or impl, so a call to it is often a forward
+/// one).
 fn hoisted_fn_scheme(value: Expr, defs: Array[TypeDef], c: Int) -> (Type, Int) {
   match value {
     EFn(tparams, tbounds, params, ret, eff, _body) => {
@@ -612,22 +613,10 @@ fn hoisted_fn_scheme(value: Expr, defs: Array[TypeDef], c: Int) -> (Type, Int) {
           vi = vi + 1
         }
         let ptys = array_empty()
-        let mut usable = true
-        let mut i = 0
-        while i < Array::length(params) {
-          let (pname, pann) = Array::get(params, at = i)
-          if labeled_param_base_name(pname) != pname {
-            usable = false
-          } else {
-            Array::push(ptys, value = hoisted_scheme_slot(annotation = pann, tparams = tparams, vars = vars, defs = defs))
-          }
-          i = i + 1
+        for param in params {
+          Array::push(ptys, value = hoisted_scheme_slot(annotation = param.1, tparams = tparams, vars = vars, defs = defs))
         }
-        if usable {
-          (CtForAll(ids, hoisted_scheme_bounds(tparams = tparams, tbounds = tbounds, ids = ids), CtFn(ptys, hoisted_scheme_slot(annotation = ret, tparams = tparams, vars = vars, defs = defs), eff)), c + tplen)
-        } else {
-          (CtUnknown, c)
-        }
+        (CtForAll(ids, hoisted_scheme_bounds(tparams = tparams, tbounds = tbounds, ids = ids), CtFn(ptys, hoisted_scheme_slot(annotation = ret, tparams = tparams, vars = vars, defs = defs), eff)), c + tplen)
       }
     },
     _ => (CtUnknown, c)
@@ -2488,7 +2477,7 @@ export fn check_stmts_with_binders(raw_stmts: Array[Stmt], i: Int, env: TypeEnv,
           }
           let mut gi = 0
           while gi < Array::length(method_gens) {
-            let (gname, gtparams, _) = Array::get(method_gens, at = gi)
+            let (gname, gtparams, _, _) = Array::get(method_gens, at = gi)
             if gname == mname {
               let mut gj = 0
               while gj < Array::length(gtparams) {

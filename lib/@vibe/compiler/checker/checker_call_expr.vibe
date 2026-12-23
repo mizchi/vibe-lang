@@ -229,8 +229,16 @@ import ./checker_call_map.vibe {
   checker_map_call_arm, checker_map_call_arm_handles, map_key_site_record, map_receiver_key
 }
 
+import ./checker_bound_method_call.vibe {
+  bound_method_call_env, bound_method_missing_message, bound_method_receiver_env
+}
+
 import ./checker_callback_recheck.vibe {
-  lambda_arg_elem_write_check, lambda_arg_param_write_check_in_region
+  fold_acc_unannotated, lambda_arg_elem_write_check, lambda_arg_param_write_check_in_region
+}
+
+import ./checker_pinned_formal.vibe {
+  open_formal_name_for_var
 }
 
 import ./checker_lambda_expr.vibe {
@@ -238,7 +246,6 @@ import ./checker_lambda_expr.vibe {
   bind_array_arg,
   check_retaining_write_in_region,
   field_write_mut_check,
-  open_formal_name_for_var,
   record_array_receiver,
   run_body_param_cell,
   tab_call_ty,
@@ -309,7 +316,8 @@ import ./checker_throw_kind_of_type.vibe {
 // Check call arguments and callee dispatch through the caller's recursive checker.
 export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Subst, c: Int, errors: Array[String], tytab: Array[(Int, Type)], capture: Option[TypedOccurrenceRoleLaneCapture], lane: String, discarded_root: Bool, known_active_region: Option[Bool], check_child: (Expr, TypeEnv, Array[TypeDef], Subst, Int, Array[String], Array[(Int, Type)], Option[TypedOccurrenceRoleLaneCapture], String) -> (Type, Subst, Int), check_scoped_child: (Expr, TypeEnv, Array[TypeDef], Subst, Int, Array[String], Array[(Int, Type)], Option[TypedOccurrenceRoleLaneCapture], String, Option[Bool], Bool) -> (Type, Subst, Int), check_plain: (Expr, TypeEnv, Array[TypeDef], Subst, Int, Array[String], Array[(Int, Type)]) -> (Type, Subst, Int), check_args: (Array[Expr], TypeEnv, Array[TypeDef], Subst, Int, Array[String], Array[(Int, Type)], Option[TypedOccurrenceRoleLaneCapture], String) -> (Subst, Int)) -> (Type, Subst, Int) {
   let labels = call_label_check(capture)
-  checker_record_call_placement(expr = expr, env = env, errors = errors, labels = labels)
+  // #4249: `T::sub(..)` is placed by the labels its trait declares.
+  checker_record_call_placement(expr = expr, env = bound_method_call_env(expr = expr, env = env, s = s), errors = errors, labels = labels)
   let cell = match expr {
     ECall(_, _, _, cell) => cell,
     _ => []
@@ -2313,7 +2321,13 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
               _ => 0 - 1
             }
             let type_prefix = type_name_prefix(resolved)
-            let qualified = dot_call_qualified_name(env = env, defs = defs, type_prefix = type_prefix, method = method)
+            // #4249: `v.sub(..)` on a value of a bounded `T` is `T::sub`,
+            // bound in `method_env` as its trait declares it.
+            let bound_method = bound_method_receiver_env(receiver = resolved, method = method, env = env, defs = defs, s = s1)
+            let (qualified, method_env) = match bound_method {
+              Some(found) => found,
+              None => (dot_call_qualified_name(env = env, defs = defs, type_prefix = type_prefix, method = method), env)
+            }
             if type_prefix != "" {
               region_note_method_call(call_off = call_off, qualified = qualified)
             }
@@ -2321,15 +2335,17 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
               Some(message) => Array::push(errors, value = String::concat(message, off_marker_len(off = qcall_field_off, len = String::length(method)))),
               None => ()
             }
-            let has_real_fn_binding = match env_lookup(env = env, name = qualified) {
+            let has_real_fn_binding = match env_lookup(env = method_env, name = qualified) {
               Some(_) => true,
               None => false
             }
             if has_real_fn_binding {
-              checker_resolved_call_labels(labels = labels, env = env, name = qualified, ident_offset = qcall_field_off, ident_len = String::length(method), offset = call_off, args = args, method_call = true, errors = errors)
-              checker_capture_resolved_call_placement(callee = callee, args = args, offset = call_off, cell = callee_resolution, env = env, name = qualified)
-              checker_record_resolved_call_placement(cell = callee_resolution, env = env, name = qualified, ident_offset = qcall_field_off, implicit_receiver = true, errors = errors)
-              record_method_receiver(capture = capture, off = qcall_field_off, qualified = qualified, method = method)
+              checker_resolved_call_labels(labels = labels, env = method_env, name = qualified, ident_offset = qcall_field_off, ident_len = String::length(method), offset = call_off, args = args, method_call = true, errors = errors)
+              checker_capture_resolved_call_placement(callee = callee, args = args, offset = call_off, cell = callee_resolution, env = method_env, name = qualified)
+              checker_record_resolved_call_placement(cell = callee_resolution, env = method_env, name = qualified, ident_offset = qcall_field_off, implicit_receiver = true, errors = errors)
+              if bound_method is None {
+                record_method_receiver(capture = capture, off = qcall_field_off, qualified = qualified, method = method)
+              }
             } else if ((find_typedef(defs = defs, name = type_prefix) is Some(_)) || is_known_builtin_receiver_prefix(type_prefix)) && (receiver_struct_field_type(defs = defs, recv = resolved, field = method) is None) {
               // #3838: a known receiver with neither this method nor a field
               // of this name is refused below with the edit (`no method`). It
@@ -2365,8 +2381,8 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
               Array::push(errors, value = dot_call_builtin_receiver_message(env = env, type_prefix = type_prefix, method = method, qualified = qualified) + off_marker_len(off = qcall_field_off, len = String::length(method)))
               (tab_call_ty(tytab = tytab, call_off = call_off, ty = CtUnknown, capture = capture, lane = lane), s1, c1)
             } else {
-              let direct_ret = direct_call_return(env = env, name = qualified, callee_off = 0 - 1)
-              let method_binding = env_lookup(env = env, name = qualified)
+              let direct_ret = direct_call_return(env = method_env, name = qualified, callee_off = 0 - 1)
+              let method_binding = env_lookup(env = method_env, name = qualified)
               let method_ty = match method_binding {
                 Some(t) => {
                   let (ti0, c20, method_bounds) = instantiate(ty = t, c = c1)
@@ -2438,8 +2454,8 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                 }
                 check_retaining_write_in_region(name = qualified, operation = method_operation, args = region_args, env = env, defs = defs, s = s2, c = c2, errors = errors, ce = check_plain)
                 // #3343: a function stored in a field is checked below.
-                match env_lookup(env = env, name = qualified) {
-                  Some(_) => retention_check_named_call_in_region(name = qualified, name_off = qcall_field_off, call_key = call_off, span_len = String::length(method), args = region_args, env = env, defs = defs, s = s2, c = c2, errors = errors, check_child = check_child),
+                match method_binding {
+                  Some(_) => retention_check_named_call_in_region(name = qualified, name_off = qcall_field_off, call_key = call_off, span_len = String::length(method), args = region_args, env = method_env, defs = defs, s = s2, c = c2, errors = errors, check_child = check_child),
                   None => ()
                 }
               } else ()
@@ -2636,6 +2652,10 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                         // covers genuinely LOCAL user types.
                         if no_field && local_user_ty && !has_method_binding {
                           Array::push(errors, value = dot_call_no_method_message(env = env, type_prefix = type_prefix, method = method, qualified = qualified) + off_marker_len(off = qcall_field_off, len = String::length(method)))
+                        }
+                        match bound_method_missing_message(receiver = resolved, method = method, s = s1) {
+                          Some(message) => Array::push(errors, value = message + off_marker_len(off = qcall_field_off, len = String::length(method))),
+                          None => ()
                         }
                         if late_receiver >= 0 {
                           // #4037: typed by a fresh variable, so what the
@@ -2972,19 +2992,5 @@ fn refuse_unreadable_callback_row(targs: Array[Type], op_qname: String, op_off: 
       true
     },
     None => false
-  }
-}
-
-/// #3547: is `callback` a lambda literal whose first (accumulator) parameter
-/// carries no annotation?
-fn fold_acc_unannotated(_ callback: Expr) -> Bool {
-  match callback {
-    EFn(_, _, params, _, _, _) => if Array::length(params) >= 1 {
-      let (_, ann) = Array::get(params, at = 0)
-      ann is None
-    } else {
-      false
-    },
-    _ => false
   }
 }

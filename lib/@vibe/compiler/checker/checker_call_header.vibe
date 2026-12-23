@@ -19,7 +19,8 @@ import @vibe/compiler/core {
   env_lookup_binding,
   param_names_prefix,
   record_alias_target,
-  resolve_builtin
+  resolve_builtin,
+  trait_operation_param_is_generated
 }
 
 import @vibe/core {
@@ -241,6 +242,12 @@ export fn checker_header_name_is_positional(_ raw: String) -> Bool {
   String::starts_with(raw, prefix = "_ ")
 }
 
+/// The header names of the declaration `name` whose parameters are spelled
+/// `raw`: a `_` slot reads `"_ " + name`.
+export fn checker_declared_header_names(name: String, raw: Array[String]) -> Array[String] {
+  positional_header_names(name = name, raw = raw)
+}
+
 fn positional_header_names(name: String, raw: Array[String]) -> Array[String] {
   if Array::length(positional_slots) == 0 {
     return raw
@@ -351,8 +358,8 @@ export fn checker_call_header_is_declaration(env: TypeEnv, name: String) -> Bool
 
 /// A `Trait::op` wrapper the trait-namespace derivation synthesized: its body
 /// forwards to the implementation through a call at the derivation's
-/// synthetic offset (-2). The trait's signature names no parameter, so every
-/// slot of the wrapper is positional (`Mappable::map(xs, f)`).
+/// synthetic offset (-2). A parameter the trait names keeps that name as its
+/// label (#4249); one it does not is positional (`Mappable::map(xs, f)`).
 fn synthesized_trait_operation(_ value: Expr) -> Bool {
   match value {
     EFn(_, _, _, _, _, body) => match body {
@@ -372,7 +379,11 @@ fn bind_call_header(env: TypeEnv, name: String, ty: Type, value: Expr, declarati
       }
       let names = if declaration && synthesized_trait_operation(value) {
         for raw in raw_names {
-          "_ " + raw
+          if trait_operation_param_is_generated(raw) {
+            "_ " + raw
+          } else {
+            raw
+          }
         }
       } else if declaration {
         positional_header_names(name = name, raw = raw_names)

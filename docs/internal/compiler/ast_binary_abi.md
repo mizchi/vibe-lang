@@ -35,14 +35,19 @@ be added, removed or renamed without this document following it.
 ```
 +----------------+------------------+----------------+
 | magic (4B)     | version (varint) | module body    |
-| "vAST"         | = 6              |                |
+| "vAST"         | = 7              |                |
 +----------------+------------------+----------------+
 ```
 
 Magic: ASCII `'v' 'A' 'S' 'T'` (`0x76 0x41 0x53 0x54`). Followed by a
-varint version number; this document defines **version 6**. The
+varint version number; this document defines **version 7**. The
 deserializer rejects any other magic or any version it doesn't
 recognize.
+
+**v6 -> v7**: each `STrait` method row appends its parameter labels as an
+`array<string>` (#4249): `"a"` for a labeled parameter, `"a?"` for an optional
+one, `"_ a"` for a positional one, and `"_"` for a parameter the trait does not
+name. The deserializer rejects v6, whose traits carried no labels.
 
 **v5 -> v6**: `EForIn` appends the byte offset of the `for` keyword as an
 `svarint` (#4156), with `-1` for synthesized loops. The deserializer rejects v5.
@@ -273,7 +278,7 @@ ImportItem : opt<ImportKind>(kind) string(name) optstr(alias)
 | 0x04 | `SSuberror(Bool, String, Array[(String, Array[TypeExpr])])` | `bool(exported) string(name) array<(string, array<TypeExpr>)>(ctors)` |
 | 0x05 | `SStruct(Bool, String, Array[(String, TypeExpr)], Array[String], Array[String], Array[String])` | `bool(exported) string(name) array<(string, TypeExpr)>(fields) array<string>(derives) array<string>(mut_fields) array<string>(type_params)` |
 | 0x06 | `STypeAlias(Bool, String, Array[String], TypeExpr)` | `bool(exported) string(name) array<string>(type_params) TypeExpr(target)` |
-| 0x07 | `STrait(Bool, String, Array[String], Array[(String, Array[TypeExpr], TypeExpr)], Array[(String, Array[String], Array[(String, Array[String])])], Array[String])` | `bool(exported) string(name) array<string>(supers) array<(string, array<TypeExpr>, TypeExpr)>(methods) array<(string, array<string>, array<(string, array<string>)>)>(method_generics) array<string>(header_params)` |
+| 0x07 | `STrait(Bool, String, Array[String], Array[(String, Array[TypeExpr], TypeExpr)], Array[(String, Array[String], Array[(String, Array[String])], Array[String])], Array[String])` | `bool(exported) string(name) array<string>(supers) array<(string, array<TypeExpr>, TypeExpr)>(methods) array<(string, array<string>, array<(string, array<string>)>, array<string>(param_labels))>(method_generics) array<string>(header_params)` |
 | 0x08 | `SImpl(Array[String], Array[(String, Array[String])], String, TypeExpr)` | `array<string>(type_params) array<(string, array<string>)>(bounds) string(trait_name) TypeExpr(target)` |
 | 0x09 | `SExternLet(String, TypeExpr)` | `string(name) TypeExpr(ty)` |
 | 0x0A | `SImport(String, Array[ImportItem])` | `string(source) array<ImportItem>(items)` |

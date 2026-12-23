@@ -1757,56 +1757,56 @@ export fn resolve_trait_method_ident(name: String, env: TypeEnv, defs: Array[Typ
     None
   } else {
     let head = String::substring(name, start = 0, end = idx)
-    let method = String::substring(name, start = idx + 2, end = String::length(name))
     match env_lookup(env = env, name = head) {
-      Some(head_ty) => match head_ty {
-        CtVar(vid) => {
-          let bounds = subst_bounds_for(s = s, id = vid)
-          let self_ty = CtVar(vid)
-          let mut result = None
-          let mut bi = 0
-          while bi < Array::length(bounds) {
-            let pending = match result {
-              None => true,
-              _ => false
-            }
-            if pending {
-              let trait_key = Array::get(bounds, at = bi)
-              let trait_name = trait_ref_name(trait_key)
-              let trait_args = trait_ref_args(trait_key)
-              match trait_method_sig_binders_deep(env = env, trait_name = trait_name, method_name = method) {
-                Some(sig) => {
-                  // #1512: the trait header's params and the method's own
-                  // generics are binders, so they must shadow `defs` —
-                  // otherwise `import { Hue as T }` captures the `T` of
-                  // `trait Boxed[T] { unwrap(Self) -> T }`.
-                  let (params_te, ret_te, binders) = sig
-                  let param_names = trait_bound_param_names(binders = binders, count = Array::length(trait_args))
-                  let trait_params = match trait_decl_params(env = env, name = trait_key) {
-                    Some(ps) => ps,
-                    None => array_empty()
-                  }
-                  let resolved_trait_args = resolve_trait_bound_args(args = trait_args, env = env, defs = defs, self_ty = self_ty, params = trait_params)
-                  let resolved_params = for pte in params_te {
-                    relax_unknown_named(ty = subst_type_params(ty = subst_self_in_type(ty = resolve_type_expr_shadowed(te = pte, defs = defs, shadow = binders), self_ty = self_ty), params = param_names, args = resolved_trait_args), defs = defs)
-                  }
-                  let resolved_ret = relax_unknown_named(ty = subst_type_params(ty = subst_self_in_type(ty = resolve_type_expr_shadowed(te = ret_te, defs = defs, shadow = binders), self_ty = self_ty), params = param_names, args = resolved_trait_args), defs = defs)
-                  result = Some(CtFn(resolved_params, resolved_ret, None))
-                },
-                None => ()
-              }
-            } else {
-              ()
-            }
-            bi = bi + 1
-          }
-          result
-        },
-        _ => None
-      },
-      None => None
+      Some(CtVar(vid)) => resolve_bound_method(vid = vid, method = String::substring(name, start = idx + 2, end = String::length(name)), env = env, defs = defs, s = s),
+      _ => None
     }
   }
+}
+
+/// The signature a bound of the type parameter `vid` gives `method`, with
+/// `Self` read as the parameter; None when no bound declares it.
+export fn resolve_bound_method(vid: Int, method: String, env: TypeEnv, defs: Array[TypeDef], s: Subst) -> Option[Type] {
+  let bounds = subst_bounds_for(s = s, id = vid)
+  let self_ty = CtVar(vid)
+  let mut result = None
+  let mut bi = 0
+  while bi < Array::length(bounds) {
+    let pending = match result {
+      None => true,
+      _ => false
+    }
+    if pending {
+      let trait_key = Array::get(bounds, at = bi)
+      let trait_name = trait_ref_name(trait_key)
+      let trait_args = trait_ref_args(trait_key)
+      match trait_method_sig_binders_deep(env = env, trait_name = trait_name, method_name = method) {
+        Some(sig) => {
+          // #1512: the trait header's params and the method's own
+          // generics are binders, so they must shadow `defs` —
+          // otherwise `import { Hue as T }` captures the `T` of
+          // `trait Boxed[T] { unwrap(Self) -> T }`.
+          let (params_te, ret_te, binders) = sig
+          let param_names = trait_bound_param_names(binders = binders, count = Array::length(trait_args))
+          let trait_params = match trait_decl_params(env = env, name = trait_key) {
+            Some(ps) => ps,
+            None => array_empty()
+          }
+          let resolved_trait_args = resolve_trait_bound_args(args = trait_args, env = env, defs = defs, self_ty = self_ty, params = trait_params)
+          let resolved_params = for pte in params_te {
+            relax_unknown_named(ty = subst_type_params(ty = subst_self_in_type(ty = resolve_type_expr_shadowed(te = pte, defs = defs, shadow = binders), self_ty = self_ty), params = param_names, args = resolved_trait_args), defs = defs)
+          }
+          let resolved_ret = relax_unknown_named(ty = subst_type_params(ty = subst_self_in_type(ty = resolve_type_expr_shadowed(te = ret_te, defs = defs, shadow = binders), self_ty = self_ty), params = param_names, args = resolved_trait_args), defs = defs)
+          result = Some(CtFn(resolved_params, resolved_ret, None))
+        },
+        None => ()
+      }
+    } else {
+      ()
+    }
+    bi = bi + 1
+  }
+  result
 }
 
 /// Resolve a qualified constructor reference `Enum::Variant` (e.g. `Color::Red`,

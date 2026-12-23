@@ -13,6 +13,7 @@ import ./intern.vibe {
 }
 
 import ./parser_base.vibe {
+  arm_lambda_positional,
   collect_effect_names,
   collect_import_path,
   disarm_lambda_positional,
@@ -52,6 +53,7 @@ import ./parser_base.vibe {
   peek,
   peek_is_allows,
   positional_params_mark,
+  record_positional_params,
   record_test_effect_row,
   reset_pattern_refs,
   restore_pattern_refs,
@@ -803,7 +805,11 @@ fn parse_impl_methods(tokens: Array[Token], starts: Array[Int], pos: Int, simpl:
             done = true
           },
           TIdent(mname) => {
+            // ADR-0120 D6 (#4249): an impl method is a declaration, so its
+            // parameters take `_ x: T` where the trait method's do.
+            arm_lambda_positional()
             let (efn_written, p2) = parse_impl_in_source(tokens = tokens, starts = method_starts, pos = p + 1, mode = 0, context = context, printed_formals = printed_formals)
+            let positional_slots = disarm_lambda_positional()
             // #3573: `Self` in the method's signature is the impl's target.
             let efn = match source_expr(efn_written) {
               EFn(mtp, mtb, mparams, mret, meff, mbody) => if impl_self_spellable(impl_tparams = impl_tparams, target = impl_target, method_tparams = mtp) {
@@ -834,6 +840,11 @@ fn parse_impl_methods(tokens: Array[Token], starts: Array[Int], pos: Int, simpl:
               efn
             }
             let qname = impl_method_binding_name(tparams = impl_tparams, trait_name = impl_trait, target = impl_target, method = mname)
+            if Array::length(positional_slots) > 0 {
+              record_positional_params(name = qname, slots = positional_slots)
+            } else {
+              ()
+            }
             ArrayBuilder::push(out, value = SLet(false, true, qname, None, efn2))
             p = match peek(tokens = tokens, pos = p2) {
               TSemicolon => p2 + 1,

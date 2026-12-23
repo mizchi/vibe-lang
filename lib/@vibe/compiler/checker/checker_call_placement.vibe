@@ -32,7 +32,8 @@ import @vibe/compiler/core {
   canonical_builtin_name,
   env_lookup,
   env_lookup_binding,
-  is_stdin_provider_import_value
+  is_stdin_provider_import_value,
+  trait_operation_param_is_generated
 }
 
 import @vibe/compiler/checker/builtin_sigs {
@@ -705,6 +706,12 @@ fn placement_check_builtin(name: String, written_len: Int, offset: Int, args: Ar
   }
 }
 
+/// Is `raw` the header slot of a trait method's parameter the trait does not
+/// name (`bound_method_call_env`, a `Trait::operation` wrapper)?
+fn placement_param_is_nameless(_ raw: String) -> Bool {
+  raw == "_ _" || checker_header_name_is_positional(raw) && trait_operation_param_is_generated(String::substring(raw, start = 2, end = String::length(raw)))
+}
+
 fn placement_check_declared(name: String, offset: Int, args: Array[Expr], names: Array[String], slots: Option[Array[Int]], defaults: Option[Array[Bool]], declaration: Bool, errors: Array[String]) -> Unit {
   if placement_plain_at_positional_slots(args = args, names = names) {
     ()
@@ -744,7 +751,9 @@ fn placement_check_declared(name: String, offset: Int, args: Array[Expr], names:
         }
         match slots {
           Some(_) => (),
-          None => if found < 0 {
+          None => if found < 0 && ai < Array::length(names) && placement_param_is_nameless(Array::get(names, at = ai)) {
+            Array::push(errors, value = "argument " + __to_string(ai + 1) + " of " + name + " is positional (the trait does not name the parameter): remove `" + label + " = `, or name the parameter in the trait" + marker)
+          } else if found < 0 {
             Array::push(errors, value = "unknown labeled argument `" + label + "` for " + name + marker)
           } else if ai != found {
             Array::push(errors, value = "labeled argument `" + label + "` for " + name + " is out of declared parameter order" + marker)
