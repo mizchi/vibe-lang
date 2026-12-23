@@ -27,6 +27,10 @@ import ./checker_int32.vibe {
   int32_literal_adapt
 }
 
+import ./checker_builtin_arg_head_rest.vibe {
+  inst_struct_field_ty
+}
+
 import ./checker_expr_capture_helpers.vibe {
   struct_literal_typedef
 }
@@ -188,13 +192,20 @@ export fn seed_array_callback_elem(arg: Expr, recv_ty: Type, s: Subst) -> Unit {
 /// #4053: a lambda literal given for a named struct's function-typed field
 /// (`H::{ f: (k) -> k + 1 }`) starts with its parameters, and an `Int32` /
 /// `UInt32` result, at the field's declared types, as an argument does at its
-/// parameter's (`seed_lambda_fn`).
+/// parameter's (`seed_lambda_fn`). A parameter whose type names a type formal of
+/// the struct is not seeded: the literal's fields say what the formal stands for,
+/// after they are checked.
 export fn seed_struct_field_lambda(defs: Array[TypeDef], struct_name: String, field: String, value: Expr, s: Subst) -> Unit {
   if struct_name != "" && (value is EFn(_, _, _, _, _, _)) {
     match struct_literal_typedef(defs = defs, name = struct_name) {
-      Some(TDStruct(_, dfields, _, _)) => for df in dfields {
-        let (dn, dty) = df
+      Some(TDStruct(_, dfields, _, formals)) => for df in dfields {
+        let (dn, declared) = df
         if dn == field {
+          // An open variable in place of each formal: no parameter that holds
+          // one is seeded (`lambda_seed_type`).
+          let dty = inst_struct_field_ty(ft = declared, tparams = formals, targs = for _formal in formals {
+            CtVar(-1)
+          })
           // An unchecked `return` leaves the parameters unseeded but for a
           // function-typed one, as for an element callback, unless the
           // field's result is an `Int32` / `UInt32`: that result seed checks

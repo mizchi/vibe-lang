@@ -131,6 +131,152 @@ test "a binding, a field and a parameter that hold the closure" {
   assert_eq(sum_indexed(source()), 4)
 }
 
+// The loop variable has the closure's element type. It had none, so each use of
+// it below was lowered for a value nothing is known about: a `Float64` printed
+// its address, and two equal ones compared `false`.
+fn halves(_ n: Int) -> () -> Option[Float64] {
+  let mut i = 0
+  () -> {
+    i = i + 1
+    if i > n {
+      None
+    } else {
+      Some(1.5)
+    }
+  }
+}
+
+fn points() -> () -> Option[Point] {
+  let mut i = 0
+  () -> {
+    i = i + 1
+    if i > 2 {
+      None
+    } else {
+      Some(Point::{ x: i, name: "p\{i}" })
+    }
+  }
+}
+
+struct Point {
+  x: Int;
+  name: String
+} derive (Eq, Show)
+
+type MaybeHalf = Option[Float64]
+
+fn render_halves(_ pull: () -> Option[Float64]) -> String {
+  let mut out = ""
+  for x in pull {
+    out = out + "\{x} \{x == 1.5} \{x + 1.0};"
+  }
+  out
+}
+
+fn render_named(_ pull: () -> MaybeHalf) -> String {
+  let mut out = ""
+  for x in pull {
+    out = out + "\{x};"
+  }
+  out
+}
+
+fn collect[T](_ pull: () -> Option[T]) -> Array[T] {
+  let out: Array[T] = []
+  for x in pull {
+    Array::push(out, value = x)
+  }
+  out
+}
+
+test "the loop variable has the element type" {
+  assert_eq(render_halves(halves(2)), "1.5 true 2.5;1.5 true 2.5;")
+  assert_eq(render_named(halves(1)), "1.5;")
+  assert_eq(collect(halves(2)), [1.5, 1.5])
+  let mut out = ""
+  for p in points() {
+    if p == Point::{ x: 2, name: "p2" } {
+      out = out + p.name
+    } else {
+      out = out + "-"
+    }
+  }
+  assert_eq(out, "-p2")
+}
+
+// The checker's answer was filed under the iterand's own offset, which an
+// element, an `if` and a lambda do not have.
+fn sum_either(_ first: Bool) -> Int {
+  let mut t = 0
+  for x in if first {
+    source()
+  } else {
+    () -> None
+  } {
+    t = t + x
+  }
+  t
+}
+
+test "an iterand of any form that is a closure" {
+  let pulls = [source(), source()]
+  let mut a = 0
+  for x in pulls[1] {
+    a = a + x
+  }
+  let pull = source()
+  let mut b = 0
+  for x in () -> pull() {
+    b = b + x
+  }
+  assert_eq((a, b), (6, 6))
+  assert_eq((sum_either(true), sum_either(false)), (6, 0))
+}
+
+// Driving the closure performs its row.
+fn failing(_ n: Int) -> () -> Option[Int] with Exception {
+  let mut i = 0
+  () -> {
+    i = i + 1
+    if i > n {
+      throw("stopped at \{i}")
+    } else {
+      Some(i)
+    }
+  }
+}
+
+fn sum_failing(_ pull: () -> Option[Int] with Exception) -> Int with Exception {
+  let mut t = 0
+  for x in pull {
+    t = t + x
+  }
+  t
+}
+
+fn sum_open(_ pull: () -> Option[Int] with e) -> Int with e {
+  let mut t = 0
+  for x in pull {
+    t = t + x
+  }
+  t
+}
+
+test "a closure that throws ends the loop at the handler" {
+  let mut seen = 0
+  let direct = handle {
+    for x in failing(2) {
+      seen = seen + x
+    }
+    "none"
+  } with { Exception::Throw(m) => m }
+  let through = handle {
+    "\{sum_failing(failing(3))}"
+  } with { Exception::Throw(m) => m }
+  assert_eq((direct, seen, through), ("stopped at 3", 3, "stopped at 4"))
+  assert_eq(sum_open(source()), 6)
+}
+
 test "an array whose name hides a pull source is still an array" {
   let source = [1, 2, 3]
   let mut t = 0

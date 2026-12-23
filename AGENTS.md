@@ -388,14 +388,21 @@ reader of the table for a called name asks through `called_fn_fact`: a
 parameter `make: () -> Option[Int]` is not typed by `fn make() -> Array[Int]`.
 What the local itself says takes its place: the function an alias holds
 (`let make = src`), and the result a binding, a parameter or a lambda declares
-for it. Whether a `for` iterand is a pull closure is the checker's answer
-(`typed_forin_fn_verdict`), not its syntax: `for x in pull` over a name looped
-over the closure's address. A lambda parameter the call expects to be a pure
+for it. A type formal hides an alias of its spelling there
+(`callable_result_type`). Whether a `for` iterand is a pull closure is the
+checker's answer (`typed_forin_fn_verdict`), not its syntax: `for x in pull`
+over a name looped over the closure's address. It is filed under the loop's own
+offset (`typed_forin_row_offset`), because an iterand such as `pulls[0]` or
+`maps[0]` has none. The checker types the loop variable from the closure's
+`Option[T]` (`for_pull_element`) and charges the closure's row to the enclosing
+function. A lambda parameter the call expects to be a pure
 function is checked at that type (`lambda_seed_type`, #4276), because a call
 of an open one has no type to file. Pinned by
 `fixtures/shadowed_binding_types_test.vibe`,
 `fixtures/shadowed_function_types_test.vibe`,
 `fixtures/for_pull_closure_binding_test.vibe`,
+`fixtures/for_in_map_keys_test.vibe`,
+`fixtures/eq_formal_alias_name_test.vibe`,
 `fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 

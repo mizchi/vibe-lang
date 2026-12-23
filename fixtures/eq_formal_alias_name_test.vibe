@@ -1,0 +1,47 @@
+// #4265: a type parameter hides an alias of the same name. The result a function
+// parameter declares (`make: () -> T`) was read through the alias, so `make() ==
+// make()` compared an `Int` where the caller's `T` is a `String` or a `Float64`.
+type T = Int
+
+type Make = () -> T
+
+type MakeOf[A] = () -> A
+
+fn same[T: Eq](_ make: () -> T) -> Bool {
+  make() == make()
+}
+
+fn same_option[T: Eq](_ make: () -> Option[T]) -> Bool {
+  make() == make()
+}
+
+fn same_applied[T: Eq](_ make: MakeOf[T], _ value: T) -> Bool {
+  make() == value
+}
+
+fn plain(_ make: Make) -> Bool {
+  make() == 3
+}
+
+test "the parameter answers, not the alias" {
+  assert_eq(same(() -> Float64 {
+    1.5
+  }), true)
+  assert_eq(same(() -> String {
+    "a\{1}"
+  }), true)
+  assert_eq(same_option(() -> Option[Float64] {
+    Some(1.5)
+  }), true)
+  assert_eq(same_applied(() -> Float64 {
+    1.5
+  }, 1.5), true)
+  assert_eq(same_applied(() -> Float64 {
+    1.5
+  }, 2.5), false)
+}
+
+test "the alias answers where no parameter hides it" {
+  assert_eq(plain(() -> 3), true)
+  assert_eq(plain(() -> 4), false)
+}

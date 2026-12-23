@@ -234,8 +234,7 @@ fn fn_return_is_future(fn_returns: Array[(String, String)], fname: String) -> Bo
 /// before this classification was shared.
 ///
 /// #4265: this reads syntax, so it is asked only where the checker filed no
-/// answer for the iterand (`dtd_forin_verdict`): a lane that passes no rows, or
-/// a lambda literal, which has no offset. A binding that holds a function
+/// answer for the iterand (`dtd_forin_verdict`): a lane that passes no rows. A binding that holds a function
 /// (`eq_fn_result_of_name`) is one, and a call through a local answers for the
 /// function the local holds, never for the one its name hides.
 fn iterand_spells_pull_source(inner: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
@@ -243,7 +242,7 @@ fn iterand_spells_pull_source(inner: Expr, var_types: Array[(String, String)], f
     EFn(_, _, _, _, _, _) => true,
     EIdent(n, _) => !(eq_fn_result_of_name(var_types = var_types, n = n) is None),
     ECall(EIdent(fname, _), _, _, _) => match eq_fn_result_of_name(var_types = var_types, n = fname) {
-      Some(result) => !(callable_result_type(result) is None),
+      Some(result) => !(callable_result_type(t = result, formals = []) is None),
       None => match called_fn_name(name = fname, var_types = var_types) {
         Some(f) => fn_return_is_fn_type(fn_returns = fn_returns, fname = f),
         None => false
@@ -256,8 +255,8 @@ fn iterand_spells_pull_source(inner: Expr, var_types: Array[(String, String)], f
 /// Is the iterand `iter` a function, whose loop calls it? The checker's answer
 /// where there is one; `riter` is the rewritten iterand, whose syntax answers
 /// otherwise.
-fn iterand_is_pull_source(iter: Expr, riter: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
-  let verdict = dtd_forin_verdict(iter)
+fn iterand_is_pull_source(iter: Expr, riter: Expr, for_off: Int, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+  let verdict = dtd_forin_verdict(iter = iter, for_off = for_off)
   if String::length(verdict) == 0 || verdict == typed_index_open_verdict() {
     iterand_spells_pull_source(inner = riter, var_types = var_types, fn_returns = fn_returns)
   } else {
@@ -306,7 +305,7 @@ fn resolve_for_type_alias(tn: String, struct_sets: Array[(String, Array[String])
 /// call_indirect an array pointer. The pull loop fires only on a POSITIVE
 /// function-shaped classification.
 export fn classify_trait_free_for_loop(name: String, idx: Option[String], iter: Expr, riter: Expr, rbody: Expr, for_off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
-  if iterand_is_pull_source(iter = iter, riter = riter, var_types = var_types, fn_returns = fn_returns) {
+  if iterand_is_pull_source(iter = iter, riter = riter, for_off = for_off, var_types = var_types, fn_returns = fn_returns) {
     build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
   } else match for_iterand_type_name(iter = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(tn) => if tn == "HostStream" {
@@ -402,7 +401,7 @@ fn for_iterand_off_marker(_ iter: Expr) -> String {
 /// trap. So this strictly turns a trap into a working loop (#827's own
 /// reasoning, now applied to the single surface).
 export fn classify_sync_for_loop(name: String, idx: Option[String], iter: Expr, riter: Expr, rbody: Expr, for_off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
-  if iterand_is_pull_source(iter = iter, riter = riter, var_types = var_types, fn_returns = fn_returns) {
+  if iterand_is_pull_source(iter = iter, riter = riter, for_off = for_off, var_types = var_types, fn_returns = fn_returns) {
     build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
   } else match for_iterand_type_name(iter = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(tn) => if is_residual_eager_for_type(tn) {

@@ -1319,8 +1319,10 @@ mid gate 40e3); the opt-in wasm-gc backend still builds the array.
 
 **A `for` over a pull closure calls it until it answers `None`**, however the
 closure is reached: a call that returns one (`for x in source()`), a name, a
-parameter, a field (`fixtures/for_pull_closure_binding_test.vibe`). A function
-that takes parameters, or answers a scalar such as `Int`, is not one, and
+parameter, a field, an element (`fixtures/for_pull_closure_binding_test.vibe`).
+The loop variable has the `T` of the closure's `Option[T]`, and the loop
+performs the closure's effect row, as a written call does. A function that takes
+parameters, or answers anything but an `Option`, is not a pull closure, and
 `vibe check` refuses the loop.
 
 `for` が body の値を `Array` に集めるのは Array/String など builtin の

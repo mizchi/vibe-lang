@@ -41,7 +41,7 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./formal_scope.vibe {
-  formals_contain_source_name, is_marked_formal_name, is_scalar_type_name, mark_formal_name
+  is_scalar_type_name, mark_formal_name, mark_formal_names, rename_type_names, unmark_formal_name
 }
 
 import ./type_names.vibe {
@@ -49,7 +49,7 @@ import ./type_names.vibe {
 }
 
 import ./state.vibe {
-  dtd_eq_enum_decls, dtd_scope_formals, dtd_struct_field_decls, scope_formal_mark_prefix
+  dtd_eq_enum_decls, dtd_scope_formals, dtd_struct_field_decls
 }
 
 import ./utilities.vibe {
@@ -89,32 +89,8 @@ fn unknown_marker() -> String {
   "?EqUnknown"
 }
 
-fn unmark_formal(_ n: String) -> String {
-  if is_marked_formal_name(n) {
-    String::substring(n, start = String::length(scope_formal_mark_prefix), end = String::length(n))
-  } else {
-    n
-  }
-}
-
-fn rename_type_names(t: TypeExpr, rename: (String) -> String) -> TypeExpr {
-  match t {
-    TyName(n) => TyName(rename(n)),
-    TyApp(h, args) => TyApp(rename(h), for a in args {
-      rename_type_names(t = a, rename = rename)
-    }),
-    TyTuple(items) => TyTuple(for x in items {
-      rename_type_names(t = x, rename = rename)
-    }),
-    TyFn(ps, r, eff) => TyFn(for p in ps {
-      rename_type_names(t = p, rename = rename)
-    }, rename_type_names(t = r, rename = rename), eff),
-    TyUnit => TyUnit
-  }
-}
-
 fn unmark_formals(_ t: TypeExpr) -> TypeExpr {
-  rename_type_names(t = t, rename = unmark_formal)
+  rename_type_names(t = t, rename = unmark_formal_name)
 }
 
 /// A parameter's annotation with its aliases expanded and the callee's own
@@ -122,13 +98,7 @@ fn unmark_formals(_ t: TypeExpr) -> TypeExpr {
 /// marked before the expansion; a name that only an alias's target spells is
 /// the top level's and stays as it is.
 fn carrier_annotation(ann: TypeExpr, type_params: Array[String]) -> TypeExpr {
-  eq_expand_alias_ty(rename_type_names(t = ann, rename = (n) -> {
-    if formals_contain_source_name(formals = type_params, n = n) {
-      mark_formal_name(n)
-    } else {
-      n
-    }
-  }))
+  eq_expand_alias_ty(mark_formal_names(t = ann, formals = type_params))
 }
 
 fn ty_mentions_name(t: TypeExpr, name: String) -> Bool {

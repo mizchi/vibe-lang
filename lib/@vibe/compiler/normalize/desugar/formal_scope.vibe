@@ -116,6 +116,44 @@ fn subst_formals_ty(ty: TypeExpr, formals: Array[String]) -> TypeExpr {
   }
 }
 
+/// The source spelling of a formal `mark_formal_name` marked; any other name
+/// is itself.
+export fn unmark_formal_name(_ n: String) -> String {
+  if is_marked_formal_name(n) {
+    String::substring(n, start = String::length(scope_formal_mark_prefix), end = String::length(n))
+  } else {
+    n
+  }
+}
+
+/// `t` with every type name in it, applied heads included, given by `rename`.
+export fn rename_type_names(t: TypeExpr, rename: (String) -> String) -> TypeExpr {
+  match t {
+    TyName(n) => TyName(rename(n)),
+    TyApp(h, args) => TyApp(rename(h), for a in args {
+      rename_type_names(t = a, rename = rename)
+    }),
+    TyTuple(items) => TyTuple(for x in items {
+      rename_type_names(t = x, rename = rename)
+    }),
+    TyFn(ps, r, eff) => TyFn(for p in ps {
+      rename_type_names(t = p, rename = rename)
+    }, rename_type_names(t = r, rename = rename), eff),
+    TyUnit => TyUnit
+  }
+}
+
+/// `t` with the names in `formals` marked, inside function types too.
+export fn mark_formal_names(t: TypeExpr, formals: Array[String]) -> TypeExpr {
+  rename_type_names(t = t, rename = (n) -> {
+    if formals_contain_source_name(formals = formals, n = n) {
+      mark_formal_name(n)
+    } else {
+      n
+    }
+  })
+}
+
 export fn formals_contain_source_name(formals: Array[String], n: String) -> Bool {
   let mut i = 0
   let mut found = false

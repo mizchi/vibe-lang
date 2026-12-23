@@ -107,7 +107,7 @@ import @vibe/compiler/core {
   subst_bounds_for,
   type_name_has_iterator_impl,
   type_to_string,
-  typed_lowering_arg_offset,
+  typed_forin_row_offset,
   unify
 }
 
@@ -307,6 +307,7 @@ import ./checker_merge_capture_provenance.vibe {
   formal_shadow,
   marker_default_dispatch_error,
   merge_capture_provenance,
+  record_call_callee_type,
   record_local_let_rec_type,
   record_local_let_type,
   reset_eq_formal_vars,
@@ -357,6 +358,26 @@ fn for_iterand_is_scalar(_ t: Type) -> Bool {
     CtUnit => true,
     CtChar => true,
     _ => false
+  }
+}
+
+/// What a `for` over a closure binds: the `T` of the `Option[T]` the closure
+/// answers, with a result still open made an `Option`. None when the loop
+/// cannot drive it: it takes parameters, or answers anything else.
+fn for_pull_element(params: Array[Type], result: Type, s: Subst, c: Int) -> Option[(Type, Subst, Int)] {
+  if Array::length(params) > 0 {
+    None
+  } else match subst_apply(s = s, ty = result) {
+    CtOption(elem) => Some((elem, s, c)),
+    CtUnknown => Some((CtUnknown, s, c)),
+    CtVar(id) => {
+      let (elem, nc) = fresh_var(c)
+      match unify(a = CtVar(id), b = CtOption(elem), s = s) {
+        Some(ns) => Some((elem, ns, nc)),
+        None => None
+      }
+    },
+    _ => None
   }
 }
 
@@ -2019,8 +2040,7 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
       // #3148: file the iterand for the trait-dictionary pass, which lowers a
       // Map iterand to its keys and refuses one whose type never resolves --
       // the loop reads its value as an Array, so a Map (or a value that may
-      // be one) iterated zero times. Keyed like a render argument, by the
-      // iterand's own offset. A type VARIABLE iterand is bound to `Array[_]`,
+      // be one) iterated zero times. A type VARIABLE iterand is bound to `Array[_]`,
       // the way an Array builtin binds its argument (#3006 / #3145): an
       // unannotated lambda parameter used as an iterand is then an Array to
       // its callers, and a Map argument is a type error at the call. A
@@ -2034,7 +2054,7 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
       }
       // A formal the body already bound to an Array is filed from its raw
       // type, whose variable chain still names it (#3156 review).
-      record_receiver_kind(capture = capture, bracket_off = typed_lowering_arg_offset(iterable), recv_ty = if forin_formal {
+      record_receiver_kind(capture = capture, bracket_off = typed_forin_row_offset(for_off = for_off, iter = iterable), recv_ty = if forin_formal {
         subst_apply(s = s1a, ty = it)
       } else {
         it
@@ -2162,42 +2182,51 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
         },
         None => ()
       }
-      let (et, c1b) = match it_resolved {
-        CtArray(elem) => (elem, c1),
+      let (et, s1b, c1b) = match it_resolved {
+        CtArray(elem) => (elem, s1, c1),
         CtNamed(nm, args) => if Array::length(args) > 0 {
-          (Array::get(args, at = 0), c1)
+          (Array::get(args, at = 0), s1, c1)
         } else if nm == "HostStream" {
           // #1341: `for b in <host stream>` reads bytes (spec §3.18), so the
           // loop variable is Int, not a fresh variable. Before the host stream
           // got its own nominal type it shared `Stream[Int]` with the eager
           // array-backed stream and this loop silently iterated the 2-word
           // `[state, handle]` cell.
-          (CtInt, c1)
+          (CtInt, s1, c1)
         } else if nm == "ByteStream" {
-          (CtInt, c1)
+          (CtInt, s1, c1)
         } else if type_name_has_iterator_impl(env = env, type_name = nm) {
-          fresh_var(c1)
-        } else (CtUnknown, c1),
+          let (elem, c2) = fresh_var(c1)
+          (elem, s1, c2)
+        } else (CtUnknown, s1, c1),
         CtStruct(nm) => if type_name_has_iterator_impl(env = env, type_name = nm) {
-          fresh_var(c1)
-        } else (CtUnknown, c1),
+          let (elem, c2) = fresh_var(c1)
+          (elem, s1, c2)
+        } else (CtUnknown, s1, c1),
+        CtFn(params, result, _) => {
+          // Driving the closure performs its row, as calling it does.
+          record_call_callee_type(call_off = for_off, callee = EIdent("for", -1), ty = it_resolved)
+          match for_pull_element(params = params, result = result, s = s1, c = c1) {
+            Some(pulled) => pulled,
+            // The loop would call it, and read a value that is not an
+            // `Option` as one.
+            None => {
+              Array::push(errors, value = String::concat("for loop requires an iterable (Array or iterator): call the function to loop over what it returns, or use one of type `() -> Option[T]`", off_marker(railway_expr_off(iterable))))
+              (CtUnknown, s1, c1)
+            }
+          }
+        },
         other => {
           // `for x in 5` over a primitive scalar can never be an iterable and
           // was accepted silently. Only flag the unambiguously non-iterable
           // primitives — a struct/named type may have an Iterator impl in
           // another module (see above), so those stay tolerated.
-          // So is a function the loop cannot call as a pull source: one that
-          // takes parameters, or answers a scalar. It ran no iteration.
-          let flag = match other {
-            CtFn(params, result, _) => Array::length(params) > 0 || for_iterand_is_scalar(result),
-            _ => for_iterand_is_scalar(other)
-          }
-          if flag {
-            Array::push(errors, value = "for loop requires an iterable (Array or iterator)")
+          if for_iterand_is_scalar(other) {
+            Array::push(errors, value = String::concat("for loop requires an iterable (Array or iterator)", off_marker(railway_expr_off(iterable))))
           } else {
             ()
           }
-          (CtUnknown, c1)
+          (CtUnknown, s1, c1)
         }
       }
       let env2 = region_for_binder_bind(env = env_bind(env = env, name = name, ty = et), name = name, iterable = iterable, iter_ty = it_resolved, scope = env, defs = defs)
@@ -2205,7 +2234,7 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
         Some(index_name) => env_bind(env = env2, name = index_name, ty = CtInt),
         None => env2
       }
-      let (bt, s2, c2) = check_expr_capture(expr = body, env = env_bind(env = env3, name = "__in_loop__", ty = CtUnit), defs = defs, s = s1, c = c1b, errors = errors, tytab = tytab, capture = capture, lane = lane)
+      let (bt, s2, c2) = check_expr_capture(expr = body, env = env_bind(env = env3, name = "__in_loop__", ty = CtUnit), defs = defs, s = s1b, c = c1b, errors = errors, tytab = tytab, capture = capture, lane = lane)
       (CtArray(bt), s2, c2)
     },
     // #897: `mod.x` against a qualified-import namespace (`import ... as mod
