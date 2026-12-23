@@ -35,9 +35,15 @@ import ./utilities.vibe {
 /// In place, over the whole program. `entry_name` is the artifact's entry
 /// (`__no_entry__` on the unit-test lane, which has only test blocks).
 export fn intercept_handled_host_calls_everywhere(stmts: Array[Stmt], entry_name: String) -> Unit {
-  dhhc_note_shadowed_names(stmts)
   let named: Array[String] = []
   ihc_arm_ops_stmts(stmts = stmts, out = named)
+  let _rewrote = ihc_intercept_named(stmts = stmts, entry_name = entry_name, named = named)
+}
+
+/// The interception for the operations `named` by the program's handler arms:
+/// whether it rewrote `stmts`.
+fn ihc_intercept_named(stmts: Array[Stmt], entry_name: String, named: Array[String]) -> Bool {
+  dhhc_note_shadowed_names(stmts)
   let ops: Array[String] = []
   let mut i = 0
   while i < Array::length(named) {
@@ -50,13 +56,14 @@ export fn intercept_handled_host_calls_everywhere(stmts: Array[Stmt], entry_name
     i = i + 1
   }
   if Array::length(ops) == 0 {
-    ()
+    false
   } else {
     let mut s = 0
     while s < Array::length(stmts) {
       Array::set(stmts, at = s, value = ihc_rewrite_stmt(stmt = Array::get(stmts, at = s), ops = ops))
       s = s + 1
     }
+    true
   }
 }
 
@@ -121,10 +128,20 @@ fn ihc_rewrite_stmt(stmt: Stmt, ops: Array[String]) -> Stmt {
 export fn wrap_entry_host_provider(stmts: Array[Stmt], entry_name: String) -> Unit {
   // The provider is what makes the callee interception sound: every direct
   // call it turns into a perform is caught here when no user handler is.
-  intercept_handled_host_calls_everywhere(stmts = stmts, entry_name = entry_name)
   let performed: Array[(String, Int)] = []
   let handled: Array[(String, Int)] = []
   ehp_collect_stmts(stmts = stmts, performed = performed, handled = handled)
+  let named: Array[String] = []
+  for row in handled {
+    let (op, _) = row
+    Array::push(named, value = op)
+  }
+  if ihc_intercept_named(stmts = stmts, entry_name = entry_name, named = named) {
+    // The rewrite adds performs: collect again.
+    Array::truncate(performed, length = 0)
+    Array::truncate(handled, length = 0)
+    ehp_collect_stmts(stmts = stmts, performed = performed, handled = handled)
+  }
   if Array::length(performed) == 0 {
     ()
   } else {

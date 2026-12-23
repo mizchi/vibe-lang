@@ -374,9 +374,11 @@ fn hoa_no_hit(_ hit: Option[(Expr, Int)]) -> Bool {
   }
 }
 
-/// The refusal for the first `handle` whose arm expansion exceeds
-/// hoa_copy_limit, located at that `handle`; None when every arm stays within it.
-fn hoa_copy_refusal(stmts: Array[Stmt], with_binders: Bool) -> Option[String] {
+/// Whether any expression needs the split, and the refusal for the first
+/// `handle` whose arm expansion exceeds hoa_copy_limit, located at that
+/// `handle`; None when every arm stays within it.
+fn hoa_copy_refusal(stmts: Array[Stmt], with_binders: Bool) -> (Bool, Option[String]) {
+  let mut needed = false
   let exprs: Array[Expr] = []
   hoa_stmt_exprs_into(stmts = stmts, out = exprs)
   let mut refusal: Option[String] = None
@@ -386,6 +388,7 @@ fn hoa_copy_refusal(stmts: Array[Stmt], with_binders: Bool) -> Option[String] {
     match refusal {
       Some(_) => (),
       None => if hoa_needs_split(expr = expr, with_binders = with_binders) {
+        needed = true
         match hoa_over_limit(expr = expr, copies = 1, with_binders = with_binders) {
           Some((site, copies)) => {
             let off = hoa_first_offset(site)
@@ -404,7 +407,7 @@ fn hoa_copy_refusal(stmts: Array[Stmt], with_binders: Bool) -> Option[String] {
     }
     i = i + 1
   }
-  refusal
+  (needed, refusal)
 }
 
 //# Group stamps
@@ -491,8 +494,9 @@ export fn split_handler_or_arms(stmts: Array[Stmt], with_binders: Bool) -> Unit 
     ()
   }
   match hoa_copy_refusal(stmts = stmts, with_binders = with_binders) {
-    Some(refusal) => throw(refusal),
-    None => {
+    (_, Some(refusal)) => throw(refusal),
+    (false, None) => (),
+    (true, None) => {
       let _changed = hoa_split_stmts(stmts = stmts, with_binders = with_binders)
     }
   }

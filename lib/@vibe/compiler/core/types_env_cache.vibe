@@ -26,10 +26,12 @@ import ./env_name_index.vibe {
   env_name_index_at,
   env_name_index_find,
   env_name_index_has_tail_names,
+  env_name_index_is_sorted,
   env_name_index_length,
   env_name_index_miss_is_final,
   env_name_index_new,
   env_name_index_note_tail_binding,
+  env_name_index_of_sorted,
   env_name_index_with_tail_names
 }
 
@@ -905,9 +907,9 @@ fn env_cache_extended(_ env: TypeEnv) -> Option[TypeEnv] {
       EnvMutCell(_, _, rest) => cur = rest,
       EnvCached(index, rows, rest) => {
         done = true
-        if env_name_index_has_tail_names(index) && env_name_index_length(index) >= 1024 {
+        if env_name_index_has_tail_names(index) && env_name_index_is_sorted(index) && env_name_index_length(index) >= 1024 {
           env_collect_tucked(index = index, tail = rest, seen = seen, names = names, bindings = bindings)
-          out = Some(env_merge_rows(index = index, rows = rows, names = names, bindings = bindings, seen = seen, rest = env_without_complete_prefix(env)))
+          out = Some(env_merge_rows(index = index, rows = rows, names = names, bindings = bindings, rest = env_without_complete_prefix(env)))
         }
       },
       EnvEmpty => done = true,
@@ -952,42 +954,48 @@ fn env_collect_tucked(index: EnvNameIndex, tail: TypeEnv, seen: MutMap[String, I
   }
 }
 
-/// The rows of a snapshot with `names` (each once, all in `seen`) replacing or
-/// joining its own, in name order.
-fn env_merge_rows(index: EnvNameIndex, rows: Array[EnvValueBinding], names: Array[String], bindings: Array[EnvValueBinding], seen: MutMap[String, Int], rest: TypeEnv) -> TypeEnv {
-  let perm = sort_perm_by_names(names)
+/// The rows of a snapshot with `names` (each once) replacing or joining its
+/// own, in name order.
+fn env_merge_rows(index: EnvNameIndex, rows: Array[EnvValueBinding], names: Array[String], bindings: Array[EnvValueBinding], rest: TypeEnv) -> TypeEnv {
   let total = env_name_index_length(index)
   let merged_names: Array[String] = Array::with_capacity(total + Array::length(names))
   let merged_rows: Array[EnvValueBinding] = Array::with_capacity(total + Array::length(names))
-  let mut next = 0
   let mut row = 0
-  while row < total {
-    let name = env_name_index_at(index = index, row = row)
-    let mut before = next < Array::length(perm)
-    while before {
-      let at = Array::get(perm, at = next)
-      if str_lt(a = Array::get(names, at = at), b = name) {
-        Array::push(merged_names, value = Array::get(names, at = at))
-        Array::push(merged_rows, value = Array::get(bindings, at = at))
-        next = next + 1
-        before = next < Array::length(perm)
-      } else {
-        before = false
-      }
-    }
-    if !MutMap::has(seen, k = name) {
-      Array::push(merged_names, value = name)
+  for at in sort_perm_by_names(names) {
+    let name = Array::get(names, at = at)
+    let slot = env_name_index_lower_bound(index = index, name = name, from = row)
+    while row < slot {
+      Array::push(merged_names, value = env_name_index_at(index = index, row = row))
       Array::push(merged_rows, value = Array::get(rows, at = row))
+      row = row + 1
     }
+    Array::push(merged_names, value = name)
+    Array::push(merged_rows, value = Array::get(bindings, at = at))
+    while row < total && String::equals(env_name_index_at(index = index, row = row), name) {
+      row = row + 1
+    }
+  }
+  while row < total {
+    Array::push(merged_names, value = env_name_index_at(index = index, row = row))
+    Array::push(merged_rows, value = Array::get(rows, at = row))
     row = row + 1
   }
-  while next < Array::length(perm) {
-    let at = Array::get(perm, at = next)
-    Array::push(merged_names, value = Array::get(names, at = at))
-    Array::push(merged_rows, value = Array::get(bindings, at = at))
-    next = next + 1
+  EnvCached(env_name_index_of_sorted(merged_names), merged_rows, rest)
+}
+
+/// The first row at or after `from` whose name is not below `name`.
+fn env_name_index_lower_bound(index: EnvNameIndex, name: String, from: Int) -> Int {
+  let mut lo = from
+  let mut hi = env_name_index_length(index)
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    if str_lt(a = env_name_index_at(index = index, row = mid), b = name) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
   }
-  env_cached(names = merged_names, bindings = merged_rows, rest = rest)
+  lo
 }
 
 /// Bring the complete snapshot under a prefix of rebinds back to the head,
