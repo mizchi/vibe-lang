@@ -14,6 +14,7 @@
 // itself after the abort never runs; it is an expression of the right type
 // whatever the function returns.
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 
 export const ENTRY = "cli_main_bootstrap";
 export const REFUSAL = "the bootstrap compiler leaves out the unused function ";
@@ -168,4 +169,4 @@ function main([command, ...args]) {
   }
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${fs.realpathSync(process.argv[1])}`).href) main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) main(process.argv.slice(2));

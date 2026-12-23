@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { REFUSAL, apply, readList, refusing, unusedList } from "./bootstrap_unused.mjs";
 
@@ -44,4 +48,19 @@ test("the list has the unused functions a used one calls, not what only they cal
 test("one run that enters a function keeps it", () => {
   const runs = [{ missed_fns: ["top", "below"] }, { missed_fns: ["below"] }];
   assert.deepEqual(unusedList(program, 300, runs).names, ["below"]);
+});
+
+test("the command runs from a checkout whose path a URL would read as syntax", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bootstrap #1 %20 "));
+  try {
+    const at = (name) => path.join(dir, name);
+    fs.copyFileSync(new URL("./bootstrap_unused.mjs", import.meta.url), at("tool.mjs"));
+    fs.writeFileSync(at("list"), "a\n");
+    fs.writeFileSync(at("source"), "let a = () -> Int { 1 }");
+    const run = spawnSync(process.execPath, [at("tool.mjs"), "apply", at("list"), at("source"), at("out")], { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(at("out"), "utf8"), refusing("let a = () -> Int { 1 }"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
