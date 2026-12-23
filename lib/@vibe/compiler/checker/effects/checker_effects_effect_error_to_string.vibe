@@ -47,9 +47,12 @@ import ./checker_effects_decl_authorizes_effect.vibe {
 import ./checker_effects_mutability_expr_into.vibe {
   AfeLocals,
   EffectError,
+  afe_al_bind,
+  afe_al_mask,
   afe_builtin_async_iter_head,
   afe_builtin_async_iter_import_names,
   afe_is_async_iter_publication_name,
+  afe_metadata_from,
   afe_origin_is_builtin_async_iter,
   append_eff_errs,
   effect_param_base_name,
@@ -725,13 +728,13 @@ fn afe_lookup_local(locals: AfeLocals, name: String) -> Option[String] {
       AlNil => {
         go = false
       },
-      AlBind(n, h, rest) => if n == name {
+      AlBind(n, h, rest, _) => if n == name {
         found = Some(h)
         go = false
       } else {
         cur = rest
       },
-      AlMask(n, rest) => if n == name {
+      AlMask(n, rest, _) => if n == name {
         go = false
       } else {
         cur = rest
@@ -752,13 +755,13 @@ export fn afe_binds_local(locals: AfeLocals, name: String) -> Bool {
       AlNil => {
         go = false
       },
-      AlBind(n, _, rest) => if n == name {
+      AlBind(n, _, rest, _) => if n == name {
         found = true
         go = false
       } else {
         cur = rest
       },
-      AlMask(n, rest) => if n == name {
+      AlMask(n, rest, _) => if n == name {
         found = true
         go = false
       } else {
@@ -771,8 +774,8 @@ export fn afe_binds_local(locals: AfeLocals, name: String) -> Bool {
 
 export fn afe_bind_local(locals: AfeLocals, name: String, head: Option[String]) -> AfeLocals {
   match head {
-    Some(h) => AlBind(name, h, locals),
-    None => AlMask(name, locals)
+    Some(h) => afe_al_bind(name = name, head = h, rest = locals),
+    None => afe_al_mask(name = name, rest = locals)
   }
 }
 
@@ -882,24 +885,24 @@ fn afe_metadata_key_bit(key: String, name: String, wanted: Int) -> Int {
 // reusing a recorded key when an actual head must be hidden. This bounds the
 // new masks to six even across repeated same-named bindings.
 fn afe_mask_metadata(locals: AfeLocals, name: String, wanted: Int) -> AfeLocals {
-  let mut cur = locals
+  let mut cur = afe_metadata_from(locals)
   let mut out = locals
   let mut seen = 0
   let mut done = false
   while !done && (seen&wanted) != wanted {
     match cur {
       AlNil => done = true,
-      AlBind(key, _, rest) => {
+      AlBind(key, _, _, below) => {
         let bit = afe_metadata_key_bit(key = key, name = name, wanted = wanted)
         if bit != 0 && (seen&bit) == 0 {
-          out = AlMask(key, out)
+          out = afe_al_mask(name = key, rest = out)
           seen = seen|bit
         } else ()
-        cur = rest
+        cur = below
       },
-      AlMask(key, rest) => {
+      AlMask(key, _, below) => {
         seen = seen|afe_metadata_key_bit(key = key, name = name, wanted = wanted)
-        cur = rest
+        cur = below
       }
     }
   }
@@ -1387,7 +1390,7 @@ fn afe_fn_return_head(val: Expr, env: TypeEnv) -> Option[String] {
 
 fn afe_bind_local_fn_return(locals: AfeLocals, name: String, val: Expr, env: TypeEnv) -> AfeLocals {
   match afe_fn_return_head(val = val, env = env) {
-    Some(head) => AlBind(afe_local_fn_return_key(name), head, locals),
+    Some(head) => afe_al_bind(name = afe_local_fn_return_key(name), head = head, rest = locals),
     None => afe_mask_metadata(locals = locals, name = name, wanted = 32)
   }
 }

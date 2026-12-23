@@ -338,10 +338,39 @@ export fn append_eff_errs(dst: Array[EffectError], src: Array[EffectError]) -> U
 /// A cons list, so binding is O(1) and shares the outer scope; the array this
 /// replaced was copied on every bind (five copies per `let`). `AlMask(n, ..)`
 /// is a binding of `n` with no known head: it hides an outer `n`.
+///
+/// The last field is the nearest entry below with a metadata key (`__..`), so
+/// a walk that only wants those does not visit every local of the function.
+/// `afe_al_bind` / `afe_al_mask` fill it in.
 export enum AfeLocals {
   AlNil;
-  AlBind(String, String, AfeLocals);
-  AlMask(String, AfeLocals)
+  AlBind(String, String, AfeLocals, AfeLocals);
+  AlMask(String, AfeLocals, AfeLocals)
+}
+
+/// `locals` from its nearest metadata entry on.
+export fn afe_metadata_from(_ locals: AfeLocals) -> AfeLocals {
+  match locals {
+    AlNil => AlNil,
+    AlBind(key, _, _, below) => if String::starts_with(key, prefix = "__") {
+      locals
+    } else {
+      below
+    },
+    AlMask(key, _, below) => if String::starts_with(key, prefix = "__") {
+      locals
+    } else {
+      below
+    }
+  }
+}
+
+export fn afe_al_bind(name: String, head: String, rest: AfeLocals) -> AfeLocals {
+  AlBind(name, head, rest, afe_metadata_from(rest))
+}
+
+export fn afe_al_mask(name: String, rest: AfeLocals) -> AfeLocals {
+  AlMask(name, rest, afe_metadata_from(rest))
 }
 
 export fn afe_no_locals() -> AfeLocals {
