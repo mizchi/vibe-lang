@@ -136,3 +136,58 @@ test "a value whose every branch is one variable is typed as it" {
   let mixed = "fn f(c: Char, n: Int, b: Bool) -> String {\n  let d = if b {\n    Char::to_int(c)\n  } else {\n    n\n  }\n  \"\\{d}\"\n}\n"
   inspect(String::contains(desugared(mixed), needle = "Char::to_int(d)"), content = "false")
 }
+
+/// `f` compares two strings bound by `match`; `a` and `b` name the binders,
+/// and `head` declares what else the program holds.
+fn arm_compares(head: String, a: String, b: String) -> String {
+  String::join([
+    head,
+    "fn f(p: String, q: String) -> Bool {\n  match p {\n    ",
+    a,
+    " => match q {\n      ",
+    b,
+    " => ",
+    a,
+    " < ",
+    b,
+    "\n    }\n  }\n}\n"
+  ], sep = "")
+}
+
+test "a match binder is a String where its scrutinee is, whatever its name" {
+  // An untyped `<` on two strings compares their addresses (#2128).
+  let kinded = "trait Tag[F[_]] {\n  tag(F[Int]) -> Int\n}\n\nimpl Tag for Option {\n  tag(xs: Option[Int]) -> Int {\n    1\n  }\n}\n\nfn tag_of[F[_]: Tag](x: F[Int]) -> Int {\n  F::tag(x)\n}\n\n"
+  for head in ["", kinded] {
+    let own = desugared(arm_compares(head = head, a = "p", b = "q"))
+    let renamed = desugared(arm_compares(head = head, a = "x", b = "y"))
+    inspect(String::contains(own, needle = "str_lex_diff(p, q)"), content = "true")
+    inspect(String::contains(renamed, needle = "str_lex_diff(x, y)"), content = "true")
+  }
+  ()
+}
+
+/// `f` loops over a call of `callee`, bound by `binding` from a function that
+/// returns a pull closure.
+fn loops_over(binding: String, callee: String) -> String {
+  String::join([
+    "fn source() -> () -> Option[Int] {\n  () -> None\n}\n\nfn f() -> Int {\n  let mut t = 0\n  ",
+    binding,
+    "\n  for x in ",
+    callee,
+    "() {\n    t = t + x\n  }\n  t\n}\n"
+  ], sep = "")
+}
+
+test "#4265: a call through an alias of a pull source is one with no row" {
+  for case in [
+    ("()", "source"),
+    ("let source = source", "source"),
+    ("let make = source", "make"),
+    ("let make: () -> () -> Option[Int] = source", "make")
+  ] {
+    let (binding, callee) = case
+    inspect(String::contains(desugared(loops_over(binding = binding, callee = callee)), needle = "for x in"), content = "false")
+  }
+  let arrays = "let source = () -> [1, 2]"
+  inspect(String::contains(desugared(loops_over(binding = arrays, callee = "source")), needle = "for x in"), content = "true")
+}

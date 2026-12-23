@@ -21,7 +21,7 @@ import ./constructor_environments.vibe {
 }
 
 import ./env_keys.vibe {
-  array_elem_key_prefix, constructor_mask_key_prefix, lookup_var_type_keyed, shape_key_prefix
+  array_elem_key_prefix, constructor_mask_key_prefix, fn_alias_key_prefix, lookup_var_type_keyed, shape_key_prefix
 }
 
 import ./equality_registry.vibe {
@@ -278,20 +278,35 @@ export fn constructor_binding_is_masked(var_types: Array[(String, String)], name
   }
 }
 
-/// What the program's function table records under `key` about the function a
-/// call to `name` reaches. Nothing when a local binding hides that function
-/// (`hidden_fn_masks_into`): `fn make() -> Array[Int]` says nothing about a
-/// parameter `make: () -> Option[Int]`. A read of the table for a name the
-/// program wrote at a call goes through here, or asks
+/// The function of the program a call to `name` reaches: `name` itself unless a
+/// local binding hides it (`hidden_fn_masks_into`), or the function a local is
+/// another name of (`alias_rows_into`). `fn make() -> Array[Int]` says nothing
+/// about a parameter `make: () -> Option[Int]`, and everything about
+/// `let mk = make` or `let make = make`. A read of the program's table for a
+/// name the program wrote at a call goes through here, or asks
 /// `constructor_binding_is_masked` itself (#4265).
-export fn called_fn_fact(name: String, key: String, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
-  match fn_return_type(fn_returns = fn_returns, fname = key) {
-    Some(fact) => if constructor_binding_is_masked(var_types = var_types, name = name) {
+export fn called_fn_name(name: String, var_types: Array[(String, String)]) -> Option[String] {
+  match lookup_var_type_keyed(var_types = var_types, prefix = fn_alias_key_prefix(), name = name) {
+    Some(target) => Some(target),
+    None => if constructor_binding_is_masked(var_types = var_types, name = name) {
       None
     } else {
-      Some(fact)
-    },
-    None => None
+      Some(name)
+    }
+  }
+}
+
+/// What the program's function table records under `key_of(f)` about the
+/// function `f` a call to `name` reaches (`called_fn_name`).
+export fn called_fn_fact(name: String, key_of: (String) -> String, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
+  let own = fn_return_type(fn_returns = fn_returns, fname = key_of(name))
+  if !(own is None) && !constructor_binding_is_masked(var_types = var_types, name = name) {
+    own
+  } else {
+    match lookup_var_type_keyed(var_types = var_types, prefix = fn_alias_key_prefix(), name = name) {
+      Some(target) => fn_return_type(fn_returns = fn_returns, fname = key_of(target)),
+      None => None
+    }
   }
 }
 

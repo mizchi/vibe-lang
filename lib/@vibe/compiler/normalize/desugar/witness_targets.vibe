@@ -52,6 +52,10 @@ import ./equality_aliases.vibe {
   eq_expand_alias_ty
 }
 
+import ./equality_shape_queries.vibe {
+  eq_fn_result_of_name
+}
+
 import ./state.vibe {
   dtd_eq_generic_structs, dtd_eq_injected
 }
@@ -219,13 +223,16 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
       },
       ECall(EIdent(name, _), args, _, _) => match generic_call_target(name = name, args = args, structs = struct_sets, vars = var_types, returns = fn_returns) {
         Some(target) => Some(target),
-        None => match called_fn_fact(name = name, key = impl_target_fn_key(name), var_types = var_types, fn_returns = fn_returns) {
-          Some(key) => impl_target_from_key(key),
-          None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-            Some(head) => Some(TyName(head)),
-            None => None
+        None => match eq_fn_result_of_name(var_types = var_types, n = name) {
+          Some(result) => Some(result),
+          None => match called_fn_fact(name = name, key_of = impl_target_fn_key, var_types = var_types, fn_returns = fn_returns) {
+            Some(key) => impl_target_from_key(key),
+            None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+              Some(head) => Some(TyName(head)),
+              None => None
+            }
           }
-        },
+        }
       },
       _ => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         Some(head) => Some(TyName(head)),
@@ -736,7 +743,7 @@ export fn dtd_scalar_float_show_witness(cname: String, m: String, sigs: Array[(S
 fn generic_call_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
   let marker = match lookup_var_type_keyed(var_types = vars, prefix = lamret_key_prefix(), name = name) {
     Some(local) => local,
-    None => match called_fn_fact(name = name, key = dtd_interp_fn_lamret_key(name), var_types = vars, fn_returns = returns) {
+    None => match called_fn_fact(name = name, key_of = dtd_interp_fn_lamret_key, var_types = vars, fn_returns = returns) {
       Some(top) => top,
       None => ""
     }

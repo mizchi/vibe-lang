@@ -1,0 +1,142 @@
+// #4265: `for x in source()` calls a pull closure (`() -> Option[T]`) until it
+// answers `None`. The lowering chose that loop from the iterand's syntax, so a
+// closure reached any other way -- a binding, a parameter, a field, a call
+// through a local -- was looped over as an array: the sum below was an address.
+// The checker files what the iterand is, and the loop follows it.
+fn source() -> () -> Option[Int] {
+  let mut n = 4
+  () -> {
+    n = n - 1
+    if n > 0 {
+      Some(n)
+    } else {
+      None
+    }
+  }
+}
+
+type Pull = () -> Option[Int]
+
+struct Holder {
+  pull: () -> Option[Int]
+}
+
+fn sum_pull(_ pull: () -> Option[Int]) -> Int {
+  let mut t = 0
+  for x in pull {
+    t = t + x
+  }
+  t
+}
+
+fn sum_alias(_ pull: Pull) -> Int {
+  let mut t = 0
+  for x in pull {
+    t = t + x
+  }
+  t
+}
+
+fn sum_made(_ make: () -> () -> Option[Int]) -> Int {
+  let mut t = 0
+  for x in make() {
+    t = t + x
+  }
+  t
+}
+
+fn sum_hidden(_ source: () -> () -> Option[Int]) -> Int {
+  let mut t = 0
+  for x in source() {
+    t = t + x
+  }
+  t
+}
+
+fn sum_indexed(_ pull: () -> Option[Int]) -> Int {
+  let mut t = 0
+  for i, x in pull {
+    t = t + i * x
+  }
+  t
+}
+
+fn sum_array(_ xs: Array[Int]) -> Int {
+  let mut t = 0
+  for x in xs {
+    t = t + x
+  }
+  t
+}
+
+test "a call of a top-level function" {
+  let mut t = 0
+  for x in source() {
+    t = t + x
+  }
+  assert_eq(t, 6)
+}
+
+test "a call through a local that holds the function" {
+  let make = source
+  let source = source
+  let written: () -> () -> Option[Int] = source
+  let mut a = 0
+  for x in make() {
+    a = a + x
+  }
+  let mut b = 0
+  for x in source() {
+    b = b + x
+  }
+  let mut c = 0
+  for x in written() {
+    c = c + x
+  }
+  assert_eq((a, b, c), (6, 6, 6))
+}
+
+test "a call through a local lambda" {
+  let make = () -> source()
+  let written = () -> () -> Option[Int] {
+    source()
+  }
+  let mut a = 0
+  for x in make() {
+    a = a + x
+  }
+  let mut b = 0
+  for x in written() {
+    b = b + x
+  }
+  assert_eq((a, b), (6, 6))
+}
+
+test "a binding, a field and a parameter that hold the closure" {
+  let pull = source()
+  let mut a = 0
+  for x in pull {
+    a = a + x
+  }
+  let holder = Holder::{ pull: source() }
+  let mut b = 0
+  for x in holder.pull {
+    b = b + x
+  }
+  assert_eq((a, b), (6, 6))
+  assert_eq(sum_pull(source()), 6)
+  assert_eq(sum_alias(source()), 6)
+  assert_eq(sum_made(source), 6)
+  assert_eq(sum_hidden(source), 6)
+  assert_eq(sum_indexed(source()), 4)
+}
+
+test "an array whose name hides a pull source is still an array" {
+  let source = [1, 2, 3]
+  let mut t = 0
+  for x in source {
+    t = t + x
+  }
+  assert_eq(t, 6)
+  assert_eq(sum_array([1, 2, 3]), 6)
+}

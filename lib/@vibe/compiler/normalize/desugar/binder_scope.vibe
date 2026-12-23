@@ -20,9 +20,11 @@ import ./env_keys.vibe {
   eq_fn_result_key_prefix,
   eq_formal_shape_key_prefix,
   eq_shape_key_prefix,
+  fn_alias_key_prefix,
   impl_target_var_key_prefix,
   lamret_key_prefix,
   local_fn_return_key_prefix,
+  lookup_var_type_keyed,
   shape_key_prefix,
   tuple_shape_key_prefix
 }
@@ -43,7 +45,7 @@ fn row_is_shadowed(key: String, names: Array[String], dollar_names: Array[String
     let name = Array::get(names, at = i)
     // Every shadowed spelling ends with the name.
     if String::ends_with(key, suffix = name) {
-      hit = key == name || env_key_is(key = key, prefix = shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_formal_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_fn_result_key_prefix(), name = name) || env_key_is(key = key, prefix = constructor_head_key_prefix(), name = name) || env_key_is(key = key, prefix = constructor_mask_key_prefix(), name = name) || env_key_is(key = key, prefix = lamret_key_prefix(), name = name) || env_key_is(key = key, prefix = local_fn_return_key_prefix(), name = name) || env_key_is(key = key, prefix = tuple_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = array_elem_key_prefix(), name = name) || env_key_is(key = key, prefix = impl_target_var_key_prefix(), name = name) || (String::starts_with(key, prefix = "__ctorpay") && String::ends_with(key, suffix = Array::get(dollar_names, at = i)))
+      hit = key == name || env_key_is(key = key, prefix = shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_formal_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_fn_result_key_prefix(), name = name) || env_key_is(key = key, prefix = fn_alias_key_prefix(), name = name) || env_key_is(key = key, prefix = constructor_head_key_prefix(), name = name) || env_key_is(key = key, prefix = constructor_mask_key_prefix(), name = name) || env_key_is(key = key, prefix = lamret_key_prefix(), name = name) || env_key_is(key = key, prefix = local_fn_return_key_prefix(), name = name) || env_key_is(key = key, prefix = tuple_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = array_elem_key_prefix(), name = name) || env_key_is(key = key, prefix = impl_target_var_key_prefix(), name = name) || (String::starts_with(key, prefix = "__ctorpay") && String::ends_with(key, suffix = Array::get(dollar_names, at = i)))
     } else {
       ()
     }
@@ -119,7 +121,11 @@ export fn mask_shadowed_names(base: Array[(String, String)], names: Array[String
 /// answers is left alone. Without this an alias knew only what a value's own
 /// syntax tells: `x: Option[T]` records its payload's type, `let y = x` did
 /// not, and `"\{y}"` printed the payload's address.
-export fn alias_rows_into(rows: Array[(String, String)], name: String, source: String, env: Array[(String, String)]) -> Unit {
+///
+/// A `source` that is a function of the program has no row in `env`: the
+/// binding records whose name it is, and `called_fn_fact` reads the program's
+/// table through it.
+export fn alias_rows_into(rows: Array[(String, String)], name: String, source: String, env: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
   let names = [source]
   let dollar_names = dollar_spellings(names)
   let own = Array::length(rows)
@@ -137,6 +143,11 @@ export fn alias_rows_into(rows: Array[(String, String)], name: String, source: S
       ()
     }
     b = b + 1
+  }
+  if fn_exists(fn_returns = fn_returns, fname = source) && (lookup_var_type_keyed(var_types = env, prefix = constructor_mask_key_prefix(), name = source) is None) {
+    Array::push(rows, value = (String::concat(fn_alias_key_prefix(), name), source))
+  } else {
+    ()
   }
 }
 

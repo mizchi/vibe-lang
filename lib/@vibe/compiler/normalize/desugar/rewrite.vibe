@@ -1353,7 +1353,12 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // (`pass(Pt::{ x: 1 })` answers `T`) -- takes the checker's row, which
         // has the call site's instantiation.
         let head_leaked = dtd_head_is_leaked_formal(generic_head)
-        let leaked_row = if head_leaked && !String::starts_with(generic_syn_sh, prefix = "{g:") {
+        // #4272: so does an argument with no head at all, for a plain nominal
+        // only: `"\{g()}"` through a local `g` that returns a struct printed
+        // the struct's address. A composite row answers in
+        // `dtd_unnamed_head_row`.
+        let headless = String::length(generic_head) == 0
+        let leaked_row = if (head_leaked || headless) && !String::starts_with(generic_syn_sh, prefix = "{g:") {
           dtd_typed_render_raw_shape_for(Array::get(args, at = 0))
         } else {
           ""
@@ -1380,7 +1385,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // #3084: the row names a plain nominal (`Pt`, a non-generic enum):
         // its renderer, as if the value had been annotated. A `derive (Show)`
         // generic named without its arguments is refused below.
-        let leaked_nominal = if head_leaked && String::length(interp_shape(leaked_row)) == 0 && dtd_row_is_bare_nominal(leaked_row) {
+        let leaked_nominal = if (head_leaked || headless) && String::length(interp_shape(leaked_row)) == 0 && dtd_row_is_bare_nominal(leaked_row) {
           leaked_row
         } else {
           ""

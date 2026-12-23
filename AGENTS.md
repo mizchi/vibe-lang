@@ -386,8 +386,17 @@ value whose every branch is `x`) knows everything `x` is known as, through
 environment, so `binder_scope` also marks a name that hides a function, and a
 reader of the table for a called name asks through `called_fn_fact`: a
 parameter `make: () -> Option[Int]` is not typed by `fn make() -> Array[Int]`.
-Pinned by `fixtures/shadowed_binding_types_test.vibe`,
-`fixtures/shadowed_function_types_test.vibe` and
+What the local itself says takes its place: the function an alias holds
+(`let make = src`), and the result a binding, a parameter or a lambda declares
+for it. Whether a `for` iterand is a pull closure is the checker's answer
+(`typed_forin_fn_verdict`), not its syntax: `for x in pull` over a name looped
+over the closure's address. A lambda parameter the call expects to be a pure
+function is checked at that type (`lambda_seed_type`, #4276), because a call
+of an open one has no type to file. Pinned by
+`fixtures/shadowed_binding_types_test.vibe`,
+`fixtures/shadowed_function_types_test.vibe`,
+`fixtures/for_pull_closure_binding_test.vibe`,
+`fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 
 **The bound itself is required** (#2474): `==` / `!=`

@@ -1317,6 +1317,12 @@ type error (`expected (), got Array[()]`), so end that body with `()`. Measured
 on the default linear backend (bump and RC; `fixtures/for_discard_no_alloc_test.vibe`,
 mid gate 40e3); the opt-in wasm-gc backend still builds the array.
 
+**A `for` over a pull closure calls it until it answers `None`**, however the
+closure is reached: a call that returns one (`for x in source()`), a name, a
+parameter, a field (`fixtures/for_pull_closure_binding_test.vibe`). A function
+that takes parameters, or answers a scalar such as `Int`, is not one, and
+`vibe check` refuses the loop.
+
 `for` が body の値を `Array` に集めるのは Array/String など builtin の
 collection iterand だけ。pull closure・trait iterator・HostStream などの
 非Array iterator は statement-shaped loop なので、値位置 (`let xs = for ...`)

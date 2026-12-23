@@ -100,6 +100,7 @@ import @vibe/compiler/core {
   typed_f32_negation_verdict,
   typed_f32_row_head,
   typed_float_operand_row_head,
+  typed_forin_fn_verdict,
   typed_forin_row_head,
   typed_index_map_verdict,
   typed_index_open_verdict,
@@ -1387,7 +1388,9 @@ fn add32_call_rows(checked: CheckedProgram, capture: TypedOccurrenceRoleLaneCapt
 /// variable -- an unresolved inference variable or an erased type parameter,
 /// either of which may be a Map at run time -- `typed_index_seq_verdict()` for
 /// any other settled type, which is array indexing whatever it turns out to
-/// be (#2501), and "" for a bare `CtUnknown` that is not open. Follows the
+/// be (#2501) -- a function without parameters answers
+/// `typed_forin_fn_verdict()`, which only a `for` iterand keeps (#4265) -- and
+/// "" for a bare `CtUnknown` that is not open. Follows the
 /// variable chain only (the `subst_resolves_to_double` cost contract): the
 /// head decides.
 fn index_receiver_verdict(checked: CheckedProgram, ty: Type, unknown_is_open: Bool) -> String {
@@ -1420,6 +1423,14 @@ fn index_receiver_verdict(checked: CheckedProgram, ty: Type, unknown_is_open: Bo
         done = true
       },
       CtForAll(_, _, _) => {
+        done = true
+      },
+      CtFn(params, _, _) => {
+        verdict = if Array::length(params) == 0 {
+          typed_forin_fn_verdict()
+        } else {
+          typed_index_seq_verdict()
+        }
         done = true
       },
       CtApplied(head, _) => match head {
@@ -1648,6 +1659,11 @@ export fn int32_arith_rows_from_capture(_ capture: TypedOccurrenceRoleLaneCaptur
   (offs, keys)
 }
 
+/// A settled answer that is neither a Map nor open.
+fn receiver_is_settled_apart(_ verdict: String) -> Bool {
+  verdict == typed_index_seq_verdict() || verdict == typed_forin_fn_verdict()
+}
+
 fn receiver_rows_from_capture(checked: CheckedProgram, capture: TypedOccurrenceRoleLaneCapture, forin: Bool) -> (Array[Int], Array[String]) {
   let offs: Array[Int] = []
   let verdicts: Array[String] = []
@@ -1681,7 +1697,12 @@ fn receiver_rows_from_capture(checked: CheckedProgram, capture: TypedOccurrenceR
           _ => typed_index_open_verdict()
         }
       } else {
-        let rv = index_receiver_verdict(checked = checked, ty = Array::get(capture.binop_types, at = i), unknown_is_open = kind == 4)
+        let answer = index_receiver_verdict(checked = checked, ty = Array::get(capture.binop_types, at = i), unknown_is_open = kind == 4)
+        let rv = if !forin && answer == typed_forin_fn_verdict() {
+          typed_index_seq_verdict()
+        } else {
+          answer
+        }
         if kind == 5 && rv == typed_index_seq_verdict() {
           ""
         } else {
@@ -1700,9 +1721,9 @@ fn receiver_rows_from_capture(checked: CheckedProgram, capture: TypedOccurrenceR
       }
       if lo < Array::length(offs) && Array::get(offs, at = lo) == off {
         let prev = Array::get(verdicts, at = lo)
-        if prev == v || (prev == typed_index_seq_verdict() && v == "") {
+        if prev == v || (receiver_is_settled_apart(prev) && v == "") {
           ()
-        } else if prev == "" && v == typed_index_seq_verdict() {
+        } else if prev == "" && receiver_is_settled_apart(v) {
           Array::set(verdicts, at = lo, value = v)
         } else {
           Array::set(verdicts, at = lo, value = typed_index_open_verdict())

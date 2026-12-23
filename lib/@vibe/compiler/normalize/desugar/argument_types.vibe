@@ -9,7 +9,7 @@ import @vibe/ast {
 }
 
 import ./binding_shape_queries.vibe {
-  array_elem_type_of, called_fn_fact, constructor_binding_is_masked, tuple_shape_parts
+  array_elem_type_of, called_fn_fact, called_fn_name, constructor_binding_is_masked, tuple_shape_parts
 }
 
 import ./callable_names.vibe {
@@ -220,6 +220,16 @@ fn recorded_type_of_name(var_types: Array[(String, String)], n: String, t: TypeE
   }
 }
 
+/// The head of the declared result of the function `name` holds, for a call
+/// `name(..)` through a parameter or a `let` (`eq_fn_result_of_name`).
+fn local_call_result_head(var_types: Array[(String, String)], name: String) -> Option[String] {
+  match eq_fn_result_of_name(var_types = var_types, n = name) {
+    Some(TyName(n)) => Some(n),
+    Some(TyApp(n, _)) => Some(n),
+    _ => None
+  }
+}
+
 /// The receiver's complete type where this pass records one, else its head
 /// alone (`TyName`), which leaves a generic struct's arguments unread.
 fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
@@ -265,7 +275,7 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
     },
     ECall(EIdent(f, _), _, _, _) => match eq_fn_result_of_name(var_types = var_types, n = f) {
       Some(t) => Some(t),
-      None => match called_fn_fact(name = f, key = impl_target_fn_key(f), var_types = var_types, fn_returns = fn_returns) {
+      None => match called_fn_fact(name = f, key_of = impl_target_fn_key, var_types = var_types, fn_returns = fn_returns) {
         Some(key) => impl_target_from_key(key),
         None => None
       }
@@ -594,14 +604,21 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       EIdent("String::to_bytes", _) => Some("ByteStream"),
       EIdent(fname, _) => match lookup_var_type_keyed(var_types = var_types, prefix = local_fn_return_key_prefix(), name = fname) {
         Some(head) => Some(head),
-        None => if constructor_binding_is_masked(var_types = var_types, name = fname) {
-          None
-        } else if fname == "Array::with_capacity" && !fn_exists(fn_returns = fn_returns, fname = fname) {
-          // A reserved array needs the same witness head as an array literal.
-          // Local bindings and entry-file definitions retain their own result.
-          Some("Array")
-        } else {
-          ctor_enum_of_name(fn_returns = fn_returns, name = fname)
+        None => match called_fn_name(name = fname, var_types = var_types) {
+          Some(f) => {
+            // A reserved array needs the same witness head as an array literal.
+            // Local bindings and entry-file definitions retain their own result.
+            let is_builtin_reserve = f == "Array::with_capacity" && !fn_exists(fn_returns = fn_returns, fname = f)
+            if is_builtin_reserve {
+              Some("Array")
+            } else {
+              match ctor_enum_of_name(fn_returns = fn_returns, name = f) {
+                Some(head) => Some(head),
+                None => local_call_result_head(var_types = var_types, name = fname)
+              }
+            }
+          },
+          None => local_call_result_head(var_types = var_types, name = fname)
         }
       },
       // A callee-local result formal is not a type identity in the caller.

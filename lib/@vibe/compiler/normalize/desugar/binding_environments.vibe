@@ -4,6 +4,10 @@ import @vibe/compiler/core {
   Expr, Pat, TypeExpr, exception_effect_kind
 }
 
+import @vibe/ast {
+  impl_target_key
+}
+
 import @vibe/parser {
   lex, parse_type
 }
@@ -33,7 +37,7 @@ import ./equality_inference.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_formal_shape_key, eq_formal_shape_of_name, eq_shape_key
+  callable_result_type, eq_fn_result_key, eq_formal_shape_key, eq_formal_shape_of_name, eq_shape_key
 }
 
 import ./equality_type_shapes.vibe {
@@ -154,11 +158,39 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
   } else {
     ()
   }
+  declared_call_result_row_into(rows = rows, name = name, val = val)
   match val {
-    EIdent(source, _) => alias_rows_into(rows = rows, name = name, source = source, env = var_types),
+    EIdent(source, _) => alias_rows_into(rows = rows, name = name, source = source, env = var_types, fn_returns = fn_returns),
     _ => ()
   }
   rows
+}
+
+/// The result type the program declares for the function `val` is: the
+/// annotation of the binding (`let mk: () -> Option[Int] = ..`), or the lambda's
+/// own (`() -> Option[Int] { .. }`). One that names a type parameter of the
+/// lambda is not a type at a call.
+fn declared_call_result(_ val: Expr) -> Option[TypeExpr] {
+  match dtd_ascribed_type(val) {
+    Some(ann) => callable_result_type(ann),
+    None => match val {
+      EFn(tparams, _, _, Some(ret), _, _) => if ty_mentions_name_in(t = ret, names = tparams) {
+        None
+      } else {
+        Some(ret)
+      },
+      _ => None
+    }
+  }
+}
+
+/// The row that says what a call `name(..)` returns, for a binding of `name` to
+/// `val`, when the program declares it.
+export fn declared_call_result_row_into(rows: Array[(String, String)], name: String, val: Expr) -> Unit {
+  match declared_call_result(val) {
+    Some(result) => Array::push(rows, value = (eq_fn_result_key(name), impl_target_key(result))),
+    None => ()
+  }
 }
 
 /// The names a function binds around the expression its body ends in

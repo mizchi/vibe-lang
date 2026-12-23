@@ -345,6 +345,21 @@ fn tab_dot_field_name_ty(tytab: Array[(Int, Type)], field_off: Int, ty: Type, ca
   append_legacy_typed_occurrence(tytab = tytab, offset = field_off, ty = ty, capture = capture, role = "DotFieldName", lane = lane)
 }
 
+/// Is `t` a scalar, which no `for` iterates?
+fn for_iterand_is_scalar(_ t: Type) -> Bool {
+  match t {
+    CtInt => true,
+    CtInt32 => true,
+    CtUInt32 => true,
+    CtDouble => true,
+    CtFloat => true,
+    CtBool => true,
+    CtUnit => true,
+    CtChar => true,
+    _ => false
+  }
+}
+
 /// Iteratively check a sequence/let SPINE (`ESeq` and `ELet`/`ELetMut`/`ELetRec`
 /// chains) instead of recursing into each `body`, so a long function body — a
 /// deep right-nested `let` chain — does not exhaust the wasm call stack during
@@ -2171,16 +2186,11 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
           // was accepted silently. Only flag the unambiguously non-iterable
           // primitives — a struct/named type may have an Iterator impl in
           // another module (see above), so those stay tolerated.
+          // So is a function the loop cannot call as a pull source: one that
+          // takes parameters, or answers a scalar. It ran no iteration.
           let flag = match other {
-            CtInt => true,
-            CtInt32 => true,
-            CtUInt32 => true,
-            CtDouble => true,
-            CtFloat => true,
-            CtBool => true,
-            CtUnit => true,
-            CtChar => true,
-            _ => false
+            CtFn(params, result, _) => Array::length(params) > 0 || for_iterand_is_scalar(result),
+            _ => for_iterand_is_scalar(other)
           }
           if flag {
             Array::push(errors, value = "for loop requires an iterable (Array or iterator)")

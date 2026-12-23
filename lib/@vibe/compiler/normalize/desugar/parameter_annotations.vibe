@@ -29,15 +29,11 @@ import ./constructor_annotations.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_fn_result_key, eq_formal_shape_key, eq_shape_key
+  callable_result_type, eq_fn_result_key, eq_formal_shape_key, eq_shape_key
 }
 
 import ./equality_type_shapes.vibe {
   ty_to_eq_shape
-}
-
-import ./formal_scope.vibe {
-  formal_in_scope
 }
 
 import ./binding_names.vibe {
@@ -62,28 +58,6 @@ import ./type_name_occurrences.vibe {
 
 import ./utilities.vibe {
   str_array_contains
-}
-
-fn ty_mentions_scope_formal(_ t: TypeExpr) -> Bool {
-  match t {
-    TyName(n) => formal_in_scope(n),
-    TyApp(h, args) => formal_in_scope(h) || tys_mention_scope_formal(args),
-    TyTuple(items) => tys_mention_scope_formal(items),
-    TyFn(ps, r, _) => tys_mention_scope_formal(ps) || ty_mentions_scope_formal(r),
-    TyUnit => false
-  }
-}
-
-fn tys_mention_scope_formal(_ ts: Array[TypeExpr]) -> Bool {
-  let mut hit = false
-  for t in ts {
-    if ty_mentions_scope_formal(t) {
-      hit = true
-    } else {
-      ()
-    }
-  }
-  hit
 }
 
 /// Seed a var-type environment from a function's parameters whose annotation is
@@ -135,17 +109,28 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
       },
       None => ()
     }
-    // Codex on #3302: a FUNCTION-VALUED parameter whose result mentions a
-    // formal. A call through it (`make()` for `make: () -> T`) has that type,
-    // which the `==` ladder and the call-site witness reading cannot otherwise
-    // see: `make() == make()` compared by identity even with `T` threaded.
+    // Codex on #3302: a FUNCTION-VALUED parameter. A call through it (`make()`
+    // for `make: () -> T`) has the declared result type, which the `==` ladder
+    // and the call-site witness reading cannot otherwise see: `make() ==
+    // make()` compared by identity even with `T` threaded. #4265: a result
+    // without a formal too -- the parameter may hide a function of the program
+    // whose result answered for it before.
     match ann {
-      Some(TyFn(_, fret, _)) => if ty_mentions_name_in(t = fret, names = tparams) || ty_mentions_scope_formal(fret) {
-        Array::push(out, value = (eq_fn_result_key(pname), impl_target_key(fret)))
-      } else {
-        ()
+      Some(te) => {
+        let own_formal = match te {
+          TyName(n) => str_array_contains(arr = tparams, val = n),
+          _ => false
+        }
+        match callable_result_type(te) {
+          Some(fret) => if own_formal {
+            ()
+          } else {
+            Array::push(out, value = (eq_fn_result_key(pname), impl_target_key(fret)))
+          },
+          None => ()
+        }
       },
-      _ => ()
+      None => ()
     }
     // #2745 (Codex, P1 round 20 on #2761): a FUNCTION-VALUED parameter.
     // `[T](a: T, f: (T) -> T) { "\{f(a)}" }` reached leaf inference, which

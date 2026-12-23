@@ -1,0 +1,86 @@
+// #4276: an unannotated lambda parameter that the call expects to be a function
+// starts with that type, so a call through it is typed. It was typed as
+// nothing: `mk() == mk()` compared by identity and `"\{mk()}"` printed an
+// address. #4272: the struct a local lambda returns renders as itself.
+struct Point {
+  value: Int
+} derive (Eq, Show)
+
+fn some_point() -> Option[Point] {
+  Some(Point::{ value: 4 })
+}
+
+fn half() -> Float64 {
+  1.5
+}
+
+fn numbers() -> Array[Int] {
+  [8, 9]
+}
+
+fn with_option[A](_ f: (() -> Option[Point]) -> A) -> A {
+  f(some_point)
+}
+
+fn with_float[A](_ f: (() -> Float64) -> A) -> A {
+  f(half)
+}
+
+fn with_array[A](_ f: (() -> Array[Int]) -> A) -> A {
+  f(numbers)
+}
+
+fn with_point[A](_ f: ((Int) -> Point) -> A) -> A {
+  f((n) -> Point::{ value: n })
+}
+
+test "a call through the parameter compares by content" {
+  assert_eq(with_option((mk) -> mk() == Some(Point::{ value: 4 })), true)
+  assert_eq(with_option((mk) -> mk() == mk()), true)
+  assert_eq(with_option((mk) -> mk() == None), false)
+  assert_eq(with_float((mk) -> mk() == 1.5), true)
+  assert_eq(with_array((mk) -> mk() == [8, 9]), true)
+  assert_eq(with_array((mk) -> mk() == [8]), false)
+  assert_eq(with_point((mk) -> mk(9) == mk(9)), true)
+  assert_eq(with_point((mk) -> mk(9) == mk(8)), false)
+}
+
+test "a call through the parameter renders as what it returns" {
+  inspect(with_option((mk) -> "\{mk()}"), "Some(Point { value: 4 })")
+  inspect(with_float((mk) -> "\{mk()}"), "1.5")
+  inspect(with_array((mk) -> "\{mk()}"), "[8, 9]")
+  inspect(with_point((mk) -> "\{mk(9)}"), "Point { value: 9 }")
+  inspect(with_option((mk) -> {
+    let r = mk()
+    "\{r}"
+  }), "Some(Point { value: 4 })")
+}
+
+test "arithmetic on what the parameter returns" {
+  assert_eq(with_float((mk) -> mk() + mk()), 3.0)
+  assert_eq(with_float((mk) -> mk() < 2.0), true)
+  assert_eq(with_array((mk) -> mk()[1]), 9)
+}
+
+test "a loop over what the parameter returns" {
+  let sum = with_array((mk) -> {
+    let mut t = 0
+    for x in mk() {
+      t = t + x
+    }
+    t
+  })
+  assert_eq(sum, 17)
+}
+
+test "a local lambda that returns a struct renders it" {
+  let made = () -> Point::{ value: 2 }
+  let written: () -> Point = () -> Point::{ value: 3 }
+  let declared = (n: Int) -> Point {
+    Point::{ value: n }
+  }
+  inspect("\{made()}", "Point { value: 2 }")
+  inspect("\{written()}", "Point { value: 3 }")
+  inspect("\{declared(5)}", "Point { value: 5 }")
+  inspect("\{Some(made())}", "Some(Point { value: 2 })")
+}

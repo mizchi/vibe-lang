@@ -1,7 +1,7 @@
 // Iteration.
 
 import @vibe/compiler/core {
-  Expr, Pat, __to_string
+  Expr, Pat, __to_string, typed_forin_fn_verdict, typed_index_open_verdict
 }
 
 import @vibe/ast {
@@ -17,7 +17,15 @@ import ./argument_types.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  constructor_binding_is_masked
+  called_fn_name
+}
+
+import ./collection_access.vibe {
+  dtd_forin_verdict
+}
+
+import ./equality_shape_queries.vibe {
+  callable_result_type, eq_fn_result_of_name
 }
 
 import ./formal_scope.vibe {
@@ -224,14 +232,36 @@ fn fn_return_is_future(fn_returns: Array[(String, String)], fname: String) -> Bo
 /// function-type sentinel separates "returns a function" from "return
 /// annotation omitted"; the latter falls back to the array loop, as it did
 /// before this classification was shared.
-fn for_await_is_pull_source(inner: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+///
+/// #4265: this reads syntax, so it is asked only where the checker filed no
+/// answer for the iterand (`dtd_forin_verdict`): a lane that passes no rows, or
+/// a lambda literal, which has no offset. A binding that holds a function
+/// (`eq_fn_result_of_name`) is one, and a call through a local answers for the
+/// function the local holds, never for the one its name hides.
+fn iterand_spells_pull_source(inner: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
   match inner {
     EFn(_, _, _, _, _, _) => true,
-    ECall(callee, _, _, _) => match callee {
-      EIdent(fname, _) => fn_return_is_fn_type(fn_returns = fn_returns, fname = fname) && !constructor_binding_is_masked(var_types = var_types, name = fname),
-      _ => false
+    EIdent(n, _) => !(eq_fn_result_of_name(var_types = var_types, n = n) is None),
+    ECall(EIdent(fname, _), _, _, _) => match eq_fn_result_of_name(var_types = var_types, n = fname) {
+      Some(result) => !(callable_result_type(result) is None),
+      None => match called_fn_name(name = fname, var_types = var_types) {
+        Some(f) => fn_return_is_fn_type(fn_returns = fn_returns, fname = f),
+        None => false
+      }
     },
     _ => false
+  }
+}
+
+/// Is the iterand `iter` a function, whose loop calls it? The checker's answer
+/// where there is one; `riter` is the rewritten iterand, whose syntax answers
+/// otherwise.
+fn iterand_is_pull_source(iter: Expr, riter: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+  let verdict = dtd_forin_verdict(iter)
+  if String::length(verdict) == 0 || verdict == typed_index_open_verdict() {
+    iterand_spells_pull_source(inner = riter, var_types = var_types, fn_returns = fn_returns)
+  } else {
+    verdict == typed_forin_fn_verdict()
   }
 }
 
@@ -276,7 +306,9 @@ fn resolve_for_type_alias(tn: String, struct_sets: Array[(String, Array[String])
 /// call_indirect an array pointer. The pull loop fires only on a POSITIVE
 /// function-shaped classification.
 export fn classify_trait_free_for_loop(name: String, idx: Option[String], iter: Expr, riter: Expr, rbody: Expr, for_off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
-  match for_iterand_type_name(iter = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+  if iterand_is_pull_source(iter = iter, riter = riter, var_types = var_types, fn_returns = fn_returns) {
+    build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
+  } else match for_iterand_type_name(iter = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(tn) => if tn == "HostStream" {
       build_host_stream_for(name = name, iter = riter, body = rbody)
     } else if fn_exists(fn_returns = fn_returns, fname = String::concat(tn, "::next")) && fn_return_is_future(fn_returns = fn_returns, fname = String::concat(tn, "::next")) {
@@ -284,11 +316,7 @@ export fn classify_trait_free_for_loop(name: String, idx: Option[String], iter: 
     } else {
       classify_indexed_for_loop(name = name, idx = idx, iter = iter, riter = riter, rbody = rbody, for_off = for_off, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     },
-    None => if for_await_is_pull_source(inner = riter, var_types = var_types, fn_returns = fn_returns) {
-      build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
-    } else {
-      EForIn(name, idx, riter, rbody, for_off)
-    }
+    None => EForIn(name, idx, riter, rbody, for_off)
   }
 }
 
@@ -367,14 +395,16 @@ fn for_iterand_off_marker(_ iter: Expr) -> String {
 ///
 /// One shape is admitted here that the old sync path rejected: a PULL CLOSURE
 /// (`() -> Option[T]`, e.g. `stdin_stream(4)`), which the `for await` path
-/// classified via for_await_is_pull_source. The classification is positive
+/// classified via `iterand_is_pull_source`. The classification is positive
 /// (lambda literal, or a call to a known top-level fn with a non-named return
 /// head) and it only fires where the sync path used to emit `EForIn` over a
 /// function value -- a call_indirect on a non-array pointer, i.e. a runtime
 /// trap. So this strictly turns a trap into a working loop (#827's own
 /// reasoning, now applied to the single surface).
 export fn classify_sync_for_loop(name: String, idx: Option[String], iter: Expr, riter: Expr, rbody: Expr, for_off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
-  match for_iterand_type_name(iter = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+  if iterand_is_pull_source(iter = iter, riter = riter, var_types = var_types, fn_returns = fn_returns) {
+    build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
+  } else match for_iterand_type_name(iter = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(tn) => if is_residual_eager_for_type(tn) {
       // These eager builtins own the residual EForIn lowering. A public
       // conversion such as `Array::iter(xs) -> AsyncIter[T]` must only run
@@ -397,10 +427,6 @@ export fn classify_sync_for_loop(name: String, idx: Option[String], iter: Expr, 
         None => classify_indexed_for_loop(name = name, idx = idx, iter = iter, riter = riter, rbody = rbody, for_off = for_off, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
     },
-    None => if for_await_is_pull_source(inner = riter, var_types = var_types, fn_returns = fn_returns) {
-      build_pull_for_in(value_name = name, index_name = idx, iterable = riter, body = rbody)
-    } else {
-      EForIn(name, idx, riter, rbody, for_off)
-    }
+    None => EForIn(name, idx, riter, rbody, for_off)
   }
 }
