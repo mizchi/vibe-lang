@@ -1037,6 +1037,15 @@ bootstrap_unused_advice() {   # $1 = the output of the step
     echo "generate_bundle: delete the line $BOOTSTRAP_RAN from scripts/bootstrap_unused.txt: the compiler source is right and needs it" >&2
   fi
 }
+# What pass 3 read and what it wrote: seed, module source, product. The module
+# source counts without the fingerprint of the whole compiler source it carries
+# (cache/codegen_fingerprint.vibe): that names this compiler's cache entries, and
+# two builds that differ in nothing else write the same ones.
+bootstrap_build_record() {   # $1 = seed, $2 = module source, $3 = product
+  sha256_stdin < "$1" | cut -d' ' -f1
+  sed "s/\"$codegen_fp\"/\"\"/" "$2" | sha256_stdin | cut -d' ' -f1
+  sha256_stdin < "$3" | cut -d' ' -f1
+}
 bootstrap_merge_flatten_tool() {
   local flatten_wasm="$1" unused="${2:-}"
   local seed_wasm
@@ -1084,14 +1093,30 @@ bootstrap_merge_flatten_tool() {
     exit 1
   fi
   # Pass 3: compile it -- the current source's merge machinery and bump-lane
-  # compiler.
-  rm -f "$flatten_wasm" "$flatten_wasm.diag"
+  # compiler. An edit the bootstrap compiler does not contain (a comment, the gc
+  # backend) moves the fingerprint above but not this pass's input, and then the
+  # wasm on disk is already the answer. The record names all three files, so a
+  # wasm from anywhere else never matches.
+  local built_from="$flatten_wasm.built-from"
+  if [ -s "$flatten_wasm" ] && [ -f "$built_from" ] \
+    && [ "$(cat "$built_from")" = "$(bootstrap_build_record "$seed_wasm" "$seed_modsrc" "$flatten_wasm")" ]; then
+    echo "generate_bundle: the bootstrap compiler's own source did not change; reusing it" >&2
+    rm -f "$seed_merged" "$seed_merged.diag" "$seed_modsrc" "$seed_modsrc.diag"
+    if [ -n "$want" ] && [ "$unused" != "keep-unused" ]; then
+      printf '%s\n' "$want" > "$stamp"
+    fi
+    return 0
+  fi
+  rm -f "$flatten_wasm" "$flatten_wasm.diag" "$built_from"
   (cd "$PROJECT_ROOT" && \
     export VIBE_RC=0 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
       VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" VIBE_NODE_WASM_FLAGS="$tool_node_flags" && \
     run_bundle_runner "$PROJECT_ROOT/scripts/run_wasm_vibe_host_runner.sh" --invoke cli_main "$seed_wasm" \
       "$seed_modsrc" "$flatten_wasm" "$BOOTSTRAP_ENTRY" >"$tool_log" 2>&1) || true
   seed_compile_memory_note "$tool_log" "the merge-flatten compile (bootstrap pass 3)"
+  if [ -s "$flatten_wasm" ]; then
+    bootstrap_build_record "$seed_wasm" "$seed_modsrc" "$flatten_wasm" > "$built_from"
+  fi
   rm -f "$seed_merged" "$seed_merged.diag" "$seed_modsrc" "$seed_modsrc.diag"
   # Not after a fallback: the next build of this source then tries the list
   # again, and says again which line is wrong.

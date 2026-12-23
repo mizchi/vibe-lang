@@ -25,6 +25,7 @@ elif [ "${VIBE_EMIT_MODULE_SOURCE:-0}" = 1 ]; then
   cp "$input" "$output"
 else
   printf 'fixture compiled wasm\n' > "$output"
+  if [ "${6:-}" = cli_main_bootstrap ]; then echo built >> bootstrap_builds; fi
 fi
 RUNNER
 
@@ -60,6 +61,7 @@ let ignored = 1
 let cli_main = () -> Int { token() }
 EOF
 
+generate() {
 VIBE_PROJECT_ROOT="$TMP_ROOT" \
 VIBE_SOURCE_MANIFEST="$TMP_ROOT/lib/@vibe/compiler/compiler_sources_manifest.tsv" \
 VIBE_BUNDLE_OUT="$TMP_ROOT/lib/@vibe/compiler/compiler_sources_bundle.vibe" \
@@ -68,6 +70,8 @@ VIBE_ADAPTER_MODULE_SOURCE_OUT="$TMP_ROOT/lib/@vibe/compiler/cli_adapter_module_
 VIBE_BUNDLE_EXTRA_ENTRIES="" \
 VIBE_ADAPTER_MODULE_SOURCE_FROM_MERGED=1 \
 bash "$BUNDLE_SCRIPT" >/dev/null
+}
+generate
 
 OUT="$TMP_ROOT/lib/@vibe/compiler/compiler_sources_bundle.vibe"
 OUT_ADAPTER="$TMP_ROOT/lib/@vibe/compiler/cli_adapter_bundle.vibe"
@@ -257,5 +261,31 @@ if grep -qF 'let ignored = 1' "$OUT_ADAPTER_MODULE"; then
   cat "$OUT_ADAPTER_MODULE" >&2
   exit 1
 fi
+
+# The bootstrap compiler is built again when its own source moved, and only then.
+expect_builds() {   # $1 = builds so far, $2 = what was just done
+  local got
+  got="$(grep -c built "$TMP_ROOT/bootstrap_builds")"
+  if [ "$got" != "$1" ]; then
+    echo "generate-bundle self-test: $2: expected $1 bootstrap builds so far, got $got" >&2
+    exit 1
+  fi
+}
+BOOTSTRAP="$TMP_ROOT/_build/merge_flatten_compiler.wasm"
+expect_builds 1 "the first generation"
+generate 2>/dev/null
+expect_builds 1 "nothing changed"
+echo 'let unrelated = 2' >> "$TMP_ROOT/lib/@vibe/compiler/index.vibe"
+generate 2>/dev/null
+expect_builds 1 "a source outside the bootstrap compiler changed"
+echo 'let more = () -> Int { 2 }' >> "$TMP_ROOT/lib/@vibe/compiler/token.vibe"
+generate 2>/dev/null
+expect_builds 2 "a source inside it changed"
+echo 'other wasm' > "$BOOTSTRAP"
+generate 2>/dev/null
+expect_builds 3 "the product on disk was replaced"
+echo 'other seed' > "$TMP_ROOT/bootstrap/seed/compiler.wasm"
+generate 2>/dev/null
+expect_builds 4 "the seed changed"
 
 echo "generate-bundle self-test: ok"
