@@ -126,6 +126,8 @@ fingerprint_inputs() {
     hash_as "$SCRIPT_DIR/generate_bundle.sh" scripts/generate_bundle.sh
     hash_as "$SCRIPT_DIR/bundle_source_functions.py" scripts/bundle_source_functions.py
     hash_as "$SCRIPT_DIR/seed_validation_receipt.py" scripts/seed_validation_receipt.py
+    hash_as "$SCRIPT_DIR/bootstrap_unused.mjs" scripts/bootstrap_unused.mjs
+    hash_as "$SCRIPT_DIR/bootstrap_unused.txt" scripts/bootstrap_unused.txt
     hash_as "${BASH_SOURCE[0]}" scripts/ensure_generated.sh
     # Column 2 of the manifest is the path, relative to $COMPILER_DIR, with
     # ../../../ meaning repo root (see generate_bundle.sh).

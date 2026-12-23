@@ -58,6 +58,20 @@ PY
 expect_fail "a refusal that names no feature" "stage1 failed without naming the feature" \
   --stage1 "$WORK/unnamed.wasm" --stage2 "$STAGE2"
 
+# A stage1 built without the list of unused functions, as a build does when the
+# list is wrong.
+python3 - "$STAGE1" "$WORK/unlisted.wasm" <<'PY'
+import pathlib, sys
+source, output = map(pathlib.Path, sys.argv[1:])
+wasm = source.read_bytes()
+old = b"leaves out the unused function"
+if old not in wasm:
+    raise SystemExit("bootstrap-core-test: stage1 has no refusal of an unused function; the mutation did not apply")
+output.write_bytes(wasm.replace(old, b"leaves out the absent function"))
+PY
+expect_fail "a stage1 built without the list" "stage1 has the functions scripts/bootstrap_unused.txt lists as unused" \
+  --stage1 "$WORK/unlisted.wasm" --stage2 "$STAGE2"
+
 # A stage1 that compiles nothing refuses every probe, for the wrong reason.
 expect_fail "a stage1 that compiles nothing" "stage1 does not compile a core program" \
   --stage1 "$STAGE1" --stage1-entry no_such_entry --stage2 "$STAGE2"
