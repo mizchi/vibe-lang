@@ -1,0 +1,94 @@
+// Let environments.
+
+import @vibe/compiler/core {
+  Expr
+}
+
+import ./argument_types.vibe {
+  anon_or_infer
+}
+
+import ./binder_scope.vibe {
+  binder_scope, mask_shadowed_names, push_binder_scope
+}
+
+import ./binding_environments.vibe {
+  let_rows
+}
+
+import ./binding_shape_queries.vibe {
+  dtd_mask_shadowed_fn_into
+}
+
+import ./constructor_inference.vibe {
+  anon_or_constructor_infer
+}
+
+import ./constructor_receivers.vibe {
+  railway_bind_payload_type, result_uses_constructor_witness
+}
+
+import ./empty_array_inference.vibe {
+  empty_array_shape_from_body
+}
+
+import ./interpolation_witnesses.vibe {
+  dtd_interp_lamret_rows_into
+}
+
+import ./models.vibe {
+  DictGen
+}
+
+import ./type_names.vibe {
+  extend_local_fn_return
+}
+
+/// The environment of the body of `let name = val` / `let mut name = val`:
+/// what the value says about `name`, over the outer environment without the
+/// rows `name` shadows (#4265). A value this pass cannot type leaves `name`
+/// with no type, never with the outer binding's.
+///
+/// The rows may be appended to `var_types` in place (`push_binder_scope`), so
+/// the caller truncates it after the body.
+export fn let_body_var_types(name: String, val: Expr, body: Expr, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let inferred = if result_uses_constructor_witness(expr = val, gens = gens) {
+    anon_or_constructor_infer(val = val, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  } else {
+    anon_or_infer(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  }
+  let rows = let_rows(name = name, val = val, inferred = inferred, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  dtd_interp_lamret_rows_into(rows = rows, name = name, value = val, var_types = var_types)
+  let scope = push_binder_scope(env = var_types, names = [name], rows = rows)
+  // #2157: an unannotated `let xs = []` reads its element type off the pushes
+  // in its own body, so it compares like the annotated form.
+  let with_pushes = empty_array_shape_from_body(var_types = scope, name = name, body = body, struct_sets = struct_sets, fn_returns = fn_returns)
+  extend_local_fn_return(var_types = with_pushes, name = name, value = val)
+}
+
+/// The environment `let rec name = val` gives its value and its body: the
+/// value names itself, so it is read inside its own binding. #2745 (Codex, P1
+/// round 18 on #2761): the render witness of a function value is recorded here
+/// as for the other two bindings, or `let rec idf = [U](u: U) -> U { u }`
+/// printed a pointer.
+export fn let_rec_var_types(name: String, val: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let rows: Array[(String, String)] = []
+  dtd_mask_shadowed_fn_into(out = rows, name = name, fn_returns = fn_returns)
+  dtd_interp_lamret_rows_into(rows = rows, name = name, value = val, var_types = mask_shadowed_names(base = var_types, names = [
+    name
+  ]))
+  extend_local_fn_return(var_types = binder_scope(env = var_types, names = [
+    name
+  ], rows = rows), name = name, value = val)
+}
+
+/// The environment of what follows `let* name = val`. `name` is the unwrapped
+/// payload, known only for the spellings `railway_bind_payload_type` reads.
+export fn railway_bind_var_types(name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let rows: Array[(String, String)] = []
+  match railway_bind_payload_type(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(payload) => Array::push(rows, value = (name, payload)),
+    None => ()
+  }
+  binder_scope(env = var_types, names = [name], rows = rows)
+}

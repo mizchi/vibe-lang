@@ -41,7 +41,7 @@ import ./env_keys.vibe {
 }
 
 import ./lambda_return_shapes.vibe {
-  dtd_interp_fn_lamret_key, dtd_interp_lamret_key
+  dtd_interp_fn_lamret_key
 }
 
 import ./callable_names.vibe {
@@ -61,7 +61,7 @@ import ./trait_bounds.vibe {
 }
 
 import ./type_names.vibe {
-  fn_return_type, lookup_var_type
+  fn_return_type
 }
 
 export fn collect_constructor_recvs(tparams: Array[String], params: Array[(String, Option[TypeExpr])], stmts: Array[Stmt]) -> Array[(String, Int)] {
@@ -334,18 +334,13 @@ fn infer_impl_target_key(arg: Expr, struct_sets: Array[(String, Array[String])],
   }
 }
 
-/// In-place form of `bind_impl_target_key` for `bind_let_env`: `out` is the
-/// environment the binding extends, already cloned by the caller. A value this
-/// pass cannot type records the empty key when an outer binding of `name` holds
-/// one, so that one no longer answers for the inner: `let a = Some(1); let a =
-/// f(..)` built the witness of `same(a, b)` for the outer `Int`.
-export fn bind_impl_target_key_into(out: Array[(String, String)], name: String, value: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
-  match infer_impl_target_key(arg = value, struct_sets = struct_sets, var_types = out, fn_returns = fn_returns) {
-    Some(key) => Array::push(out, value = (impl_target_var_key(name), key)),
-    None => match lookup_var_type_keyed(var_types = out, prefix = impl_target_var_key_prefix(), name = name) {
-      Some(_) => Array::push(out, value = (impl_target_var_key(name), "")),
-      None => ()
-    }
+/// Append to `rows` the impl target of a binding of `name` to `value`, read in
+/// `var_types`, the environment outside the binding. A value this pass cannot
+/// type records nothing; the binder's scope drops an outer binding's record.
+export fn impl_target_rows_into(rows: Array[(String, String)], name: String, value: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
+  match infer_impl_target_key(arg = value, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(key) => Array::push(rows, value = (impl_target_var_key(name), key)),
+    None => ()
   }
 }
 

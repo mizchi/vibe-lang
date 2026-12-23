@@ -1,0 +1,169 @@
+// Binder scope.
+//
+// The desugar's var-type environment keeps a binding's facts as several rows:
+// the plain name, and one key per derived fact (`env_keys.vibe`). Lookups read
+// the LAST matching row, so a binding that records nothing for a key would
+// leave an outer binding of the same spelling answering for it (#4265).
+// Every binder therefore reads the bound value in the environment OUTSIDE the
+// binding, collects the rows the binding itself has, and builds the body's
+// environment from both without the outer rows of its names (`binder_scope`).
+
+import @vibe/core {
+  array_empty
+}
+
+import ./env_keys.vibe {
+  array_elem_key_prefix,
+  constructor_head_key_prefix,
+  constructor_mask_key_prefix,
+  env_key_is,
+  eq_fn_result_key_prefix,
+  eq_formal_shape_key_prefix,
+  eq_shape_key_prefix,
+  impl_target_var_key_prefix,
+  lamret_key_prefix,
+  local_fn_return_key_prefix,
+  shape_key_prefix,
+  tuple_shape_key_prefix
+}
+
+import ./type_names.vibe {
+  lookup_var_type, render_mask_key, render_masked
+}
+
+/// Whether outer row `key` is shadowed by a binding of a name in `names`: the
+/// name itself, a key derived from it (`<prefix><name>`), or a
+/// constructor-payload key for it (`__ctorpay$<Ctor>$<name>` or
+/// `__ctorpayi$<Ctor>$<idx>$<name>`, #3455). `dollar_names` holds `$<name>`
+/// for each name, built once per binder rather than once per row (#3900).
+fn row_is_shadowed(key: String, names: Array[String], dollar_names: Array[String]) -> Bool {
+  let mut hit = false
+  let mut i = 0
+  while !hit && i < Array::length(names) {
+    let name = Array::get(names, at = i)
+    // Every shadowed spelling ends with the name.
+    if String::ends_with(key, suffix = name) {
+      hit = key == name || env_key_is(key = key, prefix = shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_formal_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = eq_fn_result_key_prefix(), name = name) || env_key_is(key = key, prefix = constructor_head_key_prefix(), name = name) || env_key_is(key = key, prefix = constructor_mask_key_prefix(), name = name) || env_key_is(key = key, prefix = lamret_key_prefix(), name = name) || env_key_is(key = key, prefix = local_fn_return_key_prefix(), name = name) || env_key_is(key = key, prefix = tuple_shape_key_prefix(), name = name) || env_key_is(key = key, prefix = array_elem_key_prefix(), name = name) || env_key_is(key = key, prefix = impl_target_var_key_prefix(), name = name) || (String::starts_with(key, prefix = "__ctorpay") && String::ends_with(key, suffix = Array::get(dollar_names, at = i)))
+    } else {
+      ()
+    }
+    i = i + 1
+  }
+  hit
+}
+
+/// `$<name>` for each name, the suffix a constructor-payload key ends in.
+fn dollar_spellings(_ names: Array[String]) -> Array[String] {
+  let out = array_empty()
+  let mut i = 0
+  while i < Array::length(names) {
+    Array::push(out, value = String::concat("$", Array::get(names, at = i)))
+    i = i + 1
+  }
+  out
+}
+
+/// Push onto `out` every row of `base` that a new binding of any of `names`
+/// does not shadow (`row_is_shadowed`). A parameter list masks this way
+/// (`seed_var_types`), and so does a binder in the pass that runs before the
+/// check (#2501).
+/// #3900: the test reads each outer key against the names; the derived keys
+/// are not built per name, nor `$<name>` per outer row.
+export fn mask_shadowed_names_into(out: Array[(String, String)], base: Array[(String, String)], names: Array[String]) -> Unit {
+  let dollar_names = dollar_spellings(names)
+  let mut b = 0
+  while b < Array::length(base) {
+    let (bn, _) = Array::get(base, at = b)
+    if !row_is_shadowed(key = bn, names = names, dollar_names = dollar_names) {
+      Array::push(out, value = Array::get(base, at = b))
+    } else {
+      ()
+    }
+    b = b + 1
+  }
+}
+
+/// Does `env` hold a row that a binding of one of `names` shadows? Most
+/// bindings introduce a fresh name, and then no row needs dropping.
+fn names_shadow_rows(env: Array[(String, String)], names: Array[String]) -> Bool {
+  if Array::length(names) == 0 {
+    false
+  } else {
+    let dollar_names = dollar_spellings(names)
+    let mut any = false
+    let mut b = 0
+    while !any && b < Array::length(env) {
+      let (bn, _) = Array::get(env, at = b)
+      any = row_is_shadowed(key = bn, names = names, dollar_names = dollar_names)
+      b = b + 1
+    }
+    any
+  }
+}
+
+/// `base` without the rows a new binding of any of `names` shadows
+/// (`mask_shadowed_names_into`); `base` itself when it holds none, so a
+/// caller must not push onto the result.
+export fn mask_shadowed_names(base: Array[(String, String)], names: Array[String]) -> Array[(String, String)] {
+  if names_shadow_rows(env = base, names = names) {
+    let out = array_empty()
+    mask_shadowed_names_into(out = out, base = base, names = names)
+    out
+  } else {
+    base
+  }
+}
+
+/// The environment of a binder's body: `env` without the rows `names` shadow,
+/// then `rows`, the ones the binding itself has. `rows` is computed against
+/// `env`, because the bound value may name an outer binding of the same
+/// spelling (`match m { Some(m) => .. }`). The result is `env` itself when
+/// nothing changes, so a caller must not push onto it.
+///
+/// A name that had a type outside and has none of its own gets the render mask
+/// (`render_mask_key`), as a `let` does (#3434): the renderer then asks the
+/// checker, and a build with no checker rows refuses the interpolation.
+export fn binder_scope(env: Array[(String, String)], names: Array[String], rows: Array[(String, String)]) -> Array[(String, String)] {
+  let shadows = names_shadow_rows(env = env, names = names)
+  if !shadows && Array::length(rows) == 0 {
+    env
+  } else {
+    let out = array_empty()
+    mask_shadowed_names_into(out = out, base = env, names = if shadows {
+      names
+    } else {
+      array_empty()
+    })
+    for row in rows {
+      Array::push(out, value = row)
+    }
+    if shadows {
+      for name in names {
+        let had_type = !(lookup_var_type(var_types = env, name = name) is None)
+        if had_type && (lookup_var_type(var_types = out, name = name) is None) && !render_masked(var_types = out, name = name) {
+          Array::push(out, value = (render_mask_key(name), ""))
+        } else {
+          ()
+        }
+      }
+    } else {
+      ()
+    }
+    out
+  }
+}
+
+/// `binder_scope` that appends to `env` itself when nothing outer is shadowed,
+/// so the caller must truncate `env` to its old length after the body.
+/// `rewrite_expr` uses it at a `let`: a copy there made a function's `let`s
+/// quadratic in the environment's length (~28 MB of the self-compile heap).
+export fn push_binder_scope(env: Array[(String, String)], names: Array[String], rows: Array[(String, String)]) -> Array[(String, String)] {
+  if names_shadow_rows(env = env, names = names) {
+    binder_scope(env = env, names = names, rows = rows)
+  } else {
+    for row in rows {
+      Array::push(env, value = row)
+    }
+    env
+  }
+}

@@ -28,10 +28,6 @@ import ./constructor_annotations.vibe {
   dtd_tuple_parts_of_shape
 }
 
-import ./constructor_environments.vibe {
-  extend_var_types
-}
-
 import ./env_keys.vibe {
   eq_shape_key_prefix, lookup_var_type_keyed, shape_key_prefix, tuple_shape_key_prefix
 }
@@ -686,7 +682,7 @@ fn dtd_tuple_elem_type_names(scrut: Expr, var_types: Array[(String, String)], st
     match scrut {
       // The older per-tuple sentinel still answers for a binding `shape_bind`
       // declined to record -- a PARAMETER annotation, which `seed_var_types`
-      // seeds directly and which never goes through `bind_shapes`.
+      // seeds directly and which never goes through `shape_rows_of_binding_into`.
       EIdent(n, _) => match lookup_var_type_keyed(var_types = var_types, prefix = tuple_shape_key_prefix(), name = n) {
         Some(sentinel) => tuple_shape_parts(sentinel),
         // A tuple PARAMETER seeds only the equality sentinel: `seed_var_types`
@@ -729,27 +725,47 @@ fn dtd_tuple_elem_type_names(scrut: Expr, var_types: Array[(String, String)], st
 /// nothing there: that path only ever asks about a `PCtor` arm, which reads
 /// recorded payload keys out of `var_types` alone.
 export fn arm_binder_var_types(scrut: Expr, p: Pat, var_types: Array[(String, String)]) -> Array[(String, String)] {
-  arm_binder_var_types_env(scrut = scrut, p = p, var_types = var_types, struct_sets = empty_struct_sets(), fn_returns = empty_fn_returns())
+  let rows = arm_binder_rows(scrut = scrut, p = p, var_types = var_types, struct_sets = empty_struct_sets(), fn_returns = empty_fn_returns())
+  if Array::length(rows) == 0 {
+    var_types
+  } else {
+    let out = clone_var_types(var_types)
+    for row in rows {
+      Array::push(out, value = row)
+    }
+    out
+  }
 }
 
 /// The binders of the `idx`th element pattern of a tuple LITERAL scrutinee,
 /// typed the way that element alone would be (#3287). Any other scrutinee
 /// binds nothing here.
-fn tuple_item_binders(scrut: Expr, idx: Int, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+fn tuple_item_rows_into(rows: Array[(String, String)], scrut: Expr, idx: Int, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
   match scrut {
     ETuple(titems) => if idx < Array::length(titems) {
       match p {
-        PBind(_) => var_types,
-        _ => arm_binder_var_types_env(scrut = Array::get(titems, at = idx), p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+        PBind(_) => (),
+        _ => arm_binder_rows_into(rows = rows, scrut = Array::get(titems, at = idx), p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
       }
     } else {
-      var_types
+      ()
     },
-    _ => var_types
+    _ => ()
   }
 }
 
-export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+/// The rows the binders of `p` get from the scrutinee, read in `var_types`,
+/// the environment OUTSIDE the arm: `match a { Some(a) => .. }` reads the outer
+/// `a`, and in `match (b, a) { (a, (c, _)) => .. }` the second element is still
+/// the outer `a`. The arm's body sees them through `binder_scope`, which also
+/// drops the outer rows of every name `p` binds (#4265).
+export fn arm_binder_rows(scrut: Expr, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let rows: Array[(String, String)] = []
+  arm_binder_rows_into(rows = rows, scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+  rows
+}
+
+fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
   // #1878: a PTuple arm over a tuple that carries anonymous records — either
   // a NAME whose var_types entry is the compound `__anontup:` sentinel, or a
   // literal tuple scrutinee — hands each element's `__anonrec:` sentinel to
@@ -771,7 +787,6 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
       }
       if String::starts_with(tup_sent, prefix = anon_tuple_prefix()) {
         let elems = anon_tuple_elems(tup_sent)
-        let mut tacc = var_types
         let mut tpi = 0
         while tpi < Array::length(tup_pats) {
           if tpi < Array::length(elems) {
@@ -779,7 +794,7 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
               PBind(tv) => {
                 let esent = Array::get(elems, at = tpi)
                 if String::starts_with(esent, prefix = anon_record_prefix()) {
-                  tacc = extend_var_types(var_types = tacc, name = tv, inferred = Some(esent))
+                  Array::push(rows, value = (tv, esent))
                 } else {
                   ()
                 }
@@ -791,7 +806,7 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
           }
           tpi = tpi + 1
         }
-        return tacc
+        return ()
       } else {
         ()
       }
@@ -804,7 +819,6 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
       // and `a < b` can both be true for the same pair.
       let tup_elems = dtd_tuple_elem_type_names(scrut = scrut, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
       if Array::length(tup_elems) > 0 {
-        let mut eacc = var_types
         let mut epi = 0
         while epi < Array::length(tup_pats) {
           if epi < Array::length(tup_elems) {
@@ -817,23 +831,19 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
                   // A NESTED tuple: record it under the binder's own tuple key
                   // so `inner.0` resolves, instead of putting a shape where a
                   // type name belongs.
-                  let nested = clone_var_types(eacc)
-                  Array::push(nested, value = (tuple_shape_key(ev), dtd_join_shape_parts(shape_split(shape_inner(ety)))))
-                  eacc = nested
+                  Array::push(rows, value = (tuple_shape_key(ev), dtd_join_shape_parts(shape_split(shape_inner(ety)))))
                 } else {
-                  eacc = extend_var_types(var_types = eacc, name = ev, inferred = Some(ety))
+                  Array::push(rows, value = (ev, ety))
                 }
               },
-              other => {
-                eacc = tuple_item_binders(scrut = scrut, idx = epi, p = other, var_types = eacc, struct_sets = struct_sets, fn_returns = fn_returns)
-              }
+              other => tuple_item_rows_into(rows = rows, scrut = scrut, idx = epi, p = other, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
             }
           } else {
             ()
           }
           epi = epi + 1
         }
-        return eacc
+        return ()
       } else {
         ()
       }
@@ -844,13 +854,12 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
       // of an `Eq`-bounded formal never reached the witness.
       match scrut {
         ETuple(titems) => if Array::length(titems) == Array::length(tup_pats) {
-          let mut cacc = var_types
           let mut ci = 0
           while ci < Array::length(tup_pats) {
-            cacc = tuple_item_binders(scrut = scrut, idx = ci, p = Array::get(tup_pats, at = ci), var_types = cacc, struct_sets = struct_sets, fn_returns = fn_returns)
+            tuple_item_rows_into(rows = rows, scrut = scrut, idx = ci, p = Array::get(tup_pats, at = ci), var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
             ci = ci + 1
           }
-          return cacc
+          return ()
         } else {
           ()
         },
@@ -865,7 +874,6 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
         // #3422: a qualified `Maybe::Some` keys its payload by the bare name.
         let cn = pattern_ctor_base_name(raw_cn)
         let n = Array::length(sub)
-        let mut acc = var_types
         let mut i = 0
         while i < n {
           match Array::get(sub, at = i) {
@@ -875,16 +883,14 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
               } else {
                 ctor_payload_idx_key(pname = sname, ctor = cn, idx = i)
               }
-              match lookup_var_type(var_types = acc, name = key) {
+              match lookup_var_type(var_types = var_types, name = key) {
                 Some(sh) => if shape_is_composite(sh) {
                   // A composite payload goes in as a SHAPE, so the arm body's
                   // interpolation takes the recursive path rather than the
                   // head-name one.
-                  let out = clone_var_types(acc)
-                  Array::push(out, value = (shape_key(v), sh))
-                  acc = out
+                  Array::push(rows, value = (shape_key(v), sh))
                 } else {
-                  acc = extend_var_types(var_types = acc, name = v, inferred = Some(sh))
+                  Array::push(rows, value = (v, sh))
                 },
                 None => ()
               }
@@ -893,10 +899,9 @@ export fn arm_binder_var_types_env(scrut: Expr, p: Pat, var_types: Array[(String
           }
           i = i + 1
         }
-        acc
       },
-      _ => var_types
+      _ => ()
     },
-    _ => var_types
+    _ => ()
   }
 }

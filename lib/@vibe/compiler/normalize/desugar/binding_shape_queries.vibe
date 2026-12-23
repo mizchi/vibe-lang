@@ -1,7 +1,7 @@
 // Binding shape queries.
 
 import @vibe/compiler/core {
-  Expr, Pat, TypeExpr, __to_string
+  Expr, Pat, TypeExpr, __to_string, is_exception_operation_name
 }
 
 import @vibe/core {
@@ -25,7 +25,7 @@ import ./equality_type_shapes.vibe {
 }
 
 import ./shape_environment.vibe {
-  clone_var_types, constructor_mask_key, shape_key, shape_split
+  clone_var_types, constructor_mask_key, shape_split
 }
 
 import ./tuple_shape_encoding.vibe {
@@ -52,13 +52,9 @@ export fn array_elem_key(_ pname: String) -> String {
 }
 
 /// #1199 bug 1: look up the element type recorded for an Array-typed variable
-/// by `seed_var_types` (function parameters) or `array_elem_bind` (let-bound
-/// array literals).
-///
-/// A recorded EMPTY is a masking entry written by `mask_stale_array_elem`, not
-/// an element type: it means "an inner binding of this name shadowed whatever
-/// the outer one held, and this pass cannot type the new one". Same answer as
-/// no record at all.
+/// by `seed_var_types` (function parameters) or `array_elem_rows_into`
+/// (let-bound array literals). A recorded EMPTY is the same answer as no
+/// record at all.
 export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -> Option[String] {
   match lookup_var_type_keyed(var_types = var_types, prefix = array_elem_key_prefix(), name = name) {
     Some(t) => if String::length(t) == 0 {
@@ -67,31 +63,6 @@ export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -
       Some(t)
     },
     None => None
-  }
-}
-
-/// Codex P2 on PR #1565: a rebinding this pass cannot type must still MASK the
-/// outer binding's recorded element type. `lookup_var_type` returns the LAST
-/// match, so leaving the shadowed entry as the live answer is a real
-/// miscompile, not just imprecision -- measured before this:
-///
-///   let xs = [P::{ n: 1 }]      // records __arrelem$xs -> "P"
-///   let xs = mk(7)              // Array[Int] from a call: nothing recorded
-///   let ys = mk(9)
-///   xs == ys                    // true (!) -- dispatched __arr_equals__P,
-///                               // whose body reads a `.n` field off raw Ints
-///
-/// This is the same staleness `shape_bind` fixed for `__shape$` (it records
-/// even a non-composite binding for exactly this reason) and explicitly did
-/// NOT rewrite here at the time. #1526 made the entry load-bearing at `==`
-/// sites, so it has to be masked now.
-///
-/// Only writes when there IS a live entry to mask, so the common binding pays
-/// nothing.
-export fn mask_stale_array_elem_into(out: Array[(String, String)], name: String) -> Unit {
-  match array_elem_type_of(var_types = out, name = name) {
-    Some(_) => Array::push(out, value = (array_elem_key(name), "")),
-    None => ()
   }
 }
 
@@ -381,10 +352,9 @@ export fn dtd_map_callback_shape(fname: String, cargs: Array[Expr]) -> String {
 /// Shadow any outer binding of `name` with an explicit UNKNOWN.
 ///
 /// `extend_var_types(.., None)` cannot do this -- it returns `var_types`
-/// unchanged, which is the behaviour being fixed. An empty-string entry is the
-/// masking convention this file already uses (`mask_stale_array_elem`), and it
-/// reads back as unknown here because `dtd_scalar_shape`'s `EIdent` arm returns
-/// the looked-up string as-is.
+/// unchanged. An empty-string entry reads back as unknown here because
+/// `dtd_scalar_shape`'s `EIdent` arm returns the looked-up string as-is, and
+/// this walk reads no other row of the name.
 fn dtd_mask_var_type(var_types: Array[(String, String)], name: String) -> Array[(String, String)] {
   let out = clone_var_types(var_types)
   Array::push(out, value = (name, ""))
@@ -443,11 +413,6 @@ export fn dtd_scalar_shape(e: Expr, var_types: Array[(String, String)]) -> Strin
         // array. Without the outer binding the same body renders `192`, the
         // old bare pointer. The stale answer is the more dangerous one: it
         // looks like real output.
-        //
-        // Same hazard `mask_stale_array_elem` handles for the array sentinel,
-        // and the same reason `shape_bind` records even a non-composite: with
-        // `lookup_var_type` returning the LAST match, a shadowed entry stays
-        // the live answer unless something overwrites it.
         dtd_mask_var_type(var_types = var_types, name = lname)
       }
       dtd_scalar_shape(e = rest, var_types = inner)
@@ -517,6 +482,32 @@ export fn dtd_mask_shadowed_pat(var_types: Array[(String, String)], p: Pat, fn_r
 export fn dtd_pat_binder_names(_ p: Pat) -> Array[String] {
   let names = array_empty()
   dtd_pat_bind_names(p = p, out = names)
+  names
+}
+
+/// Whether a handler arm binds `resume`. The checker binds it in an arm for
+/// an operation of a declared effect (`Effect::Op(..)`); an exception arm is
+/// typed apart and binds none, since an exception is never resumed. An
+/// or-pattern arm (`A | B => ..`) binds it when every alternative does; a
+/// mixed one keeps the generic visible, so the value guard refuses rather
+/// than guesses (Codex on #3299).
+fn handler_arm_binds_resume(_ p: Pat) -> Bool {
+  match p {
+    PCtor(label, _) => String::index_of(label, needle = "::") > 0 && !is_exception_operation_name(label),
+    POr(l, r) => handler_arm_binds_resume(l) && handler_arm_binds_resume(r),
+    _ => false
+  }
+}
+
+/// The names a handler arm binds: its pattern's, and `resume` where the arm
+/// binds it (`handler_arm_binds_resume`).
+export fn handler_arm_binder_names(_ p: Pat) -> Array[String] {
+  let names = dtd_pat_binder_names(p)
+  if handler_arm_binds_resume(p) {
+    Array::push(names, value = "resume")
+  } else {
+    ()
+  }
   names
 }
 
