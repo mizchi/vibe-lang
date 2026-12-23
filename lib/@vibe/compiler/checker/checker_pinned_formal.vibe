@@ -303,3 +303,93 @@ fn first_perform_off_children(e: Expr, eff: String) -> Int {
   expr_children_pop(mark)
   found
 }
+
+/// #2848: the source name of the OPEN type parameter that unification variable
+/// `id` stands for under `s`, or "" when it stands for none. Inside a generic
+/// body a plain formal is a unification variable (#2130), so at a field-read
+/// site nothing else tells "the erased `T` of this declaration" from an
+/// ordinary not-yet-solved inference variable (`let xs = []`), which has to
+/// stay tolerated. The table `eq_formal_vars` records exactly the former, and
+/// the lookup follows the representative in both directions the way
+/// `eq_formal_names_for_var` does: unify may leave either the formal's own
+/// variable or a local's as the survivor. Only rows whose declaration is
+/// still open answer, for the reason `eq_formal_row_of` gives -- an auxiliary
+/// re-check can hand one variable id to two sibling binders.
+export fn open_formal_name_for_var(id: Int, s: Subst) -> String {
+  formal_name_for_var(id = id, s = s, open_only = true)
+}
+
+/// The lookup behind `open_formal_name_for_var`. `open_only = false` also
+/// answers from a binder whose declaration has already closed; that is what
+/// the program-end pass over `deferred_field_reads` needs, because by then
+/// every declaration is closed and a variable unified with a formal during
+/// its body still stands for that formal under the final substitution.
+export fn formal_name_for_var(id: Int, s: Subst, open_only: Bool) -> String {
+  let mut i = Array::length(eq_formal_vars) - 1
+  let mut found = ""
+  while i >= 0 && found == "" {
+    let (vid, name) = Array::get(eq_formal_vars, at = i)
+    if !open_only || eq_group_is_open(Array::get(eq_formal_group, at = i)) {
+      if vid == id {
+        found = name
+      } else {
+        match subst_apply(s = s, ty = CtVar(vid)) {
+          CtVar(rep) => if rep == id {
+            found = name
+          },
+          _ => ()
+        }
+      }
+    }
+    i = i - 1
+  }
+  found
+}
+
+/// The type parameters in scope at a method call on a `receiver`, as
+/// `(variable, name)` in declaration order: of two rows with one name, the
+/// later is the one the name means here. Only a receiver that is a type
+/// variable, or one applied to arguments, can be a value of one, so any other
+/// gets none.
+export fn open_formal_scope(_ receiver: Type) -> Array[(Int, String)] {
+  let out: Array[(Int, String)] = []
+  let mut i = if (receiver is CtVar(_)) || (receiver is CtApplied(_, _)) {
+    0
+  } else {
+    Array::length(eq_formal_vars)
+  }
+  while i < Array::length(eq_formal_vars) {
+    if eq_group_is_open(Array::get(eq_formal_group, at = i)) {
+      Array::push(out, value = Array::get(eq_formal_vars, at = i))
+    } else {
+      ()
+    }
+    i = i + 1
+  }
+  out
+}
+
+/// The variable the type parameter `name` was declared as in `scope`, where
+/// variable `id` stands for a parameter of that name. A bound is recorded on
+/// that variable, and unification may have left `id` as the survivor. None
+/// when `name` means another parameter in `scope`: an inner function that
+/// declares `[T]` again hides the `T` of the function around it.
+export fn formal_var_in_scope(id: Int, name: String, scope: Array[(Int, String)], s: Subst) -> Option[Int] {
+  let mut found: Option[Int] = None
+  for row in scope {
+    let (vid, bound) = row
+    if bound == name {
+      found = match subst_apply(s = s, ty = CtVar(vid)) {
+        CtVar(rep) => if rep == id {
+          Some(vid)
+        } else {
+          None
+        },
+        _ => None
+      }
+    } else {
+      ()
+    }
+  }
+  found
+}

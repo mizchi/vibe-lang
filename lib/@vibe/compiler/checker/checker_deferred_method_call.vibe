@@ -36,7 +36,7 @@ import ./checker_expr_capture_helpers.vibe {
 }
 
 import ./checker_infer_binop_type.vibe {
-  is_known_builtin_receiver_prefix
+  is_known_builtin_receiver_prefix, struct TypedOccurrenceRoleLaneCapture
 }
 
 import ./checker_call_placement.vibe {
@@ -45,6 +45,10 @@ import ./checker_call_placement.vibe {
 
 import ./checker_label_sites.vibe {
   checker_resolved_call_labels
+}
+
+import ./checker_bound_method_call.vibe {
+  bound_method_receiver
 }
 
 import ./checker_eq_unbounded_formal_msg.vibe {
@@ -118,6 +122,29 @@ export fn dot_call_builtin_receiver_message(env: TypeEnv, type_prefix: String, m
   }
 }
 
+/// #2501: the receiver head of a dot-method call the checker resolved to a
+/// program function `<head>::<method>` (kind 23, a pair like every row of the
+/// carrier), filed at the method name's offset. The lowering builds the
+/// qualified call from this head instead of recovering the receiver's type
+/// from its spelling, which knows nothing about a `for` element, a `match`
+/// arm binder, a lambda parameter or an unannotated binding of a call result.
+export fn record_method_receiver(capture: Option[TypedOccurrenceRoleLaneCapture], off: Int, qualified: String, method: String) -> Unit {
+  let head_len = String::length(qualified) - String::length(method) - 2
+  match capture {
+    Some(c) => if c.lowering_enabled && off >= 0 && head_len > 0 {
+      let name = String::substring(qualified, start = 0, end = head_len)
+      let head = CtNamed(name, [])
+      Array::push(c.binop_offsets, value = off)
+      Array::push(c.binop_kinds, value = 23)
+      Array::push(c.binop_types, value = head)
+      Array::push(c.binop_offsets, value = off)
+      Array::push(c.binop_kinds, value = 23)
+      Array::push(c.binop_types, value = head)
+    },
+    None => ()
+  }
+}
+
 /// Judge pending calls and operators in recording order so their
 /// results can feed later rows. Keep open inputs for the enclosing function.
 /// On the final pass give still-open calls opaque placement and type their
@@ -130,12 +157,29 @@ export fn resolve_deferred_checks(s: Subst, c: Int, env: TypeEnv, defs: Array[Ty
   let mut cur_c = c
   for row in rows {
     match row {
-      DeferredMethod(call) => match subst_apply(s = cur_s, ty = CtVar(call.recv)) {
-        CtVar(_) => Array::push(kept, value = row),
-        resolved => {
-          let (ns, nc) = resolve_method_or_place_opaque(row = call, recv = resolved, env = env, defs = defs, s = cur_s, c = cur_c, errors = errors)
-          cur_s = ns
-          cur_c = nc
+      DeferredMethod(call) => {
+        let recv = subst_apply(s = cur_s, ty = CtVar(call.recv))
+        // #4249: the variable may have become the type parameter `T` of the
+        // function being closed. The call is then `T::method`, as for a
+        // receiver annotated `T`.
+        match bound_method_receiver(receiver = recv, method = call.method, scope = call.scope, env = env, defs = defs, s = cur_s) {
+          (Some((qualified, method_env)), _) => match env_lookup(env = method_env, name = qualified) {
+            Some(scheme) => {
+              record_method_receiver(capture = call.capture, off = call.method_off, qualified = qualified, method = call.method)
+              let (ns, nc) = judge_declared_method(row = call, recv = recv, scheme = scheme, qualified = qualified, env = method_env, defs = defs, s = cur_s, c = cur_c, errors = errors)
+              cur_s = ns
+              cur_c = nc
+            },
+            None => ()
+          },
+          (None, Some(message)) => Array::push(errors, value = message + off_marker_len(off = call.method_off, len = String::length(call.method))),
+          (None, None) => if recv is CtVar(_) {
+            Array::push(kept, value = row)
+          } else {
+            let (ns, nc) = resolve_method_or_place_opaque(row = call, recv = recv, env = env, defs = defs, s = cur_s, c = cur_c, errors = errors)
+            cur_s = ns
+            cur_c = nc
+          }
         }
       },
       DeferredExpr(operator) => if Array::any(operator.operands, f = (id) -> subst_apply(s = cur_s, ty = CtVar(id)) is CtVar(_)) {

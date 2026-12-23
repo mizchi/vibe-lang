@@ -112,13 +112,13 @@ function publish(cache, name, count) {
   for (let i = 0; i < count; i += 1) {
     written.push(`vibe_selfhost_typing_dependency_env_reuse_v10_${name}_${i}.txt`,
       `vibe_selfhost_typing_dependency_env_reuse_eligibility_v10_${name}_${i}.txt`,
-      `vibe_selfhost_type_env_v10_${name}_${i}.tsv`,
+      `vibe_selfhost_type_env_v11_${name}_${i}.tsv`,
       `vibe_selfhost_typing_dependency_env_reuse_text_v1_${name}_${i}.txt`);
     const target = `${name}-t${i}`;
     const text = `fake type env ${name} ${i}`;
     writeFileSync(join(cache, `vibe_selfhost_typing_dependency_env_reuse_v10_${name}_${i}.txt`), `TDRE11A${seg(target)}`);
     writeFileSync(join(cache, `vibe_selfhost_typing_dependency_env_reuse_eligibility_v10_${name}_${i}.txt`), `TDRE10W${seg(`input-${i}`)}${seg(target)}${seg(text)}`);
-    writeFileSync(join(cache, `vibe_selfhost_type_env_v10_${name}_${i}.tsv`), text);
+    writeFileSync(join(cache, `vibe_selfhost_type_env_v11_${name}_${i}.tsv`), text);
     writeFileSync(join(cache, `vibe_selfhost_typing_dependency_env_reuse_text_v1_${name}_${i}.txt`), `fake dep env ${name} ${i}`);
   }
   writeFileSync(latest, written.join("\n"));

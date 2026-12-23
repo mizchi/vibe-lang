@@ -335,11 +335,16 @@ export fn engine_interface_trait_generic_malformed_rows(method_params: Array[Str
   }
   rows
 }
-export fn engine_interface_surplus_method_generic_rows(method_count: Int, method_gens: Array[(String, Array[String], Array[(String, Array[String])])]) -> Array[String] {
+fn engine_interface_trait_label_rows(_ labels: Array[String]) -> String {
+  engine_interface_bracketed(items = for label in labels {
+    engine_interface_segment(label)
+  }, separator = ";")
+}
+export fn engine_interface_surplus_method_generic_rows(method_count: Int, method_gens: Array[(String, Array[String], Array[(String, Array[String])], Array[String])]) -> Array[String] {
   let rows = array_empty()
   let mut surplus = method_count
   while surplus < Array::length(method_gens) {
-    let (surplus_name, surplus_params, surplus_bounds) = Array::get(method_gens, at = surplus)
+    let (surplus_name, surplus_params, surplus_bounds, surplus_labels) = Array::get(method_gens, at = surplus)
     let raw_params = array_empty()
     let mut sp = 0
     while sp < Array::length(surplus_params) {
@@ -353,7 +358,7 @@ export fn engine_interface_surplus_method_generic_rows(method_count: Int, method
       Array::push(raw_bounds, value = String::concat(engine_interface_segment(bound_name), engine_interface_bracketed(items = engine_interface_sorted_unique(bound_labels), separator = ",")))
       sb = sb + 1
     }
-    Array::push(rows, value = String::concat("surplus-method-generic:", String::concat(engine_interface_segment(surplus_name), String::concat(engine_interface_bracketed(items = raw_params, separator = ";"), engine_interface_bracketed(items = raw_bounds, separator = ";")))))
+    Array::push(rows, value = String::concat("surplus-method-generic:", String::concat(engine_interface_segment(surplus_name), String::concat(engine_interface_bracketed(items = raw_params, separator = ";"), String::concat(engine_interface_bracketed(items = raw_bounds, separator = ";"), engine_interface_trait_label_rows(surplus_labels))))))
     surplus = surplus + 1
   }
   rows
@@ -1261,10 +1266,10 @@ export fn engine_interface_decl_lines(stmts: Array[Stmt], include_private: Bool,
           // source order, including an empty row. Pair positionally rather
           // than by name so binder ownership remains observable even for
           // duplicate method spellings in an otherwise accepted source AST.
-          let (generic_method, method_params, generic_bounds) = if j < Array::length(method_gens) {
+          let (generic_method, method_params, generic_bounds, param_labels) = if j < Array::length(method_gens) {
             Array::get(method_gens, at = j)
           } else {
-            ("<missing-method-generic-provenance>", array_empty(), array_empty())
+            ("<missing-method-generic-provenance>", array_empty(), array_empty(), array_empty())
           }
           let bound_rows = array_empty()
           let malformed_rows = engine_interface_trait_generic_malformed_rows(method_params = method_params, generic_bounds = generic_bounds)
@@ -1307,6 +1312,9 @@ export fn engine_interface_decl_lines(stmts: Array[Stmt], include_private: Bool,
           StringBuilder::push(method_body, value = engine_interface_bracketed(items = malformed_rows, separator = ";"))
           StringBuilder::push(method_body, value = "args")
           StringBuilder::push(method_body, value = engine_interface_bracketed(items = arg_lines, separator = ";"))
+          // #4249: callers of the method write these labels.
+          StringBuilder::push(method_body, value = "labels")
+          StringBuilder::push(method_body, value = engine_interface_trait_label_rows(param_labels))
           StringBuilder::push(method_body, value = "ret")
           StringBuilder::push(method_body, value = engine_interface_segment(engine_interface_canonical_trait_method_type_expr(ty = ret, header_params = header_params, method_params = method_params)))
           Array::push(ms, value = String::concat(engine_interface_segment(mname), StringBuilder::freeze(method_body)))
@@ -1409,7 +1417,7 @@ export fn engine_incremental_implementation_identity_with_config(_ source: Strin
 /// A version that can be bumped in one place and not the other is not a
 /// version. Both sites read this.
 export fn engine_interface_identity_version() -> String {
-  "vibe-module-interface:v7"
+  "vibe-module-interface:v8"
 }
 /// What an aggregate `export { .. }` names when it does NOT name a value.
 ///

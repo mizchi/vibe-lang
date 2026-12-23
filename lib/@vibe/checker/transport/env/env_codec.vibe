@@ -309,14 +309,15 @@ fn write_trait_methods(out: CacheTextWriter, items: Array[(String, Array[TypeExp
   cache_push(out = out, text = "]")
 }
 
-fn write_trait_method_gens(out: CacheTextWriter, items: Array[(String, Array[String], Array[(String, Array[String])])]) -> Unit {
+fn write_trait_method_gens(out: CacheTextWriter, items: Array[(String, Array[String], Array[(String, Array[String])], Array[String])]) -> Unit {
   write_count(out = out, count = Array::length(items))
   let mut i = 0
   while i < Array::length(items) {
-    let (name, params, bounds) = Array::get(items, at = i)
+    let (name, params, bounds, param_labels) = Array::get(items, at = i)
     cache_segment(out = out, text = name)
     write_string_array(out = out, items = params)
     write_string_bounds(out = out, items = bounds)
+    write_string_array(out = out, items = param_labels)
     i = i + 1
   }
   cache_push(out = out, text = "]")
@@ -978,7 +979,7 @@ fn parse_trait_methods(text: String, pos: Int) -> (Array[(String, Array[TypeExpr
   }
 }
 
-fn parse_trait_method_gens(text: String, pos: Int) -> (Array[(String, Array[String], Array[(String, Array[String])])], Int) with Exception {
+fn parse_trait_method_gens(text: String, pos: Int) -> (Array[(String, Array[String], Array[(String, Array[String])], Array[String])], Int) with Exception {
   let (count, start) = parse_count_header(text = text, pos = pos, terminator = '[')
   let items = array_empty()
   let mut i = 0
@@ -986,8 +987,9 @@ fn parse_trait_method_gens(text: String, pos: Int) -> (Array[(String, Array[Stri
   while i < count {
     let (name, after_name) = parse_segment(text = text, pos = cursor)
     let (params, after_params) = parse_string_array(text = text, pos = after_name)
-    let (bounds, next) = parse_string_bounds(text = text, pos = after_params)
-    Array::push(items, value = (name, params, bounds))
+    let (bounds, after_bounds) = parse_string_bounds(text = text, pos = after_params)
+    let (param_labels, next) = parse_string_array(text = text, pos = after_bounds)
+    Array::push(items, value = (name, params, bounds, param_labels))
     cursor = next
     i = i + 1
   }
@@ -1330,21 +1332,21 @@ export fn encode_checked_dependency_paths(_ deps: Array[String]) -> String {
   }
 }
 
-/// Decode only the strict v10 environment envelope; malformed payloads throw.
+/// Decode only the strict v11 environment envelope; malformed payloads throw.
 export fn decode_checked_environment(_ text: String) -> Option[TypeEnv] with Exception {
   let normalized = normalize_persistent_cache_text(text)
-  let header = "version\t10\nenv\t"
+  let header = "version\t11\nenv\t"
   let header_len = String::length(header)
   if String::length(normalized) < header_len || normalized[0: header_len] != header {
     None
   } else {
     let (payload, after_payload) = parse_segment(text = normalized, pos = header_len)
     if after_payload + 1 != String::length(normalized) || String::char_code_at(normalized, at = after_payload) != '\n' {
-      throw("invalid persistent type env v10 envelope")
+      throw("invalid persistent type env v11 envelope")
     } else {
       let (env, end) = parse_persistent_type_env_payload(text = payload, pos = 0)
       if end != String::length(payload) {
-        throw("invalid persistent type env v10 payload")
+        throw("invalid persistent type env v11 payload")
       } else {
         Some(env)
       }
@@ -1352,19 +1354,19 @@ export fn decode_checked_environment(_ text: String) -> Option[TypeEnv] with Exc
   }
 }
 
-/// Encode the canonical v10 worker/dependency environment representation.
+/// Encode the canonical v11 worker/dependency environment representation.
 export fn encode_checked_environment(_ env: TypeEnv) -> String {
   let out = cache_text_writer()
-  cache_push(out = out, text = "version\t10\nenv\t")
+  cache_push(out = out, text = "version\t11\nenv\t")
   write_type_env_segment(out = out, env = env)
   cache_push(out = out, text = "\n")
   cache_text_finish(out)
 }
 
-/// Encode a v11 environment with absent or complete v8 lowering.
+/// Encode a v12 environment with absent or complete v8 lowering.
 export fn encode_checked_module_product(env: TypeEnv, lowering: Option[(Array[Int], Array[Int], Array[String])]) -> String {
   let out = cache_text_writer()
-  cache_push(out = out, text = "version\t11\nenv\t")
+  cache_push(out = out, text = "version\t12\nenv\t")
   write_type_env_segment(out = out, env = env)
   cache_push(out = out, text = "\n")
   match lowering {
@@ -1374,17 +1376,17 @@ export fn encode_checked_module_product(env: TypeEnv, lowering: Option[(Array[In
   cache_text_finish(out)
 }
 
-/// Extract the v10 environment prefix of an already validated canonical v11
+/// Extract the v11 environment prefix of an already validated canonical v12
 /// product. Both versions use the same length-framed environment segment.
 export fn checked_module_product_environment_text(_ text: String) -> String with Exception {
-  let version = "version\t11\n"
+  let version = "version\t12\n"
   let header = version + "env\t"
   let (length, start) = parse_count_header(text = text, pos = String::length(header), terminator = ':')
   let end = start + length
   if !String::starts_with(text, prefix = header) || end < start || end >= String::length(text) || String::char_code_at(text, at = end) != '\n' {
     throw("invalid checked module product environment segment")
   } else {
-    "version\t10\n" + text[String::length(version): end + 1]
+    "version\t11\n" + text[String::length(version): end + 1]
   }
 }
 
@@ -1392,11 +1394,11 @@ export fn checked_module_product_environment_digest(_ text: String) -> String wi
   sha256(checked_module_product_environment_text(text))
 }
 
-/// Reject an entire v11 product when its environment or lowering is malformed.
+/// Reject an entire v12 product when its environment or lowering is malformed.
 export fn decode_checked_module_product(_ text: String) -> Option[(TypeEnv, Option[(Array[Int], Array[Int], Array[String])])] {
   handle {
     let normalized = normalize_persistent_cache_text(text)
-    let header = "version\t11\nenv\t"
+    let header = "version\t12\nenv\t"
     if !String::starts_with(normalized, prefix = header) {
       None
     } else {

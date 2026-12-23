@@ -1,0 +1,313 @@
+// ADR-0120 (#4249): a trait method is a declaration, so a call to it takes
+// the labels the trait declares -- through a bound, as a dot call on a
+// bounded value, and as `Trait::method`. A parameter the trait marks `_`, or
+// does not name, is positional.
+trait Shape {
+  sub(s: Self, a: Int, b: Int) -> Int
+}
+
+struct Sq { side: Int }
+
+impl Shape for Sq {
+  sub(s: Sq, a: Int, b: Int) -> Int {
+    s.side + a - b
+  }
+}
+
+fn bound[T: Shape](_ v: T) -> Int {
+  T::sub(s = v, a = 10, b = 1)
+}
+
+fn dotted[T: Shape](_ v: T) -> Int {
+  v.sub(a = 10, b = 1)
+}
+
+fn dotted_through_a_name[T: Shape](_ v: T) -> Int {
+  let w = v
+  w.sub(a = 10, b = 1)
+}
+
+fn namespaced(_ v: Sq) -> Int {
+  Shape::sub(s = v, a = 10, b = 1)
+}
+
+fn as_a_value[T: Shape](_ v: T) -> Int {
+  let f = T::sub
+  f(v, 10, 1)
+}
+
+// `_` and an optional parameter.
+trait Scale {
+  scale(_ s: Self, by?: Int, plus: Int) -> Int
+}
+
+impl Scale for Sq {
+  scale(_ s: Sq, by?: Int, plus: Int) -> Int {
+    let k = match by {
+      Some(n) => n,
+      None => 2
+    }
+    s.side * k + plus
+  }
+}
+
+fn scaled[T: Scale](_ v: T) -> Int {
+  T::scale(v, by = 3, plus = 1)
+}
+
+fn scaled_by_default[T: Scale](_ v: T) -> Int {
+  T::scale(v, plus = 1)
+}
+
+fn scaled_dotted[T: Scale](_ v: T) -> Int {
+  v.scale(plus = 1) + v.scale(by = 3, plus = 1)
+}
+
+// A trait that names no parameter: positional through the trait, and the
+// impl's own names at a call to the impl's function.
+trait Plain {
+  minus(Self, Int, Int) -> Int
+}
+
+impl Plain for Sq {
+  minus(s: Sq, a: Int, b: Int) -> Int {
+    s.side + a - b
+  }
+}
+
+fn plain[T: Plain](_ v: T) -> Int {
+  T::minus(v, 10, 1) + v.minus(10, 1)
+}
+
+// The labels come from the trait that declares the method, whichever bound
+// reaches it, and a trait's own type parameter does not disturb them.
+trait Child: Shape {
+  name(_ s: Self) -> String
+}
+
+impl Child for Sq {
+  name(_ s: Sq) -> String {
+    "sq"
+  }
+}
+
+fn inherited[T: Child](_ v: T) -> String {
+  "\{T::name(v)} \{T::sub(s = v, a = 10, b = 1)} \{v.sub(a = 1, b = 10)}"
+}
+
+trait Pick[A] {
+  pick(_ s: Self, first: A, second: A) -> A
+}
+
+impl Pick[Int] for Sq {
+  pick(_ s: Sq, first: Int, second: Int) -> Int {
+    first - second
+  }
+}
+
+fn picked[T: Pick[Int]](_ v: T) -> Int {
+  T::pick(v, first = 10, second = 1)
+}
+
+// Two parameters of a nested binder's bound, and a method with a generic of
+// its own.
+trait Fold {
+  fold_with: [A](_ s: Self, init: A, f: (A, Int) -> A) -> A
+}
+
+impl Fold for Sq {
+  fold_with[A](_ s: Sq, init: A, f: (A, Int) -> A) -> A {
+    f(init, s.side)
+  }
+}
+
+fn folded[T: Fold](_ v: T) -> String {
+  T::fold_with(v, init = "side ", f = (acc, n) -> "\{acc}\{n}")
+}
+
+fn nested(_ sq: Sq) -> Int {
+  let inner = [U: Shape](u: U) -> Int {
+    U::sub(s = u, a = 10, b = 1) + u.sub(a = 10, b = 1)
+  }
+  inner(sq)
+}
+
+fn passed[A](_ a: A) -> A {
+  a
+}
+
+// The receiver is a `T` by its own annotation, by the call around the lambda,
+// or by the call that returned it.
+fn over_values[T: Shape](_ xs: Array[T]) -> Array[Int] {
+  let looped = for x in xs {
+    x.sub(a = 10, b = 1)
+  }
+  let dotted = Array::map(xs, f = (x: T) -> x.sub(a = 10, b = 1))
+  let late = Array::map(xs, f = (x) -> x.sub(a = 10, b = 1))
+  let qualified = Array::map(xs, f = (x) -> T::sub(s = x, a = 10, b = 1))
+  Array::concat(Array::concat(looped, late), Array::concat(dotted, qualified))
+}
+
+fn of_result[T: Shape](_ v: T) -> Int {
+  let bound = passed(v)
+  bound.sub(a = 10, b = 1) * 1000 + passed(v).sub(a = 10, b = 1)
+}
+
+fn of_nested[T: Shape](_ xs: Array[T]) -> Array[Int] {
+  Array::fold(xs, init = [], f = (acc, x) -> Array::concat(acc, Array::map([x], f = (y) -> y.sub(a = 10, b = 1) + x.sub(a = 1, b = 10))))
+}
+
+fn of_option[T: Shape](_ o: Option[T]) -> Int {
+  match o {
+    Some(x) => x.sub(a = 10, b = 1),
+    None => 0
+  }
+}
+
+test "a receiver bound by a loop, a callback and a pattern" {
+  let xs = [Sq::{ side: 100 }, Sq::{ side: 200 }]
+  inspect(over_values(xs), content = "[109, 209, 109, 209, 109, 209, 109, 209]")
+  inspect(of_option(Some(Sq::{ side: 100 })), content = "109")
+  inspect(of_result(Sq::{ side: 100 }), content = "109109")
+  inspect(of_nested(xs), content = "[200, 400]")
+}
+
+test "the labels a trait declares" {
+  let sq = Sq::{ side: 100 }
+  inspect(bound(sq), content = "109")
+  inspect(dotted(sq), content = "109")
+  inspect(dotted_through_a_name(sq), content = "109")
+  inspect(namespaced(sq), content = "109")
+  inspect(as_a_value(sq), content = "109")
+  inspect(sq.sub(a = 10, b = 1), content = "109")
+  inspect(Sq::sub(s = sq, a = 10, b = 1), content = "109")
+}
+
+test "a positional receiver and an omitted optional parameter" {
+  let sq = Sq::{ side: 100 }
+  inspect(scaled(sq), content = "301")
+  inspect(scaled_by_default(sq), content = "201")
+  inspect(scaled_dotted(sq), content = "502")
+  inspect(Scale::scale(sq, plus = 1), content = "201")
+  inspect(sq.scale(by = 3, plus = 1), content = "301")
+}
+
+test "a trait that names no parameter" {
+  let sq = Sq::{ side: 100 }
+  inspect(plain(sq), content = "218")
+  inspect(Plain::minus(sq, 10, 1), content = "109")
+  inspect(Sq::minus(s = sq, a = 10, b = 1), content = "109")
+}
+
+test "a supertrait's method and an applied trait" {
+  let sq = Sq::{ side: 100 }
+  inspect(inherited(sq), content = "sq 109 91")
+  inspect(picked(sq), content = "9")
+}
+
+test "a method generic and a nested binder" {
+  let sq = Sq::{ side: 100 }
+  inspect(folded(sq), content = "side 100")
+  inspect(nested(sq), content = "218")
+}
+
+// A program's own renderer and equality traits, whose calls the compiler
+// writes: they name no argument.
+trait Show {
+  to_string(self: Self) -> String
+}
+
+trait Eq {
+  equals(a: Self, b: Self) -> Bool
+}
+
+impl Show for Sq {
+  to_string(self: Sq) -> String {
+    "Sq\{self.side}"
+  }
+}
+
+impl Eq for Sq {
+  equals(a: Sq, b: Sq) -> Bool {
+    a.side == b.side
+  }
+}
+
+fn shown[T: Show](_ v: T) -> String {
+  "<\{v}>"
+}
+
+fn same[T: Eq](a: T, b: T) -> Bool {
+  a == b
+}
+
+test "calls the compiler writes to a trait with named parameters" {
+  let sq = Sq::{ side: 100 }
+  inspect(shown(sq), content = "<Sq100>")
+  inspect(same(a = sq, b = Sq::{ side: 100 }), content = "true")
+  inspect(same(a = sq, b = Sq::{ side: 1 }), content = "false")
+}
+
+trait Gather[F[_]] {
+  gather(_ xs: F[Int], a: Int, b: Int) -> Int
+}
+
+impl Gather for Array {
+  gather(_ xs: Array[Int], a: Int, b: Int) -> Int {
+    Array::length(xs) * 100 + a - b
+  }
+}
+
+impl Gather for Option {
+  gather(_ xs: Option[Int], a: Int, b: Int) -> Int {
+    5000 + a - b
+  }
+}
+
+fn gathered[F[_]: Gather](_ xs: F[Int]) -> (Int, Int) {
+  (F::gather(xs, a = 10, b = 1), xs.gather(a = 10, b = 1))
+}
+
+test "a value of a bounded constructor parameter takes the trait's labels" {
+  inspect(gathered([1, 2]), content = "(209, 209)")
+  inspect(gathered(Some(1)), content = "(5009, 5009)")
+}
+
+// The wrapper `Step::by` is called by the trait's declaration: an optional
+// slot stays optional, and a label is one whatever it is spelled.
+trait Step {
+  by(_ s: Self, _ times?: Int) -> Int
+  span(Self, arg_0: Int, Int) -> Int
+}
+
+struct Pace { len: Int }
+
+impl Step for Pace {
+  by(_ s: Pace, _ times?: Int) -> Int {
+    match times {
+      Some(n) => s.len * n,
+      None => s.len
+    }
+  }
+  span(s: Pace, arg_0: Int, m: Int) -> Int {
+    s.len + arg_0 - m
+  }
+}
+
+fn stepped[T: Step](_ v: T) -> Array[Int] {
+  [
+    T::by(v),
+    T::by(v, 3),
+    v.by(),
+    v.by(3),
+    Step::by(v),
+    Step::by(v, 3),
+    T::span(v, arg_0 = 20, 1),
+    v.span(arg_0 = 20, 1),
+    Step::span(v, arg_0 = 20, 1)
+  ]
+}
+
+test "a wrapper is called by the trait's declaration" {
+  inspect(stepped(Pace::{ len: 100 }), content = "[100, 300, 100, 300, 100, 300, 119, 119, 119]")
+}

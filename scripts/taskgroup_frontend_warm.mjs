@@ -250,8 +250,8 @@ async function stageCheckedProducts(directory, outcomes, modules, interfaceDiges
     : "";
   for (const { artifact } of outcomes.values()) {
     const { module, env, cacheProduct, fingerprint } = artifact;
-    const envHeader = "version\t10\n";
-    const productHeader = `checked-worker-cache\t1\t${fingerprint}\nversion\t11\n`;
+    const envHeader = "version\t11\n";
+    const productHeader = `checked-worker-cache\t1\t${fingerprint}\nversion\t12\n`;
     if (!env.startsWith(envHeader) || !cacheProduct.startsWith(productHeader + env.slice(envHeader.length))) {
       throw new Error(`TaskGroup checked product disagrees with its environment: ${module}`);
     }

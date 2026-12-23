@@ -319,17 +319,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const dir = process.argv[2];
 const wire = fs.readFileSync(path.join(dir, "leaf.env"), "utf8");
-assert.ok(wire.startsWith("version\t10\nenv\t"));
+assert.ok(wire.startsWith("version\t11\nenv\t"));
 const records = fs.readdirSync(path.join(dir, "cache"));
 assert.equal(records.length, 1, "one worker outcome must publish one cache file");
-assert.ok(records[0].includes("selfhost_type_env_v10"));
+assert.ok(records[0].includes("selfhost_type_env_v11"));
 const disk = fs.readFileSync(path.join(dir, "cache", records[0]), "utf8");
-assert.equal(disk, "version\t11\n" + wire.slice("version\t10\n".length) + "lowering\tmissing\n");
+assert.equal(disk, "version\t12\n" + wire.slice("version\t11\n".length) + "lowering\tmissing\n");
 NODE
 then
   die "worker TypeEnv transport was not wrapped as an unavailable-table record"
 else
-  note "worker v10 transport publishes one v11 record with lowering unavailable"
+  note "worker v11 transport publishes one v12 record with lowering unavailable"
 fi
 
 # Publish an actual nonempty lowering product, then mutate its inputs to prove
@@ -390,7 +390,7 @@ publish("missing", null);
 publish("truncated", product.slice(0, -8));
 publish("wrong-fingerprint", product.replace(header, `checked-worker-cache\t1\t${fp}-other\n`));
 publish("wrong-version", product.replace("checked-worker-cache\t1\t", "checked-worker-cache\t0\t"));
-publish("old-record", product.replace("version\t11\n", "version\t10\n"));
+publish("old-record", product.replace("version\t12\n", "version\t11\n"));
 publish("old-table", product.replace(marker, "module_typed_lowering_offsets\tv7\n"));
 const badCount = product.replace(/(module_typed_lowering_offsets\tcount\t)[0-9]+\n/, "$1999999\n");
 assert.notEqual(badCount, product, "count mutation did not land");

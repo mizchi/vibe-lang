@@ -191,6 +191,36 @@ fn positional_prefix(slots: Array[Int], i: Int, text: String) -> String {
   }
 }
 
+/// A trait method's parameters as written: `x: T`, `x?: T` (whose stored type
+/// is the `Option` around `T`), `_ x: T`, or a bare `T`.
+export fn trait_method_param_texts(params: Array[TypeExpr], labels: Array[String]) -> Array[String] {
+  let out: Array[String] = []
+  let mut i = 0
+  while i < Array::length(params) {
+    let ty = Array::get(params, at = i)
+    let label = if i < Array::length(labels) {
+      Array::get(labels, at = i)
+    } else {
+      "_"
+    }
+    let written = match ty {
+      TyApp("Option", args) => if String::ends_with(label, suffix = "?") && Array::length(args) == 1 {
+        Array::get(args, at = 0)
+      } else {
+        ty
+      },
+      _ => ty
+    }
+    Array::push(out, value = if label == "_" {
+      print_type_expr(ty)
+    } else {
+      String::concat(label, String::concat(": ", print_type_expr(written)))
+    })
+    i = i + 1
+  }
+  out
+}
+
 fn block_row_suffix(_ name: String) -> String {
   let mut i = 0
   let mut out = ""
@@ -1142,9 +1172,10 @@ fn print_stmt_tree(_ s: Stmt) -> String {
           // order so print_program does not collapse semantic bound changes.
           let type_params = ArrayBuilder::new()
           let bounds = ArrayBuilder::new()
+          let labels: Array[String] = []
           let mut g = 0
           while g < Array::length(method_gens) {
-            let (generic_method, generic_params, generic_bounds) = Array::get(method_gens, at = g)
+            let (generic_method, generic_params, generic_bounds, method_labels) = Array::get(method_gens, at = g)
             if generic_method == method_name {
               let mut p = 0
               while p < Array::length(generic_params) {
@@ -1156,6 +1187,9 @@ fn print_stmt_tree(_ s: Stmt) -> String {
                 ArrayBuilder::push(bounds, value = Array::get(generic_bounds, at = b))
                 b = b + 1
               }
+              for label in method_labels {
+                Array::push(labels, value = label)
+              }
             } else {
               ()
             }
@@ -1163,9 +1197,7 @@ fn print_stmt_tree(_ s: Stmt) -> String {
           }
           let generic_header = print_bounded_type_params(params = ArrayBuilder::freeze(type_params), bounds = ArrayBuilder::freeze(bounds))
           let params_str = if Array::length(params) > 0 {
-            String::concat("(", String::concat(join(arr = for pt in params {
-              print_type_expr(pt)
-            }, sep = ", "), ")"))
+            String::concat("(", String::concat(join(arr = trait_method_param_texts(params = params, labels = labels), sep = ", "), ")"))
           } else ""
           String::concat("  ", String::concat(method_name, String::concat(generic_header, String::concat(params_str, String::concat(" -> ", print_type_expr(ret))))))
         }

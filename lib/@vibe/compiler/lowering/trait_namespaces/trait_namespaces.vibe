@@ -169,7 +169,7 @@ fn trait_decl_is_yielding_marker(stmts: Array[Stmt], name: String, supers: Array
 /// Collect every trait's per-method generic binders (name -> [(method,
 /// type_params, bounds)]) from STrait's 5th field. Only traits that declare a
 /// non-empty binder on at least one method are kept, so this stays inert.
-fn collect_trait_method_gens(_ stmts: Array[Stmt]) -> Array[(String, Array[(String, Array[String], Array[(String, Array[String])])])] {
+fn collect_trait_method_gens(_ stmts: Array[Stmt]) -> Array[(String, Array[(String, Array[String], Array[(String, Array[String])], Array[String])])] {
   let out = array_empty()
   let mut i = 0
   while i < Array::length(stmts) {
@@ -178,7 +178,7 @@ fn collect_trait_method_gens(_ stmts: Array[Stmt]) -> Array[(String, Array[(Stri
         let mut any = false
         let mut j = 0
         while j < Array::length(method_gens) {
-          let (_, tps, _) = Array::get(method_gens, at = j)
+          let (_, tps, _, _) = Array::get(method_gens, at = j)
           if Array::length(tps) > 0 {
             any = true
           } else {
@@ -201,7 +201,7 @@ fn collect_trait_method_gens(_ stmts: Array[Stmt]) -> Array[(String, Array[(Stri
 
 /// Look up a method's `(type_params, bounds)` in a trait's method-gen table.
 /// Returns None when the method has no binder (empty type_params).
-fn lookup_method_gen(table: Array[(String, Array[(String, Array[String], Array[(String, Array[String])])])], trait_name: String, method: String) -> Option[(Array[String], Array[(String, Array[String])])] {
+fn lookup_method_gen(table: Array[(String, Array[(String, Array[String], Array[(String, Array[String])], Array[String])])], trait_name: String, method: String) -> Option[(Array[String], Array[(String, Array[String])])] {
   let mut i = 0
   let mut result = None
   while i < Array::length(table) {
@@ -209,7 +209,7 @@ fn lookup_method_gen(table: Array[(String, Array[(String, Array[String], Array[(
     if tn == trait_ref_name(trait_name) {
       let mut j = 0
       while j < Array::length(gens) {
-        let (mname, tps, bounds) = Array::get(gens, at = j)
+        let (mname, tps, bounds, _) = Array::get(gens, at = j)
         if mname == method && Array::length(tps) > 0 {
           result = Some((tps, bounds))
           j = Array::length(gens)
@@ -267,7 +267,7 @@ fn lookup_trait_method_param_types(traits: Array[(String, Array[(String, Array[T
 /// Find the trait, among those `type_name` implements, that declares a
 /// method-level binder for `method`. Returns its (type_params, bounds, param
 /// types) so the impl method can be re-typed.
-fn find_method_generic_for_impl(impl_map: Array[(String, String)], gen_table: Array[(String, Array[(String, Array[String], Array[(String, Array[String])])])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], type_name: String, method: String) -> Option[(Array[String], Array[(String, Array[String])], Array[TypeExpr])] {
+fn find_method_generic_for_impl(impl_map: Array[(String, String)], gen_table: Array[(String, Array[(String, Array[String], Array[(String, Array[String])], Array[String])])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], type_name: String, method: String) -> Option[(Array[String], Array[(String, Array[String])], Array[TypeExpr])] {
   let mut i = 0
   let mut result = None
   while i < Array::length(impl_map) {
@@ -375,7 +375,7 @@ fn impl_method_writes_no_binder(stmts: Array[Stmt], owner: String, tparams: Arra
 /// `[X: Bound]` binder, re-attach the binder to the EFn and annotate its params
 /// with the trait method's declared types. Idempotent: an EFn that already
 /// carries the binder has more type parameters than its impl, and is skipped.
-fn inject_method_generics_reporting_change(stmts: Array[Stmt], impl_map: Array[(String, String)], gen_table: Array[(String, Array[(String, Array[String], Array[(String, Array[String])])])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], own_end: Int) -> Bool {
+fn inject_method_generics_reporting_change(stmts: Array[Stmt], impl_map: Array[(String, String)], gen_table: Array[(String, Array[(String, Array[String], Array[(String, Array[String])], Array[String])])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], own_end: Int) -> Bool {
   let mut changed = false
   let mut i = 0
   while i < own_end {
@@ -489,7 +489,7 @@ fn impl_param_trait_formals(stmts: Array[Stmt], trait_name: String, method: Stri
           Array::push(names, value = tp)
         }
         for g in method_gens {
-          let (mname, tps, _) = g
+          let (mname, tps, _, _) = g
           if mname == method {
             for tp in tps {
               Array::push(names, value = tp)
@@ -1165,9 +1165,9 @@ fn trait_operation_dict_already_materialized(stmts: Array[Stmt], trait_name: Str
   found
 }
 
-fn trait_operation_method_generics(method_gens: Array[(String, Array[String], Array[(String, Array[String])])], method_index: Int, method_name: String) -> (Array[String], Array[(String, Array[String])]) {
+fn trait_operation_method_generics(method_gens: Array[(String, Array[String], Array[(String, Array[String])], Array[String])], method_index: Int, method_name: String) -> (Array[String], Array[(String, Array[String])]) {
   if method_index < Array::length(method_gens) {
-    let (source_name, params, bounds) = Array::get(method_gens, at = method_index)
+    let (source_name, params, bounds, _) = Array::get(method_gens, at = method_index)
     if source_name == method_name {
       (params, bounds)
     } else {
@@ -1188,8 +1188,10 @@ fn trait_operation_bound_key(trait_name: String, header_params: Array[String]) -
   }
 }
 
-fn trait_operation_param_name(ty: TypeExpr, index: Int, dispatch: String) -> String {
-  if index == 0 {
+/// The name a `Trait::operation` wrapper gives a parameter the trait does not
+/// name, apart from every name the trait does write in `labels`.
+fn trait_operation_param_name(ty: TypeExpr, index: Int, dispatch: String, labels: Array[String]) -> String {
+  let mut name = if index == 0 {
     match ty {
       TyName(name) => if name == dispatch {
         "self"
@@ -1207,6 +1209,53 @@ fn trait_operation_param_name(ty: TypeExpr, index: Int, dispatch: String) -> Str
     TyFn(_, _, _) => String::concat("f_", __to_string(index)),
     _ => String::concat("arg_", __to_string(index))
   }
+  while Array::any(labels, f = (label) -> trait_operation_label_param(label) == name) {
+    name = name + "_"
+  }
+  name
+}
+
+/// The parameter `label` declares: the name after a `_ ` marker, without the
+/// `?` of an optional one.
+fn trait_operation_label_param(_ label: String) -> String {
+  let start = if String::starts_with(label, prefix = "_ ") {
+    2
+  } else {
+    0
+  }
+  String::substring(label, start = start, end = if String::ends_with(label, suffix = "?") {
+    String::length(label) - 1
+  } else {
+    String::length(label)
+  })
+}
+
+/// The labels `trait_name` declares for `method_name`, `_` for a parameter it
+/// does not name.
+fn trait_operation_labels(stmts: Array[Stmt], trait_name: String, method_name: String, count: Int) -> Array[String] {
+  let out: Array[String] = []
+  for stmt in stmts {
+    match stmt {
+      STrait(_, name, _, _, method_gens, _) => if name == trait_name && Array::length(out) == 0 {
+        for row in method_gens {
+          if Array::length(out) == 0 && row.0 == method_name {
+            for label in row.3 {
+              Array::push(out, value = label)
+            }
+          } else {
+            ()
+          }
+        }
+      } else {
+        ()
+      },
+      _ => ()
+    }
+  }
+  while Array::length(out) < count {
+    Array::push(out, value = "_")
+  }
+  out
 }
 
 /// Derive public `Trait::operation` wrappers without introducing bare names.
@@ -1288,11 +1337,23 @@ export fn derive_trait_namespace_operations(stmts: Array[Stmt], own_end: Int) ->
               ])
               let value_params = array_empty()
               let call_args = array_empty()
+              let labels = trait_operation_labels(stmts = stmts, trait_name = owner, method_name = method_name, count = Array::length(raw_params))
               let mut pi = 0
               while pi < Array::length(raw_params) {
                 let param_ty = trait_operation_substitute_self(ty = Array::get(raw_params, at = pi), replacement = dispatch)
-                let param_name = trait_operation_param_name(ty = param_ty, index = pi, dispatch = dispatch)
-                Array::push(value_params, value = (param_name, Some(param_ty)))
+                let label = Array::get(labels, at = pi)
+                // #4249: a named parameter keeps its name and its `?`. The
+                // checker reads which of them are positional from the trait.
+                let param_name = if label == "_" {
+                  trait_operation_param_name(ty = param_ty, index = pi, dispatch = dispatch, labels = labels)
+                } else {
+                  trait_operation_label_param(label)
+                }
+                Array::push(value_params, value = (if String::ends_with(label, suffix = "?") {
+                  param_name + "?"
+                } else {
+                  param_name
+                }, Some(param_ty)))
                 Array::push(call_args, value = EIdent(param_name, synthetic_off))
                 pi = pi + 1
               }

@@ -206,3 +206,42 @@ test "a method call's missing-label span is the written method name" {
   inspect(String::contains(message, needle = "label the arguments of P::bump: write `n = ` before argument 1"), content = "true")
   inspect(String::contains(message, needle = "[@off=\{start}:\{start + 4}]"), content = "true")
 }
+
+fn trait_source() -> String {
+  "trait Shape {\n  sub[X](_ s: Self, a: X, by?: Int, Array[X]) -> Int\n  name() -> String\n}\n"
+}
+
+/// The labels each trait method of `source` declares, as `name:labels` lines.
+fn trait_labels(_ source: String) -> String with Exception {
+  let rows: Array[String] = []
+  for stmt in parsed(source) {
+    match stmt {
+      STrait(_, _, _, _, methods, _) => for method in methods {
+        Array::push(rows, value = method.0 + ":" + String::join(method.3, sep = ","))
+      },
+      _ => ()
+    }
+  }
+  String::join(rows, sep = "\n")
+}
+
+test "a trait method keeps what a call writes for each parameter (#4249)" {
+  inspect(trait_labels(trait_source()), content = "sub:_ s,a,by?,_\nname:")
+  inspect(trait_labels("trait Size {\n  size(Self) -> Int\n  both((Int, Int), Self) -> Int\n}\n"), content = "size:_\nboth:_,_")
+}
+
+test "the printer writes a trait method's parameters back (#4249)" {
+  let printed = print_program(parsed(trait_source()))
+  inspect(String::contains(printed, needle = "(_ s: Self, a: X, by?: Int, Array[X]) -> Int"), content = "true")
+  inspect(trait_labels(printed), content = "sub:_ s,a,by?,_\nname:")
+}
+
+test "`_` on an impl method's parameter (#4249)" {
+  let source = "struct Sq {\n  side: Int\n}\n\nimpl Shape for Sq {\n  plus(_ s: Sq, n: Int, _ m: Int) -> Int {\n    s.side + n + m\n  }\n}\n"
+  inspect(slots(source), content = "Sq::plus:0,2")
+  inspect(slots(print_program(parsed(source))), content = "Sq::plus:0,2")
+}
+
+test "`_` before a trait parameter with no name is refused (#4249)" {
+  inspect(String::contains(parse_error("trait Shape {\n  area(_ Self) -> Int\n}\n"), needle = "write `_ x: Self`, or `Self` alone"), content = "true")
+}

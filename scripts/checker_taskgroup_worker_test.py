@@ -106,7 +106,7 @@ for name in ['one','two','four','repeat','failure']:
             for job in queue:
                 job=Path(job);assert (job/'outcome.txt').read_text().strip()=='ok'
                 fp=(job/'fingerprint.out').read_text().strip()
-                assert (job/'cache.out').read_text().startswith('checked-worker-cache\t1\t'+fp+'\nversion\t11\n')
+                assert (job/'cache.out').read_text().startswith('checked-worker-cache\t1\t'+fp+'\nversion\t12\n')
                 import re
                 assert re.search(r'module_typed_lowering_offsets\tcount\t[1-9][0-9]*\n', (job/'cache.out').read_text()), 'missing actual Double lowering rows'
                 control=out/f'control-{job.name}';control.mkdir()

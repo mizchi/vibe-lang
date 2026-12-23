@@ -268,11 +268,9 @@ fn hoisted_binding_type(annotation: Option[TypeExpr], defs: Array[TypeDef]) -> T
 /// `Option[TypeExpr]` into a type, so there is one implementation of that rule
 /// rather than a copy per slot.
 ///
-/// One shape IS excluded, because for it a synthesized signature would be
-/// WRONG rather than merely imprecise: an optional or labeled parameter (a
-/// trailing `?` in the raw AST name, see `labeled_param_base_name`) may be
-/// omitted by a legitimate call, so a strict arity would report a false error.
-/// It keeps the `CtUnknown` the hoist gave everything before this. Ordered
+/// An optional parameter (`x?: T`) hoists as the `Option[T]` it is. A call may
+/// omit it, and the hoist binds the call header beside the type, so call
+/// placement has filled the slot by the time the arity is judged. Ordered
 /// (backward-reference) code is unaffected either way: the binding's own
 /// statement fills in the precise type when it is reached and shadows this
 /// pre-binding.
@@ -391,22 +389,10 @@ export fn hoisted_fn_signature(value: Expr, defs: Array[TypeDef]) -> Type {
   match value {
     EFn(tparams, _bounds, params, ret, eff, _body) => {
       let ptys = array_empty()
-      let mut usable = true
-      let mut i = 0
-      while i < Array::length(params) {
-        let (pname, pann) = Array::get(params, at = i)
-        if labeled_param_base_name(pname) != pname {
-          usable = false
-        } else {
-          Array::push(ptys, value = hoisted_slot_type(annotation = pann, tparams = tparams, defs = defs))
-        }
-        i = i + 1
+      for param in params {
+        Array::push(ptys, value = hoisted_slot_type(annotation = param.1, tparams = tparams, defs = defs))
       }
-      if usable {
-        CtFn(ptys, hoisted_slot_type(annotation = ret, tparams = tparams, defs = defs), eff)
-      } else {
-        CtUnknown
-      }
+      CtFn(ptys, hoisted_slot_type(annotation = ret, tparams = tparams, defs = defs), eff)
     },
     _ => CtUnknown
   }

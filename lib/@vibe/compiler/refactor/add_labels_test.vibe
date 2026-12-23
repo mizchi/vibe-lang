@@ -161,3 +161,10 @@ test "bare method retry labels the written receiver and the following arguments"
   let _ = check_program(parse_program_located(tokens = tokens, starts = starts, source = result.source), checked_error_row = false)
   assert_eq(result.labels, 3)
 }
+
+test "a call through a trait takes the names the trait declares (#4249)" {
+  let decls = "trait Shape {\n  sub(_ s: Self, a: Int, b: Int) -> Int\n  area(Self, Int) -> Int\n}\nstruct Sq {\n  side: Int\n}\nimpl Shape for Sq {\n  sub(_ s: Sq, a: Int, b: Int) -> Int {\n    s.side + a - b\n  }\n  area(s: Sq, k: Int) -> Int {\n    s.side * k\n  }\n}\n"
+  let source = decls + "fn via[T: Shape](_ v: T) -> Int {\n  T::sub(v, 10, 1) + v.sub(10, 1) + T::area(v, 2) + v.area(2)\n}\nfn direct(_ v: Sq) -> Int {\n  Shape::sub(v, 10, 1)\n}\n"
+  inspect(edited(source = source, policy = add_labels_positional_none) == decls + "fn via[T: Shape](_ v: T) -> Int {\n  T::sub(v, a = 10, b = 1) + v.sub(a = 10, b = 1) + T::area(v, 2) + v.area(2)\n}\nfn direct(_ v: Sq) -> Int {\n  Shape::sub(v, a = 10, b = 1)\n}\n", content = "true")
+  inspect(settled(source = source, policy = add_labels_positional_none), content = "true")
+}

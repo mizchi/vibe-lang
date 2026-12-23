@@ -151,6 +151,16 @@ Renaming a labeled parameter of an exported function is a breaking change.
 An `impl` method must use the trait method's labels and `_` positions, and a
 mismatch is an error at the impl.
 
+**The trait is the declaration a trait call resolves to** (#4249).
+`T::sub(..)` through a bound, `v.sub(..)` on a value of a bounded `T`, and
+`Shape::sub(..)` take the labels the trait wrote, whichever impl runs. The
+labels are part of the trait's interface, so they reach an importer and a
+change to one invalidates its caches. A trait may still leave a parameter
+unnamed (`area(Self) -> Int`). There is then no label to write: a call
+through the trait passes that argument by position, and a label on it is an
+error. The impl's own name for such a parameter is the label of a call to
+the impl's function (`Sq::area`), and D6 does not constrain it.
+
 For a component export, a WIT parameter takes the vibe label, or the
 internal name for a `_` parameter, mapped to kebab-case. The WIT is still
 derived (ADR-0113).

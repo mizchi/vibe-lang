@@ -249,7 +249,10 @@ they could never be right.
 ### 2.3 Functions and calling convention
 - Lambdas `(x) -> { ... }`, and the separated-annotation form
   `let f: (T) -> U = (x) -> { ... }`.
-- Labeled arguments `f(x=10)` / `x~`.
+- Argument labels (ADR-0120): a call to a declaration writes `name = value`
+  for each parameter, in declared order, except the ones the declaration marks
+  `_`. A call through a function value is positional. A trait method is a
+  declaration, and its impls keep its labels.
 - Shorthands: sections `_ * 2`, the `_` placeholder.
 - **Pipe-first** `x |> f` (ADR-0020) with `_` slot substitution: `x |> f` is
   `f(x)` and `x |> f(a, b)` is `f(x, a, b)`. The desugaring happens in the

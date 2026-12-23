@@ -19,12 +19,26 @@ let capture_epoch: Array[Int] = [0]
 let capture_active: Array[Bool] = [false]
 let raw_calls: Array[(Expr, Array[Expr], Bool, Int)] = []
 let checked_cells: Array[(Int, Array[Int])] = []
+let retyping_depth: Array[Int] = [0]
 
 export fn call_placement_capture_begin() -> Unit {
   Array::truncate(raw_calls, length = 0)
   Array::truncate(checked_cells, length = 0)
   Array::set(capture_epoch, at = 0, value = Array::get(capture_epoch, at = 0) + 1)
   Array::set(capture_active, at = 0, value = true)
+  Array::set(retyping_depth, at = 0, value = 0)
+}
+
+/// A retention re-check types a body again with other parameter types, so a
+/// call in it can resolve to another callee than the one it is placed by, or
+/// to none (`v.sub(a = 1)` on a bounded `T` that is now a region's carrier,
+/// #4249). Between these two calls a placement already published is kept.
+export fn call_placement_retyping_begin() -> Unit {
+  Array::set(retyping_depth, at = 0, value = Array::get(retyping_depth, at = 0) + 1)
+}
+
+export fn call_placement_retyping_end() -> Unit {
+  Array::set(retyping_depth, at = 0, value = Array::get(retyping_depth, at = 0) - 1)
 }
 
 export fn call_placement_capture_end() -> Unit {
@@ -142,7 +156,8 @@ fn placement_refusal_message(cell: Array[Int], callee: Expr, offset: Int) -> Str
 /// Capture source structure only. Callee resolution and slot selection belong
 /// to call typing, after the actual value binding has been selected.
 export fn call_placement_capture_source(callee: Expr, args: Array[Expr], offset: Int, cell: Array[Int], macro_call: Bool) -> Unit {
-  if Array::get(capture_active, at = 0) && (call_placement_raw(cell) is None) {
+  let settled = Array::get(retyping_depth, at = 0) > 0 && (call_placement_get(cell) is Some(_))
+  if Array::get(capture_active, at = 0) && !settled && (call_placement_raw(cell) is None) {
     let id = Array::length(raw_calls)
     Array::push(raw_calls, value = (callee, args, macro_call, offset))
     placement_begin(cell = cell, role = 0)
