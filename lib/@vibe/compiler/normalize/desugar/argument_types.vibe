@@ -30,7 +30,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty, eq_subst_ty
+  eq_expand_alias_ty, eq_subst_ty, written_type
 }
 
 import ./equality_shape_queries.vibe {
@@ -642,7 +642,7 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       // parameter's spelling. This result inference does not classify the
       // lambda as a synthetic marker or remove its runtime call/table slot.
       EFn(type_params, _, params, ret, _, body) => {
-        let ann = match ret {
+        let written = match ret {
           None => if Array::length(params) == 1 {
             let (param_name, param_ty) = Array::get(params, at = 0)
             match body {
@@ -654,10 +654,13 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
           } else None,
           _ => ret
         }
-        let head = match ann {
-          Some(TyName(n)) => Some(n),
-          Some(TyApp(n, _)) => Some(n),
-          _ => None
+        let head = match written {
+          Some(t) => match written_type(t = t, formals = type_params) {
+            TyName(n) => Some(n),
+            TyApp(n, _) => Some(n),
+            _ => None
+          },
+          None => None
         }
         match head {
           Some(n) => if formals_contain_source_name(formals = type_params, n = n) {

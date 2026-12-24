@@ -25,7 +25,11 @@ import ./callable_names.vibe {
 }
 
 import ./constructor_annotations.vibe {
-  expand_seed_constructor_alias, seed_ctor_payload, texpr_shape
+  seed_ctor_payload, texpr_shape
+}
+
+import ./equality_aliases.vibe {
+  written_type
 }
 
 import ./equality_shape_queries.vibe {
@@ -45,11 +49,7 @@ import ./lambda_return_shapes.vibe {
 }
 
 import ./shape_environment.vibe {
-  constructor_head_key, shape_key, tuple_shape_key
-}
-
-import ./state.vibe {
-  dtd_eq_type_aliases
+  shape_key, tuple_shape_key
 }
 
 import ./type_name_occurrences.vibe {
@@ -78,7 +78,13 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
   mask_shadowed_names_into(out = out, base = base, names = pnames)
   let mut i = 0
   while i < Array::length(params) {
-    let (raw_pname, ann) = Array::get(params, at = i)
+    let (raw_pname, written) = Array::get(params, at = i)
+    // The annotation is read through its aliases here, once: every row below is
+    // the row the same parameter has when its type is spelled out.
+    let ann = match written {
+      Some(te) => Some(written_type(t = te, formals = tparams)),
+      None => None
+    }
     // #2991: a labeled (`x~`) or optional (`x?`) parameter keeps its marker on
     // the NAME at this stage, while the body refers to it as `x`. Seeding under
     // the marked spelling recorded a type nobody looks up, so `\{b}` on a
@@ -185,9 +191,9 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
         ()
       } else {
         Array::push(out, value = (pname, tn))
-        // A nullary alias can hide a structural parameter type just as a
-        // TyApp annotation can. Preserve a same-spelled in-scope formal before
-        // expanding through the global alias table.
+        // `written_type` leaves an alias as written where its expansion spells
+        // a type parameter of the program. Equality still reads through it, so
+        // a structural type behind it keeps its shape.
         if !ty_mentions_name_in(t = TyName(tn), names = tparams) {
           let esh = ty_to_eq_shape(TyName(tn))
           if shape_is_composite(esh) {
@@ -213,19 +219,7 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
       // left untracked, same conservative scope as the rest of
       // infer_arg_type_name.
       Some(TyApp(tn, targs)) => {
-        let constructor_head = match expand_seed_constructor_alias(ty = TyApp(tn, targs), tparams = tparams, fuel = Array::length(dtd_eq_type_aliases) + 1) {
-          TyApp(head, _) => head,
-          TyName(head) => head,
-          _ => tn
-        }
-        // Keep the exact annotation head for equality, rendering, and operator
-        // lowering. Constructor dispatch gets a dedicated canonical alias head.
         Array::push(out, value = (pname, tn))
-        if constructor_head != tn {
-          Array::push(out, value = (constructor_head_key(pname), constructor_head))
-        } else {
-          ()
-        }
         if !ty_mentions_name_in(t = TyApp(tn, targs), names = tparams) {
           Array::push(out, value = (impl_target_var_key(pname), impl_target_key(TyApp(tn, targs))))
         } else {

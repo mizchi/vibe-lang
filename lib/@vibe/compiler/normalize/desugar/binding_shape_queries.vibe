@@ -24,6 +24,10 @@ import ./env_keys.vibe {
   array_elem_key_prefix, constructor_mask_key_prefix, fn_alias_key_prefix, hidden_fn_mask_fact, lookup_var_type_keyed, shape_key_prefix
 }
 
+import ./equality_aliases.vibe {
+  written_type
+}
+
 import ./equality_registry.vibe {
   generic_shape_head, show_generic_known
 }
@@ -99,6 +103,9 @@ export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -
 /// The shape is precise: `__asc` is a dedicated internal name, and a real user
 /// IIFE will not have a single param literally named `__asc` whose body is
 /// exactly `EIdent("__asc", _)`.
+///
+/// The type comes back read through its aliases (`written_type`): for
+/// `type Fixed = Item`, `let z: Fixed = ..` is an `Item` to every reader.
 export fn dtd_ascribed_type(_ val: Expr) -> Option[TypeExpr] {
   match val {
     ECall(callee, _args, _, _) => match callee {
@@ -112,7 +119,11 @@ export fn dtd_ascribed_type(_ val: Expr) -> Option[TypeExpr] {
               if pname == "__asc" {
                 match body {
                   EIdent(bname, _) => if bname == "__asc" {
-                    pann
+                    match pann {
+                      Some(written) => Some(written_type(t = written, formals = [
+                      ])),
+                      None => None
+                    }
                   } else {
                     None
                   },

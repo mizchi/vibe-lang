@@ -391,9 +391,13 @@ What the local itself says takes its place: the function an alias holds
 for it. What a name that hides a function knows of its own value still answers:
 the mask row says which of the two it is (`hidden_fn_mask_fact`), a read of a
 call asks `constructor_binding_is_masked`, and a read of the value asks
-`constructor_binding_is_unknown`. A type name is read where it is written. A
+`constructor_binding_is_unknown`. A type name is read where it is written. An
+annotation is read through its aliases once, where it is recorded: every reader
+of a parameter, an annotated `let` or a lambda's result asks `written_type`
+(#4284). The renderer is chosen by the recorded name, so for `type Fixed = Item`
+a `let z: Fixed` that recorded `Fixed` was printed as its address. A
 type formal hides an alias of its spelling in the body and the parameters of
-its binder (`callable_result_type`, `expand_aliases_beside`), and a declared
+its binder, and a declared
 result or field of the top level is the alias, also when such a body reads it.
 An alias whose expansion spells a type parameter of the program stays as
 written: for an imported `type Fixed = Item`, `Item` would be read as the type
@@ -420,6 +424,7 @@ of an open one has no type to file. Pinned by
 `fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/declared_type_outranks_alias_test.vibe`,
 `fixtures/tuple_element_type_test.vibe`,
+`fixtures/interp_alias_declared_test.vibe`,
 `fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 

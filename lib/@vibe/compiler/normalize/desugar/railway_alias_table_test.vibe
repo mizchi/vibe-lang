@@ -1,0 +1,23 @@
+// #4284: an annotation is read through the alias table, which the lowering
+// fills per program (`eq_known_types_reset`). The railway pass runs before that,
+// so the table it finds is the one an earlier program in the process left.
+
+import @vibe/compiler/normalize/desugar {
+  desugar_railway_binds_reporting_change, eq_known_types_reset
+}
+
+import @vibe/parser {
+  lex, parse_program
+}
+
+test "an earlier program's alias does not type a name of the next one" {
+  let first = parse_program(lex("type Row = Map[Int, Int]"))
+  let indexed = "fn f(_ xs: Row) -> Int { let ys: Row = xs\n ys[0] + xs[0] }"
+  let next = parse_program(lex("type Row = Array[Int]\n" + indexed))
+  // The same function over a `Map` is rewritten, so an unchanged program says
+  // that `Row` was not read as one.
+  let mapped = parse_program(lex("fn f(_ xs: Map[Int, Int]) -> Int { xs[0] }"))
+  eq_known_types_reset(first)
+  assert_eq(desugar_railway_binds_reporting_change(next), false)
+  assert_eq(desugar_railway_binds_reporting_change(mapped), true)
+}
