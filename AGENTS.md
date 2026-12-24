@@ -395,6 +395,9 @@ call asks `constructor_binding_is_masked`, and a read of the value asks
 type formal hides an alias of its spelling in the body and the parameters of
 its binder (`callable_result_type`, `expand_aliases_beside`), and a declared
 result or field of the top level is the alias, also when such a body reads it.
+A struct or enum outranks an alias of its name, as in the checker. An element
+of a tuple records what a `let` of the same value records, its type name for a
+witness and its shape for `==` and interpolation.
 Whether a `for` iterand is a pull closure is the
 checker's answer (`typed_forin_fn_verdict`), not its syntax: `for x in pull`
 over a name looped over the closure's address. It is filed under the loop's own
@@ -411,6 +414,8 @@ of an open one has no type to file. Pinned by
 `fixtures/eq_formal_alias_name_test.vibe`,
 `fixtures/formal_beside_alias_witness_test.vibe`,
 `fixtures/constructor_shadowed_function_test.vibe`,
+`fixtures/declared_type_outranks_alias_test.vibe`,
+`fixtures/tuple_element_type_test.vibe`,
 `fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 

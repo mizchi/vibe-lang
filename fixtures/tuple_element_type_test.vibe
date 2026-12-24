@@ -1,0 +1,64 @@
+// #4265: an element of a tuple knows what the same value knows under a `let`: its
+// type name picks a witness, and its shape is what `==` and interpolation read. An
+// array element used to have only one of the two.
+trait Kind[F[_]] {
+  kind(F[Int]) -> Int
+}
+
+impl Kind for Array {
+  kind(xs: Array[Int]) -> Int {
+    100
+  }
+}
+
+impl Kind for Option {
+  kind(xs: Option[Int]) -> Int {
+    200
+  }
+}
+
+fn tag_of[F[_]: Kind](_ x: F[Int]) -> Int {
+  F::kind(x)
+}
+
+fn text(_ n: Int) -> String {
+  "s\{n}"
+}
+
+fn parts() -> (Array[String], Array[String], Option[Array[Int]]) {
+  ([], [text(1)], Some([1]))
+}
+
+test "a pattern's element compares by content" {
+  let (none, some, opt) = parts()
+  assert_eq(none, [])
+  assert_eq([], none)
+  assert_eq(some, ["s1"])
+  assert_eq(some == ["s2"], false)
+  assert_eq(opt, Some([1]))
+  assert_eq(opt == Some([2]), false)
+}
+
+test "a projected element compares by content" {
+  let p = parts()
+  assert_eq(p.0, [])
+  assert_eq(p.1, ["s1"])
+  assert_eq(p.1 == ["s2"], false)
+  assert_eq(p.2, Some([1]))
+}
+
+test "an element is rendered" {
+  let p = parts()
+  let (none, some, opt) = p
+  inspect("\{none} \{some} \{opt}", "[] [s1] Some([1])")
+  inspect("\{p.0} \{p.1} \{p.2}", "[] [s1] Some([1])")
+}
+
+test "an element picks the witness of its type" {
+  let p = ([1], Some(1))
+  let (xs, opt) = p
+  assert_eq(tag_of(xs), 100)
+  assert_eq(tag_of(opt), 200)
+  assert_eq(tag_of(p.0), 100)
+  assert_eq(tag_of(p.1), 200)
+}

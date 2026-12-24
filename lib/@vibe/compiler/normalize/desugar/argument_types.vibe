@@ -73,12 +73,13 @@ import ./utilities.vibe {
 }
 
 /// #2128: `<name>.<i>` on a name whose tuple shape `tuple_shape_bind` recorded
-/// -> element `i`'s type name. `None` when the field is not an index, the name
+/// -> element `i`'s entry: a type name, or the shape of an element that is itself
+/// composite (`[Int]`), except a tuple. `None` when the field is not an index, the name
 /// has no recorded tuple shape, the index is out of range, or the element's
 /// type was not inferable (recorded as an EMPTY entry -- see
 /// `tuple_shape_parts`, which preserves those so the entry count equals the
 /// arity).
-fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, String)]) -> Option[String] {
+export fn tuple_elem_shape(obj: Expr, field: String, var_types: Array[(String, String)]) -> Option[String] {
   match obj {
     EIdent(n, _) => if constructor_binding_is_unknown(var_types = var_types, name = n) {
       None
@@ -101,13 +102,11 @@ fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, 
         {
           if idx >= 0 && idx < Array::length(parts) {
             let elem = Array::get(parts, at = idx)
-            // A composite element is a SHAPE, not a type name -- `t.0.1` is not
+            // A tuple element is a SHAPE, not a type name -- `t.0.1` is not
             // a spelling this resolves, and handing a shape to the `<` rewrite
             // would name a type that does not exist.
             if String::length(elem) == 0 || dtd_shape_is_tuple(elem) {
               None
-            } else if shape_is_composite(elem) {
-              shape_type_head(elem)
             } else {
               Some(elem)
             }
@@ -119,6 +118,19 @@ fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, 
       None => None
     },
     _ => None
+  }
+}
+
+/// The type name of `<name>.<i>`: an array element is `[Int]` for its shape
+/// (`tuple_elem_shape`) and `Array` for its type.
+fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, String)]) -> Option[String] {
+  match tuple_elem_shape(obj = obj, field = field, var_types = var_types) {
+    Some(elem) => if shape_is_composite(elem) {
+      shape_type_head(elem)
+    } else {
+      Some(elem)
+    },
+    None => None
   }
 }
 

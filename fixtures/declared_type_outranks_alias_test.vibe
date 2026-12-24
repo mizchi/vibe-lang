@@ -1,0 +1,53 @@
+// #4265: a struct or an enum outranks an alias of its name, in either order. The
+// checker reads the name that way; the lowering expanded the alias, so two
+// arrays of different values were compared as `Float64` addresses and were equal.
+type Row = Float64
+
+struct Row {
+  value: Int
+} derive (Eq, Show)
+
+enum Cell {
+  Filled(Int)
+} derive (Eq, Show)
+
+type Cell = Float64
+
+struct Table {
+  first: Row;
+  cells: Array[Cell]
+}
+
+fn row(_ n: Int) -> Row {
+  Row::{ value: n }
+}
+
+fn cell(_ n: Int) -> Cell {
+  Filled(n)
+}
+
+fn same[T: Eq](_ a: T, _ b: T) -> Bool {
+  a == b
+}
+
+test "a function's result" {
+  assert_eq(row(7) == row(7), true)
+  assert_eq(row(7) == row(8), false)
+  assert_eq([row(7)] == [row(8)], false)
+  assert_eq(cell(7) == cell(8), false)
+  assert_eq([cell(7)] == [cell(8)], false)
+  assert_eq(same(row(7), row(7)), true)
+  assert_eq(same(row(7), row(8)), false)
+  assert_eq(same(cell(7), cell(8)), false)
+  inspect("\{row(7)} \{cell(7)}", "Row { value: 7 } Filled(7)")
+}
+
+test "a field" {
+  let a = Table::{ first: row(1), cells: [cell(1)] }
+  let b = Table::{ first: row(2), cells: [cell(2)] }
+  assert_eq(a.first == b.first, false)
+  assert_eq(a.cells == b.cells, false)
+  assert_eq(a.cells == [cell(1)], true)
+  assert_eq(same(a.first, b.first), false)
+  inspect("\{a.first} \{a.cells}", "Row { value: 1 } [Filled(1)]")
+}
