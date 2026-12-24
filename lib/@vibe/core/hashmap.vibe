@@ -19,6 +19,10 @@
 //   the power-of-two capacities this table reaches, two keys that collide
 //   already agree on exactly those low bits. `ctrl_tag` folds the high bits
 //   down first so colliding keys still get differing fingerprints.
+// - `hashes` keeps the hash of each occupied slot's key, so that growing the
+//   table does not hash every key again: a string key is read in full to be
+//   hashed, and a table grown to N entries used to do that about N more times.
+//   An empty or deleted slot's entry is stale and never read.
 // - Slots hold Option[K] / Option[V] so empty tables need no sentinel key
 //   or value; a generic `Array[K]` prefill would require one. This also
 //   sidesteps the #829 generic-struct-instantiation holes: every slot read
@@ -53,6 +57,7 @@ export struct MutMap[K, V] {
   mut keys: Array[Option[K]];
   mut vals: Array[Option[V]];
   mut ctrl: Bytes;
+  mut hashes: Array[Int];
   mut size: Int;
   mut tombs: Int;
   hash_fn: (K) -> Int;
@@ -214,6 +219,7 @@ fn insert_raw[K, V](m: MutMap[K, V], k: K, v: V, overwrite: Bool) -> Unit {
       }
       Array::set(m.keys, at = target, value = Some(k))
       Array::set(m.vals, at = target, value = Some(v))
+      Array::set(m.hashes, at = target, value = h)
       Bytes::set(m.ctrl, at = target, value = tag)
       m.size = m.size + 1
       inserting = false
@@ -265,9 +271,8 @@ fn swap_slots[T](src: Array[Option[T]], from: Int, dst: Array[Option[T]], to: In
 }
 
 // Leave the old slot empty and transfer its two boxes to the new bucket.
-fn place_rehashed_slot[K, V](m: MutMap[K, V], key: K, keys: Array[Option[K]], vals: Array[Option[V]], from: Int) -> Unit {
+fn place_rehashed_slot[K, V](m: MutMap[K, V], hash: Int, keys: Array[Option[K]], vals: Array[Option[V]], from: Int) -> Unit {
   let cap = Bytes::length(m.ctrl)
-  let hash = (m.hash_fn)(key)
   let mut idx = home_of(h = hash, cap = cap)
   let mut steps = 0
   while Bytes::get(m.ctrl, at = idx) != 0 {
@@ -280,46 +285,29 @@ fn place_rehashed_slot[K, V](m: MutMap[K, V], key: K, keys: Array[Option[K]], va
   }
   swap_slots(src = keys, from = from, dst = m.keys, to = idx)
   swap_slots(src = vals, from = from, dst = m.vals, to = idx)
+  Array::set(m.hashes, at = idx, value = hash)
   Bytes::set(m.ctrl, at = idx, value = ctrl_tag(hash))
   m.size = m.size + 1
 }
 
 fn rehash[K, V](m: MutMap[K, V], new_cap: Int) -> Unit {
   let old_ctrl = m.ctrl
+  let old_keys = m.keys
+  let old_vals = m.vals
+  let old_hashes = m.hashes
   let n = Bytes::length(old_ctrl)
-  // Stage only live entries, in the original iteration order.
-  let keys: Array[Option[K]] = alloc_slots(m.size)
-  let vals: Array[Option[V]] = alloc_slots(m.size)
-  let mut staged = 0
+  m.ctrl = alloc_ctrl(new_cap)
+  m.keys = alloc_slots(new_cap)
+  m.vals = alloc_slots(new_cap)
+  m.hashes = Array::make(n = new_cap, init = 0)
+  m.size = 0
+  m.tombs = 0
+  // In the old slot order. Each box is swapped into the new arrays, not
+  // copied: a copy would leave it with a second owner in the old ones.
   let mut i = 0
   while i < n {
     if Bytes::get(old_ctrl, at = i) >= 128 {
-      swap_slots(src = m.keys, from = i, dst = keys, to = staged)
-      swap_slots(src = m.vals, from = i, dst = vals, to = staged)
-      staged = staged + 1
-    }
-    i = i + 1
-  }
-  // Grow the map's two slot arrays in place. Copying occupied boxes to new
-  // arrays and overwriting the old fields left a second owner for each box.
-  let no_key: Option[K] = None
-  let no_value: Option[V] = None
-  while i < new_cap {
-    Array::push(m.keys, value = no_key)
-    Array::push(m.vals, value = no_value)
-    i = i + 1
-  }
-  m.ctrl = alloc_ctrl(new_cap)
-  m.size = 0
-  m.tombs = 0
-  i = 0
-  while i < staged {
-    match Array::get(keys, at = i) {
-      Some(k) => match Array::get(vals, at = i) {
-        Some(_) => place_rehashed_slot(m = m, key = k, keys = keys, vals = vals, from = i),
-        None => ()
-      },
-      None => ()
+      place_rehashed_slot(m = m, hash = Array::get(old_hashes, at = i), keys = old_keys, vals = old_vals, from = i)
     }
     i = i + 1
   }
@@ -337,6 +325,7 @@ export fn MutMap::with_capacity[K, V](hash_fn: (K) -> Int, eq_fn: (K, K) -> Bool
     keys: alloc_slots(cap),
     vals: alloc_slots(cap),
     ctrl: alloc_ctrl(cap),
+    hashes: Array::make(n = cap, init = 0),
     size: 0,
     tombs: 0,
     hash_fn: hash_fn,

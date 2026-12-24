@@ -402,3 +402,36 @@ test "a full corrupted table still gives a bounded lookup miss" {
   assert(MutMap::get(m, k = 99) is None)
   assert(!MutMap::has(m, k = 99))
 }
+
+test "growing a table does not hash its keys again" {
+  let calls = [0]
+  let counted = (k: Int) -> Int {
+    Array::set(calls, at = 0, value = Array::get(calls, at = 0) + 1)
+    k * 7
+  }
+  let m: MutMap[Int, Int] = MutMap::new(hash_fn = counted, eq_fn = (a: Int, b: Int) -> a == b)
+  let mut i = 0
+  while i < 200 {
+    MutMap::set(m, k = i, v = i)
+    // A deleted slot keeps a stale hash; the key that takes it over must be
+    // the one the next growth places.
+    if i % 3 == 0 {
+      assert(MutMap::delete(m, k = i))
+      MutMap::set(m, k = i + 1000, v = i)
+    }
+    i = i + 1
+  }
+  // 200 sets, and 67 times one delete and one more set.
+  assert_eq(Array::get(calls, at = 0), 334)
+  assert_eq(MutMap::size(m), 200)
+  i = 0
+  while i < 200 {
+    let k = if i % 3 == 0 {
+      i + 1000
+    } else {
+      i
+    }
+    assert_eq(get_or(m, k = k, dflt = -1), i)
+    i = i + 1
+  }
+}
