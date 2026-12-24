@@ -4,6 +4,14 @@ import @vibe/core {
   array_empty
 }
 
+import @vibe/compiler/checker {
+  retention_name_scope
+}
+
+import @vibe/compiler/checker/traits {
+  env_marker_before
+}
+
 import @vibe/compiler/core {
   BindingOrigin,
   EffectOwner,
@@ -19,6 +27,7 @@ import @vibe/compiler/core {
   env_bind_mut,
   env_bind_with_origin,
   env_cache,
+  env_cache_at_statement,
   env_cache_binding,
   env_cache_complete,
   env_cache_read_snapshot,
@@ -33,7 +42,10 @@ import @vibe/compiler/core {
   env_lookup_flat,
   env_mut_escape,
   env_name_index_at,
+  env_name_index_find,
+  env_name_index_is_tail_base,
   env_name_index_length,
+  env_name_index_note_tail_binding,
   env_preserve_type_definition_origins,
   env_trait_entries,
   env_value_binding,
@@ -1024,4 +1036,104 @@ test "surface binding falls through malformed partial ordering" {
   ], rest = bind_surface_binding(env = EnvEmpty, name = "x"))
   assert_surface_binding(env = partial, name = "x", expected = true)
   assert_surface_binding(env = partial, name = "missing", expected = false)
+}
+
+fn large_env(_ count: Int) -> TypeEnv {
+  let mut env = EnvEmpty
+  let mut i = 0
+  while i < count {
+    env = env_bind(env = env, name = String::concat("n", __to_string(i)), ty = CtInt)
+    i = i + 1
+  }
+  env
+}
+
+test "a lookup that missed a complete index stops at the mark under it" {
+  let complete = env_cache_complete(large_env(1100))
+  match complete {
+    EnvCached(index, rows, EnvCached(mark, _, rest)) => {
+      assert(env_name_index_is_tail_base(mark))
+      assert(!env_name_index_is_tail_base(index))
+      // `behind` cannot happen in a real environment, whose index holds every
+      // name under the mark. Here it shows where the walk ends.
+      let hidden = EnvBind("tucked", env_value_binding(CtChar), EnvCached(mark, [
+      ], EnvBind("behind", env_value_binding(CtBool), rest)))
+      let env = EnvCached(index, rows, hidden)
+      env_name_index_note_tail_binding(index = index, name = "tucked")
+      assert(env_lookup(env = env, name = "tucked") is Some(CtChar))
+      assert(env_lookup(env = env, name = "n3") is Some(CtInt))
+      env_name_index_note_tail_binding(index = index, name = "behind")
+      assert(env_lookup(env = env, name = "behind") is None)
+      assert(env_lookup_binding_including_surface(env = env, name = "behind") is None)
+      // Without the index in front, the mark decides nothing.
+      assert(env_lookup(env = hidden, name = "behind") is Some(CtBool))
+      assert(env_lookup(env = hidden, name = "n3") is Some(CtInt))
+      assert(env_lookup_binding_including_surface(env = hidden, name = "behind") is Some(_))
+    },
+    _ => assert(false)
+  }
+}
+
+test "a small environment gets no mark" {
+  match env_cache_complete(large_env(40)) {
+    EnvCached(_, _, EnvCached(_, _, _)) => assert(false),
+    EnvCached(_, _, _) => (),
+    _ => assert(false)
+  }
+}
+
+test "names bound on another branch are missed without losing this branch's answers" {
+  let complete = env_cache_complete(large_env(1100))
+  let _other = env_bind(env = complete, name = "x", ty = CtInt)
+  let env = env_bind(env = env_bind(env = complete, name = "y", ty = CtBool), name = "n4", ty = CtString)
+  assert(env_lookup(env = env, name = "x") is None)
+  assert(env_lookup(env = env, name = "y") is Some(CtBool))
+  let refreshed = env_cache_refresh(env)
+  assert(env_lookup(env = refreshed, name = "x") is None)
+  assert(env_lookup(env = refreshed, name = "y") is Some(CtBool))
+  assert(env_lookup(env = refreshed, name = "n4") is Some(CtString))
+  assert(env_lookup(env = refreshed, name = "n5") is Some(CtInt))
+}
+
+test "a statement step rebuilds an index that a changed tail dropped" {
+  let complete = env_cache_complete(large_env(1100))
+  let dropped = env_preserve_type_definition_origins(env = complete, source = EnvEmpty)
+  assert(dropped is EnvBind(_, _, _))
+  let changed = env_bind(env = dropped, name = "late", ty = CtBool)
+  // Not a step that touches the index.
+  assert(env_cache_at_statement(env = changed, step = 33) is EnvBind("late", _, _))
+  match env_cache_at_statement(env = changed, step = 32) {
+    EnvCached(index, _, _) => {
+      assert(env_name_index_find(index = index, name = "late") >= 0)
+      assert(env_name_index_find(index = index, name = "n7") >= 0)
+    },
+    _ => assert(false)
+  }
+}
+
+test "a marker question answers as the chain does through a complete index" {
+  let marked = env_cache_complete(env_bind(env = large_env(1100), name = "#marker", ty = CtBool))
+  let _other = env_bind(env = marked, name = "x", ty = CtInt)
+  // The marker is under the mark, `x` nowhere on this branch.
+  assert(env_marker_before(env = marked, marker = "#marker", name = "x") is Some(CtBool))
+  let plain = env_cache_complete(large_env(1100))
+  assert(env_marker_before(env = plain, marker = "#marker", name = "x") is None)
+  let outer = env_bind(env = plain, name = "x", ty = CtInt)
+  let inner = env_bind(env = outer, name = "#marker", ty = CtString)
+  assert(env_marker_before(env = inner, marker = "#marker", name = "x") is Some(CtString))
+  assert(env_marker_before(env = outer, marker = "#marker", name = "x") is None)
+}
+
+test "a retention scope is the same with and without a complete index" {
+  let plain = large_env(1100)
+  for base in [plain, env_cache_complete(plain)] {
+    let _other = env_bind(env = base, name = "elsewhere", ty = CtInt)
+    let top = env_bind(env = base, name = "top", ty = CtInt)
+    let body = env_bind(env = top, name = "__capture_boundary__", ty = CtBool)
+    let env = env_bind(env = body, name = "local", ty = CtInt)
+    assert_eq(retention_name_scope(env = env, name = "local"), 1)
+    assert_eq(retention_name_scope(env = env, name = "top"), 2)
+    assert_eq(retention_name_scope(env = env, name = "n3"), 2)
+    assert_eq(retention_name_scope(env = env, name = "elsewhere"), 0)
+  }
 }
