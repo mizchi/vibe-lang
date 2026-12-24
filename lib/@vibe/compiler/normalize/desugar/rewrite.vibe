@@ -30,7 +30,7 @@ import ./addition.vibe {
 }
 
 import ./argument_types.vibe {
-  anon_or_infer, infer_arg_type_name, is_erased_generic_operand, refuse_rowless_untyped_operand
+  anon_or_infer, infer_arg_is_builtin, infer_arg_type_name, is_erased_generic_operand, refuse_rowless_untyped_operand
 }
 
 import ./assert_eq_scope.vibe {
@@ -2301,7 +2301,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
                           } else {
                             ECall(EIdent("not", -1), [call], -1, [])
                           }
-                        } else if t == "Option" {
+                        } else if declared_type_name(t) == "Option" {
                           // Bare `==` on Option-typed operands (e.g. `let a = None; a == b`)
                           // dispatches to a structural match; the runtime would otherwise
                           // identity-compare the heap-allocated nullary `None`. Payloads
@@ -2342,7 +2342,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
                           } else {
                             ECall(EIdent("not", -1), [eqm], -1, [])
                           }
-                        } else if t == "Result" {
+                        } else if declared_type_name(t) == "Result" {
                           let eqm = match dtd_typed_eq_admitted_ty(boff) {
                             Some(te) => if ty_mentions_owned_scalar(te) {
                               eq_fail_closed(op = "==", owned = owned_scalar_name_in(te))
@@ -2363,7 +2363,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
                           } else {
                             ECall(EIdent("not", -1), [eqm], -1, [])
                           }
-                        } else if t == "Bytes" {
+                        } else if declared_type_name(t) == "Bytes" {
                           // #1526 (ADR-0097): a Bytes-typed operand (annotation or
                           // recorded binding) — content equality, same helper the
                           // typed contexts dispatch to.
@@ -2401,13 +2401,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // lexicographic diff with length tie-break) when either ORIGINAL
         // operand is determinably String — same inference and residual
         // class as the `+` -> String::concat rewrite below.
-        let rel_stringish = (match infer_arg_type_name(arg = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(t) => t == "String",
-          None => false
-        }) || (match infer_arg_type_name(arg = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(t) => t == "String",
-          None => false
-        })
+        let rel_stringish = infer_arg_is_builtin(arg = l, name = "String", struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) || infer_arg_is_builtin(arg = r, name = "String", struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         if rel_stringish {
           EBinOp(op, ECall(EIdent("str_lex_diff", -1), [rl, rr], -1, []), EInt(0), -1)
         } else if is_erased_generic_operand(l = l, r = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {

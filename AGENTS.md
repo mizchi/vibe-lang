@@ -408,15 +408,19 @@ parameters in scope and the ones a nested lambda binds. A table every body reads
 the program, and a read outside the binder drops the mark (`declared_names_here`,
 `declared_type_here`). A reader that looks a declaration up by a recorded name (a
 `for` protocol, a method, a field) drops it with `declared_type_name`; one that
-looks up a witness keeps it. The shapes `==` reads keep it too: an operand whose
-shape is marked is typed whole by `eq_marked_operand_type`, before the other
+looks up a witness keeps it. A builtin's name can be marked too (`type Text =
+String` beside `[String]`), so an operand's builtin type is asked with
+`infer_arg_is_builtin`, not by comparing the recorded name. The shapes `==`
+reads keep it too: an operand whose shape is marked is typed whole by `eq_marked_operand_type`, before the other
 operand is asked. Neither prefix can be written in a program: a type
 declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
 An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
 Its witness is chosen by the type with its arguments (`array_element_target`,
 `infer_arg_witness_type`): the `Eq` witness of a bare `Cell` compares the field
-of two equal `Cell[Array[Int]]` by identity.
+of two equal `Cell[Array[Int]]` by identity. A field that applies a constructor
+parameter (`Cell[F[Int]]`) has no such witness, and the call is refused
+(`fixtures/err_eq_erased_constructor_witness_refused.vibe`).
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
 (`colliding_exported_type_alias_names`). A function declared on it
@@ -424,7 +428,8 @@ name another file also declares is renamed per provider in the grouped merge
 (`alias_companions`), so a file that imports `Row::tag` and not `Row` follows.
 The entry's own ones take back the names they are written with
 (`restore_entry_companion_names`): `--entry Row::tag` and the module's exports
-look them up by those.
+look them up by those. Where another module defines a function of that name, the
+program is refused, as it is without the rename.
 A struct or enum outranks an alias of its name, as in the checker. An element
 of a tuple records what a `let` of the same value records, its type name for a
 witness and its shape for `==` and interpolation.
@@ -449,6 +454,8 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
 `fixtures/async_for_alias_beside_formal_test.vibe`,
+`fixtures/builtin_alias_beside_formal_test.vibe`,
+`lib/@vibe/compiler/tests/builtin_alias_beside_formal_no_rows_test.vibe`,
 `fixtures/applied_element_type_test.vibe`,
 `fixtures/applied_element_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,

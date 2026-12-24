@@ -589,7 +589,13 @@ fn merge_grouped_stmts(source_groups: Array[(String, Array[(String, String)])], 
   refuse_linked_impl_overlaps(merged = merged, units = units)
   refuse_shared_extern_effect_names(merged = merged, units = units, sources = flat_sources)
   if Array::length(units) > 0 {
-    restore_entry_companion_names(merged = merged, entry = Array::get(units, at = Array::length(units) - 1))
+    let entry = Array::get(units, at = Array::length(units) - 1)
+    if restore_entry_companion_names(merged = merged, entry = entry, source = Array::get(located_file_stmts, at = flat_total - 1)) {
+      // Another module may define a function of a name the entry took back.
+      refuse_linked_impl_overlaps(merged = merged, units = units)
+    } else {
+      ()
+    }
   } else {
     ()
   }
@@ -598,21 +604,19 @@ fn merge_grouped_stmts(source_groups: Array[(String, Array[(String, String)])], 
 
 /// A function that the entry declares on an imported alias (`fn Row::api`) is
 /// looked up and exported by the name it is written with, so the entry takes
-/// back the names that the alias's rename changed.
-fn restore_entry_companion_names(merged: Array[Stmt], entry: LinkedUnit) -> Unit {
+/// back the names that the alias's rename changed. `source` is the entry as
+/// parsed: a name that stands there is written, whatever a rename of another
+/// module is recorded under. Answers whether a name was taken back.
+fn restore_entry_companion_names(merged: Array[Stmt], entry: LinkedUnit, source: Array[Stmt]) -> Bool {
   let renames: Array[(String, String)] = []
   let stmts: Array[Stmt] = []
   let mut k = entry.start
   while k < entry.end {
     let stmt = Array::get(merged, at = k)
     Array::push(stmts, value = stmt)
-    let name = match stmt {
-      SLet(_, _, n, _, _) => n,
-      SFnDecl(_, n, _, _, _) => n,
-      _ => ""
-    }
+    let name = defined_function_name(stmt)
     let written = namespace_rename_original(name)
-    if written != name {
+    if written != name && defines_function(stmts = source, name = written) && !defines_function(stmts = source, name = name) {
       Array::push(renames, value = (name, written))
     } else {
       ()
@@ -626,9 +630,22 @@ fn restore_entry_companion_names(merged: Array[Stmt], entry: LinkedUnit) -> Unit
       Array::set(merged, at = entry.start + i, value = Array::get(restored, at = i))
       i = i + 1
     }
+    true
   } else {
-    ()
+    false
   }
+}
+
+fn defined_function_name(_ stmt: Stmt) -> String {
+  match stmt {
+    SLet(_, _, name, _, _) => name,
+    SFnDecl(_, name, _, _, _) => name,
+    _ => ""
+  }
+}
+
+fn defines_function(stmts: Array[Stmt], name: String) -> Bool {
+  Array::any(stmts, f = (stmt) -> defined_function_name(stmt) == name)
 }
 
 /// ADR-0124 (#4082): a program binds one host provider per `extern effect`
