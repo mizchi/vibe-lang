@@ -1,0 +1,383 @@
+//# Imports
+
+import .{
+  QcResult,
+  Random,
+  check_bool,
+  check_int,
+  check_int2,
+  check_int_array,
+  check_nat,
+  check_prop,
+  check_string,
+  fail_msg,
+  gen_array,
+  gen_bool,
+  gen_int,
+  gen_int_range,
+  gen_nat,
+  gen_string,
+  is_ok,
+  show_int,
+  show_int_array
+}
+
+//# Reading a report
+
+fn part(text: String, sep: String, at: Int) -> String {
+  let parts = String::split(text, sep = sep)
+  if at < Array::length(parts) {
+    Array::get(parts, at = at)
+  } else {
+    ""
+  }
+}
+
+/// The value `result` failed for, "" if it passed.
+fn found(_ result: QcResult) -> String {
+  part(text = part(text = fail_msg(result), sep = "\n", at = 0), sep = " failed for ", at = 1)
+}
+
+/// The token a failure is replayed from.
+fn token(_ result: QcResult) -> String {
+  part(text = part(text = fail_msg(result), sep = "replay = \"", at = 1), sep = "\"", at = 0)
+}
+
+//# Generators and properties
+
+fn all_small(_ xs: Array[Int]) -> Bool {
+  Array::all(xs, f = (x) -> x <= 100)
+}
+
+fn is_sorted(xs: Array[Int]) -> Bool {
+  let mut i = 1
+  while i < Array::length(xs) {
+    if Array::get(xs, at = i - 1) > Array::get(xs, at = i) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+/// A length, then as many items: what flat-map writes elsewhere.
+fn length_first() -> Array[Int] with Random {
+  let length = gen_int_range(lo = 0, hi = 12)
+  let items: Array[Int] = []
+  while Array::length(items) < length {
+    Array::push(items, value = gen_int())
+  }
+  items
+}
+
+struct Order {
+  id: String;
+  amounts: Array[Int];
+  paid: Bool
+}
+
+fn gen_order() -> Order with Random {
+  Order::{
+    id: "order-" + gen_string(6),
+    amounts: gen_array(max_len = 5, item = () -> gen_nat() * 10),
+    paid: gen_bool()
+  }
+}
+
+fn show_order(o: Order) -> String {
+  "\{o.id} \{show_int_array(o.amounts)} \{o.paid}"
+}
+
+/// Draws until it likes the answer.
+fn gen_odd() -> Int with Random {
+  let mut n = gen_int()
+  while n % 2 == 0 {
+    n = gen_int()
+  }
+  n
+}
+
+//# Shrinking
+
+test "a list with one item too large shrinks to that item" {
+  let mut seed = 0
+  while seed < 20 {
+    let result = check_int_array(name = "small", seed = seed, count = 100, max_len = 10, prop = all_small)
+    assert_eq(found(result), "[101]")
+    seed = seed + 1
+  }
+}
+
+test "the report" {
+  let result = check_int_array(name = "small", seed = 1, count = 100, max_len = 10, prop = all_small)
+  assert_eq(fail_msg(result), "small: failed for [101]\n  shrunk from iteration 1 in 79 runs\n  to run this case first, add: replay = \"qc1-1s90-tmka\"")
+}
+
+test "a generator that draws a length first shrinks as well" {
+  let mut seed = 0
+  while seed < 20 {
+    assert_eq(found(check_prop(name = "small", seed = seed, count = 100, gen = length_first, show = show_int_array, prop = all_small)), "[101]")
+    let unsorted = found(check_prop(name = "sorted", seed = seed, count = 100, gen = length_first, show = show_int_array, prop = is_sorted))
+    assert(unsorted == "[0, -1]" || unsorted == "[1, 0]")
+    seed = seed + 1
+  }
+}
+
+test "a mapped and combined generator shrinks to a value it makes" {
+  let mut seed = 0
+  while seed < 10 {
+    let result = check_prop(name = "order", seed = seed, count = 200, gen = gen_order, show = show_order, prop = (o: Order) -> !o.paid || Array::all(o.amounts, f = (n) -> n < 250))
+    assert_eq(found(result), "order- [250] true")
+    seed = seed + 1
+  }
+}
+
+test "a generator that rejects draws still ends" {
+  assert_eq(found(check_prop(name = "odd", seed = 1, count = 100, gen = gen_odd, show = show_int, prop = (n) -> n > -30)), "-31")
+}
+
+test "each entry point shrinks" {
+  assert_eq(found(check_bool(name = "bool", seed = 1, count = 100, prop = (b) -> !b)), "true")
+  assert_eq(found(check_int(name = "int", seed = 1, count = 100, prop = (n) -> n < 37)), "37")
+  assert_eq(found(check_int(name = "negative", seed = 1, count = 100, prop = (n) -> n > -37)), "-37")
+  assert_eq(found(check_nat(name = "nat", seed = 1, count = 100, prop = (n) -> n < 37)), "37")
+  assert_eq(found(check_nat(name = "nat", seed = 1, count = 1, prop = (_n) -> false)), "0")
+  assert_eq(found(check_int2(name = "int2", seed = 1, count = 100, prop = (a, b) -> a < 50 || a == b)), "(50, 0)")
+  assert_eq(found(check_string(name = "string", seed = 1, count = 100, max_len = 12, prop = (s) -> !String::contains(s, needle = "q"))), "\"q\"")
+}
+
+test "a number keeps what it is divisible by on its way down" {
+  assert_eq(found(check_int(name = "sevens", seed = 1, count = 100, prop = (n) -> n % 7 != 0 || n > -40)), "-42")
+  assert_eq(found(check_nat(name = "tens", seed = 1, count = 200, prop = (n) -> n % 10 != 0 || n < 75)), "80")
+}
+
+test "equal numbers shrink together" {
+  let distinct = (xs: Array[Int]) -> Bool {
+    let mut i = 1
+    while i < Array::length(xs) {
+      if Array::any(Array::slice(xs, start = 0, end = i), f = (x) -> x == Array::get(xs, at = i)) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+  assert_eq(found(check_int_array(name = "distinct", seed = 1, count = 300, max_len = 40, prop = distinct)), "[0, 0]")
+}
+
+test "equal numbers still shrink one by one" {
+  let mut seed = 0
+  while seed < 10 {
+    // Down from 60 and 60 only together, and from 50 and 50 only alone.
+    let gen_pair = () -> (Int, Int) with Random {
+      (gen_int_range(lo = 0, hi = 60), gen_int_range(lo = 0, hi = 60))
+    }
+    let result = check_prop(name = "pair", seed = seed, count = 2000, gen = gen_pair, show = (p: (Int, Int)) -> "\{p.0} \{p.1}", prop = (p: (Int, Int)) -> p.0 < 50 || p.1 != p.0 && (p.0 != 50 || p.1 != 0))
+    assert_eq(found(result), "50 0")
+    seed = seed + 1
+  }
+}
+
+test "the simplest number of a range is the one closest to zero" {
+  let simplest = (lo: Int, hi: Int) -> found(check_prop(name = "never", seed = 1, count = 1, gen = () -> gen_int_range(lo = lo, hi = hi), show = show_int, prop = (_n) -> false))
+  assert_eq(simplest(-5, 9), "0")
+  assert_eq(simplest(3, 9), "3")
+  assert_eq(simplest(-9, -3), "-3")
+  assert_eq(simplest(0, 9), "0")
+  assert_eq(simplest(-9, 0), "0")
+  assert_eq(simplest(4, 4), "4")
+  assert_eq(simplest(9, 4), "9")
+  assert_eq(simplest(-4, -9), "-4")
+  let smallest = -4611686018427387903 - 1
+  assert_eq(simplest(smallest, smallest + 6), "\{smallest + 6}")
+}
+
+test "every number of a range is found, and replays" {
+  for range in [(-3, 7), (-7, 3), (-4, 4), (2, 6), (-6, -2), (-5, 0), (0, 40)] {
+    let mut n = range.0
+    while n <= range.1 {
+      let gen = () -> Int with Random {
+        gen_int_range(lo = range.0, hi = range.1)
+      }
+      let first = check_prop(name = "is", seed = 1, count = 500, gen = gen, show = show_int, prop = (x) -> x != n)
+      assert_eq(found(first), "\{n}")
+      let second = check_prop(name = "is", seed = 1, count = 0, gen = gen, show = show_int, prop = (x) -> x != n, replay = token(first))
+      assert_eq(found(second), "\{n}")
+      n = n + 1
+    }
+  }
+}
+
+test "a number is within its range" {
+  let largest = 4611686018427387903
+  for range in [
+    (0, largest),
+    (0, largest / 3 * 2),
+    (largest - 5, largest),
+    (-largest - 1, 5 - largest),
+    (-largest, 0),
+    (-largest / 2, largest / 2),
+    (7, 3)
+  ] {
+    let last = if range.1 < range.0 {
+      range.0
+    } else {
+      range.1
+    }
+    let result = check_prop(name = "range", seed = 1, count = 200, gen = () -> gen_int_range(lo = range.0, hi = range.1), show = show_int, prop = (n) -> n >= range.0 && n <= last)
+    assert_eq(fail_msg(result), "")
+  }
+}
+
+test "shrinking makes no value the generator does not" {
+  let gen_pair = () -> (Int, Int) with Random {
+    // Without its first choice the second one stands there, and is too large.
+    let first = gen_int_range(lo = 0, hi = 3)
+    (first, gen_nat())
+  }
+  let strays: Array[Int] = []
+  let result = check_prop(name = "pair", seed = 1, count = 100, gen = gen_pair, show = (p: (Int, Int)) -> "\{p.0} \{p.1}", prop = (p: (Int, Int)) -> {
+    if p.0 > 3 {
+      Array::push(strays, value = p.0)
+    }
+    p.0 <= 3 && p.1 < 500
+  })
+  assert_eq(found(result), "0 500")
+  assert_eq(Array::length(strays), 0)
+}
+
+test "a range wider than half of all numbers" {
+  let largest = 4611686018427387903
+  let gen = () -> Int with Random {
+    gen_int_range(lo = -largest - 1, hi = largest)
+  }
+  let below = check_prop(name = "below", seed = 1, count = 100, gen = gen, show = show_int, prop = (n) -> n > -1234567890123)
+  assert_eq(found(below), "-1234567890123")
+  assert_eq(found(check_prop(name = "below", seed = 1, count = 0, gen = gen, show = show_int, prop = (n) -> n > -1234567890123, replay = token(below))), "-1234567890123")
+  let above = check_prop(name = "above", seed = 1, count = 100, gen = () -> gen_int_range(lo = 0, hi = largest), show = show_int, prop = (n) -> n < largest / 3 * 2)
+  assert_eq(found(above), "\{largest / 3 * 2}")
+}
+
+test "a property that changes its value is reported for the value it was given" {
+  let result = check_int_array(name = "mutates", seed = 1, count = 100, max_len = 10, prop = (xs) -> {
+    let ok = all_small(xs)
+    Array::push(xs, value = 7)
+    ok
+  })
+  assert_eq(found(result), "[101]")
+}
+
+test "shrinking stops at its limit and says so" {
+  let calls: Array[Int] = []
+  let result = check_int_array(name = "long", seed = 1, count = 100, max_len = 400, prop = (xs) -> {
+    Array::push(calls, value = Array::length(xs))
+    Array::length(xs) < 150
+  })
+  assert(String::contains(fail_msg(result), needle = "stopped at its limit of 2000 runs, so a simpler case may exist"))
+  // The search itself runs at most 100 cases.
+  assert(Array::length(calls) >= 2000 && Array::length(calls) <= 2100)
+  assert(Array::get(calls, at = Array::length(calls) - 1) > 0)
+}
+
+//# Replay
+
+test "a token replays its case in one run" {
+  let first = check_int_array(name = "small", seed = 1, count = 100, max_len = 10, prop = all_small)
+  let calls: Array[String] = []
+  let second = check_int_array(name = "small", seed = 2, count = 100, max_len = 10, prop = (xs) -> {
+    Array::push(calls, value = show_int_array(xs))
+    all_small(xs)
+  }, replay = token(first))
+  assert_eq(calls, ["[101]"])
+  assert_eq(fail_msg(second), "small: failed for [101]\n  replayed from \"qc1-1s90-tmka\"")
+}
+
+test "a token whose case passes now does not stand in for the search" {
+  let first = check_int(name = "int", seed = 1, count = 100, prop = (n) -> n < 37)
+  let second = check_int(name = "int", seed = 1, count = 100, prop = (n) -> n < 50, replay = token(first))
+  assert_eq(found(second), "50")
+  assert(is_ok(check_int(name = "int", seed = 1, count = 100, prop = (_n) -> true, replay = token(first))))
+}
+
+/// The report for a replay that must run nothing.
+fn refused(_ token: String) -> String {
+  let calls: Array[Int] = []
+  let result = check_int_array(name = "small", seed = 1, count = 100, max_len = 10, prop = (xs) -> {
+    Array::push(calls, value = 1)
+    all_small(xs)
+  }, replay = token)
+  assert_eq(Array::length(calls), 0)
+  fail_msg(result)
+}
+
+test "text that is no token is refused" {
+  // Among them: a choice that ends in the middle, a character no token has, and
+  // a choice past the largest `Int`.
+  for text in [
+    "",
+    "qc1",
+    "qc1-1s90",
+    "1s90-tmka",
+    "-1s90-tmka",
+    "qc-1s90-tmka",
+    "qcx-1s90-tmka",
+    "qc1-1s9g-tmka",
+    "qc1-1S90-tmka",
+    "qc1-1vvvvvvvvvvvvvvvvvvf0-tmka",
+    "qc1-1s90-tmka-0"
+  ] {
+    assert_eq(refused(text), "small: cannot replay \"\{text}\": it is not a whole token; copy all of it from the failure, or leave `replay` out to look for the case again")
+  }
+}
+
+test "a choice may be as large as an `Int` and no larger" {
+  assert(String::contains(refused("qc1-jvvvvvvvvvvvvvvf-0000"), needle = "copied wrong"))
+  assert(String::contains(refused("qc1-kggggggggggggggg0-0000"), needle = "not a whole token"))
+}
+
+test "a generator that draws nothing replays" {
+  let first = check_prop(name = "none", seed = 1, count = 1, gen = () -> 5, show = show_int, prop = (n) -> n != 5)
+  assert_eq(fail_msg(first), "none: failed for 5\n  shrunk from iteration 0 in 0 runs\n  to run this case first, add: replay = \"qc1--0000\"")
+  assert_eq(fail_msg(check_prop(name = "none", seed = 1, count = 1, gen = () -> 5, show = show_int, prop = (n) -> n != 5, replay = "qc1--0000")), "none: failed for 5\n  replayed from \"qc1--0000\"")
+}
+
+test "a token of another version is refused" {
+  for text in [
+    "qc0-1s90-tmka",
+    "qc2-1s90-tmka",
+    "qc9-1s90-tmka",
+    "qc12-1s90-tmka",
+    "qc2-in-another-form"
+  ] {
+    assert_eq(refused(text), "small: cannot replay \"\{text}\": this version of @vibex/quickcheck reads qc1 tokens; use the version that wrote it, or leave `replay` out to look for the case again")
+  }
+}
+
+test "no single mistake in a token replays another case" {
+  let good = token(check_int_array(name = "small", seed = 1, count = 100, max_len = 10, prop = all_small))
+  let mut at = 0
+  while at < String::length(good) {
+    let before = String::substring(good, start = 0, end = at)
+    let after = String::substring(good, start = at + 1, end = String::length(good))
+    assert(String::contains(refused(before + after), needle = "cannot replay"))
+    for digit in String::split("0,1,2,3,4,5,6,7,8,9,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,A,-, ,\"", sep = ",") {
+      if before + digit + after != good {
+        assert(String::contains(refused(before + digit + after), needle = "cannot replay"))
+      }
+      assert(String::contains(refused(before + digit + String::substring(good, start = at, end = String::length(good))), needle = "cannot replay"))
+    }
+    at = at + 1
+  }
+}
+
+test "a token of another generator is refused" {
+  let first = check_int(name = "int", seed = 1, count = 100, prop = (n) -> n < 37)
+  let calls: Array[Int] = []
+  let prop = (n: Int) -> Bool {
+    Array::push(calls, value = n)
+    n < 37
+  }
+  // The same choice is in reach here, and means another number.
+  assert_eq(fail_msg(check_nat(name = "nat", seed = 1, count = 100, prop = prop, replay = token(first))), "nat: cannot replay \"\{token(first)}\": it was copied wrong or the generator has changed since; copy it again from the failure, or leave `replay` out to look for the case again")
+  assert_eq(Array::length(calls), 0)
+}

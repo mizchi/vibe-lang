@@ -2987,6 +2987,20 @@ vibe test file.vibe
 vibe test dir/            # run all tests in directory (examples run too)
 ```
 
+**Property tests** are in `@vibex/quickcheck` (experimental). It runs a property
+on generated values, shrinks a failure to a simple case, and prints a token
+that replays it. Its [README](../../../lib/@vibex/quickcheck/README.md) shows a
+failure, a replay and a generator of your own.
+
+```vibe
+import @vibex/quickcheck { check_int2, fail_msg }
+
+test "addition commutes" {
+  let result = check_int2(name = "commutes", seed = 1, count = 100, prop = (a, b) -> a + b == b + a)
+  assert_eq(fail_msg(result), "")
+}
+```
+
 ## Key Builtins
 
 The list below is the **index**; the normative one — what 0.1.0 promises SemVer

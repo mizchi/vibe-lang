@@ -1,4 +1,21 @@
+//# Property tests whose failures shrink, and replay from a token (#4292).
+//#
+//# A generator is a function `() -> T with Random`. A check answers its
+//# `Random` and writes down each answer as a choice: a number from 0, the
+//# simplest answer, up to what the generator asked for. Those choices are the
+//# case. Shrinking edits them and runs the generator again, so no type needs a
+//# shrinker of its own and a smaller case is always one the generator makes.
+//# A replay token is the choices in writing.
+
 //# Types
+
+/// The choices a generator asks for: a number from the first bound to the
+/// second, both included, or a truth value. A generator that draws nothing by
+/// any other means can be shrunk and replayed.
+export effect Random {
+  NextInt(Int, Int) -> Int;
+  NextBool -> Bool
+}
 
 export enum Rng {
   Rng(Int)
@@ -9,23 +26,32 @@ export enum QcResult {
   QcFail(String)
 }
 
-//# Functions
+/// The choices of one run.
+struct Tape {
+  /// The choices to give out first. Behind them, `rng` decides.
+  script: Array[Int];
+  /// The choices given out, each one within what was asked for.
+  taken: Array[Int];
+  mut rng: Rng;
+  /// A hash of the bounds asked for and the choices given out.
+  mut hash: Int
+}
+
+/// The simplest failing case found so far.
+struct Shrink {
+  /// Whether the property fails on these choices, and the ones the run took.
+  run: (Array[Int]) -> (Bool, Array[Int]);
+  mut best: Array[Int];
+  mut runs: Int;
+  mut stopped: Bool
+}
+
+//# Results
 
 export fn is_ok(_ result: QcResult) -> Bool {
   match result {
     QcOk => true,
     QcFail(_) => false
-  }
-}
-
-let mask31: Int = 2147483647
-
-export fn rng_new(_ seed: Int) -> Rng {
-  let s = seed&mask31
-  if s == 0 {
-    Rng(1)
-  } else {
-    Rng(s)
   }
 }
 
@@ -36,50 +62,18 @@ export fn fail_msg(_ result: QcResult) -> String {
   }
 }
 
-export fn show_bool(_ b: Bool) -> String {
-  if b {
-    "true"
+//# The random source
+
+let mask31: Int = 2147483647
+
+let max_int: Int = 4611686018427387903
+
+export fn rng_new(_ seed: Int) -> Rng {
+  let s = seed&mask31
+  if s == 0 {
+    Rng(1)
   } else {
-    "false"
-  }
-}
-
-fn digit_char(_ d: Int) -> String {
-  match d {
-    0 => "0",
-    1 => "1",
-    2 => "2",
-    3 => "3",
-    4 => "4",
-    5 => "5",
-    6 => "6",
-    7 => "7",
-    8 => "8",
-    _ => "9"
-  }
-}
-
-export fn show_int(_ n: Int) -> String {
-  if n == 0 {
-    "0"
-  }
-  else {
-    let neg = n < 0
-    let mut v = if neg {
-      0 - n
-    } else {
-      n
-    }
-    let mut s = ""
-    while v > 0 {
-      s = "\{digit_char(v - (v / 10) * 10)}\{s}"
-      v = v / 10
-    }
-    if neg {
-      "-\{s}"
-    } else {
-      s
-    }
+    Rng(s)
   }
 }
 
@@ -103,143 +97,487 @@ export fn rng_next(_ rng: Rng) -> (Int, Rng) {
   }
 }
 
-export fn gen_bool(_ rng: Rng) -> (Bool, Rng) {
-  let (n, r2) = rng_next(rng)
-  ((n&1) == 0, r2)
+/// A choice from 0 to `span`.
+fn rng_choice(rng: Rng, span: Int) -> (Int, Rng) {
+  let (low, r1) = rng_next(rng)
+  if span <= mask31 {
+    (low % (span + 1), r1)
+  } else {
+    let (high, r2) = rng_next(r1)
+    let wide = (high<<31)|low
+    if span == max_int {
+      (wide, r2)
+    } else {
+      (wide % (span + 1), r2)
+    }
+  }
 }
 
-export fn check_bool(name: String, seed: Int, count: Int, prop: (Bool) -> Bool) -> QcResult {
-  let mut r = rng_new(seed)
+//# Choices
+
+/// The largest choice for a number in `lo..hi`. Half of all `Int`s is as far
+/// as a choice reaches, so a wider range is cut to its numbers closest to
+/// zero.
+fn choice_span(lo: Int, hi: Int) -> Int {
+  let span = hi - lo
+  if hi <= lo {
+    0
+  } else if span < 0 {
+    max_int
+  } else {
+    span
+  }
+}
+
+/// The number `choice` stands for in `lo..hi`. 0 is the one closest to zero,
+/// and the distance from it grows with the choice: 0, 1, -1, 2, -2, ...
+fn choice_value(choice: Int, lo: Int, hi: Int) -> Int {
+  if lo >= 0 || hi <= lo {
+    lo + choice
+  } else if hi <= 0 {
+    hi - choice
+  } else {
+    // Both signs reach this far. Behind it only one is left.
+    let both = if hi + lo < 0 {
+      hi
+    } else {
+      0 - lo
+    }
+    let distance = choice / 2 + choice % 2
+    if distance > both {
+      if hi > both {
+        choice - both
+      } else {
+        both - choice
+      }
+    } else if choice % 2 == 1 {
+      distance
+    } else {
+      0 - distance
+    }
+  }
+}
+
+fn tape_new(script: Array[Int], rng: Rng) -> Tape {
+  Tape::{ script: script, taken: [], rng: rng, hash: 0 }
+}
+
+fn hash_add(hash: Int, value: Int) -> Int {
+  let low = ((hash^(value&mask31)) * 16777619)&mask31
+  ((low^((value>>31)&mask31)) * 16777619)&mask31
+}
+
+/// Answer one draw of a number in `lo..hi`.
+fn tape_int(tape: Tape, lo: Int, hi: Int) -> Int {
+  let span = choice_span(lo = lo, hi = hi)
+  let at = Array::length(tape.taken)
+  let choice = if at < Array::length(tape.script) {
+    let planned = Array::get(tape.script, at = at)
+    if planned > span {
+      span
+    } else {
+      planned
+    }
+  } else {
+    // Drawn, not 0: a generator that draws until it likes the answer must
+    // still end when an edit has cut its choices short.
+    let (drawn, rng) = rng_choice(rng = tape.rng, span = span)
+    tape.rng = rng
+    drawn
+  }
+  Array::push(tape.taken, value = choice)
+  tape.hash = hash_add(hash = hash_add(hash = hash_add(hash = tape.hash, value = lo), value = hi), value = choice)
+  choice_value(choice = choice, lo = lo, hi = hi)
+}
+
+fn on_tape[T](tape: Tape, gen: () -> T with Random) -> T {
+  handle {
+    gen()
+  } with { Random::NextInt(lo, hi) => resume(tape_int(tape = tape, lo = lo, hi = hi)); Random::NextBool => resume(tape_int(tape = tape, lo = 0, hi = 1) == 1) }
+}
+
+//# Replay tokens
+
+/// `qc1-<choices>-<hash>`. Raise it when a choice or a `gen_*` changes
+/// meaning: an old token then says so instead of replaying another case.
+let token_version = "qc1"
+
+let token_digits = "0123456789abcdefghijklmnopqrstuv"
+
+fn token_digit(_ n: Int) -> String {
+  String::substring(token_digits, start = n, end = n + 1)
+}
+
+/// Four bits to a digit, the high ones first. A digit that another one
+/// follows is 16 larger, so choices need nothing between them.
+fn token_choice(choice: Int, last: Bool) -> String {
+  let digit = token_digit(choice % 16 + if last {
+    0
+  } else {
+    16
+  })
+  if choice < 16 {
+    digit
+  } else {
+    token_choice(choice = choice / 16, last = false) + digit
+  }
+}
+
+fn token_hash(_ hash: Int) -> String {
+  token_digit((hash>>26)&31) + token_digit((hash>>21)&31) + token_digit((hash>>16)&31) + token_digit((hash>>11)&31)
+}
+
+fn token_of(_ tape: Tape) -> String {
+  let choices = Array::map(tape.taken, f = (c) -> token_choice(choice = c, last = true))
+  "\{token_version}-\{String::join(choices, sep = "")}-\{token_hash(tape.hash)}"
+}
+
+/// The choices of a token, or `None` for text no token holds.
+fn token_script(_ choices: String) -> Option[Array[Int]] {
+  let script: Array[Int] = []
+  let mut choice = 0
+  let mut partial = false
   let mut i = 0
-  let mut fail_msg = ""
-  while i < count && fail_msg == "" {
-    let (v, r2) = gen_bool(r)
-    r = r2
-    if not(prop(v)) {
-      fail_msg = "\{name}: failed for \{show_bool(v)} (iteration \{show_int(i)})"
+  while i < String::length(choices) {
+    let digit = String::index_of(token_digits, needle = String::substring(choices, start = i, end = i + 1))
+    if digit < 0 || choice > max_int / 16 {
+      return None
+    }
+    choice = choice * 16 + digit % 16
+    partial = digit >= 16
+    if !partial {
+      Array::push(script, value = choice)
+      choice = 0
     }
     i = i + 1
   }
-  if fail_msg == "" {
-    QcOk
+  if partial {
+    None
   } else {
-    QcFail(fail_msg)
+    Some(script)
   }
 }
 
-export fn gen_int_range(rng: Rng, lo: Int, hi: Int) -> (Int, Rng) {
-  let (raw, r2) = rng_next(rng)
-  let range = hi - lo + 1
-  let pos = raw&mask31
-  let val = if range <= 0 {
-    lo
-  } else {
-    lo + pos - (pos / range) * range
+//# Shrinking
+
+/// How often shrinking may run the property.
+let shrink_limit: Int = 2000
+
+/// Fewer choices are simpler, and among as many the first smaller one decides.
+fn is_simpler(a: Array[Int], than: Array[Int]) -> Bool {
+  if Array::length(a) != Array::length(than) {
+    return Array::length(a) < Array::length(than)
   }
-  (val, r2)
-}
-
-export fn gen_int(_ rng: Rng) -> (Int, Rng) {
-  gen_int_range(rng = rng, lo = -1000, hi = 1000)
-}
-
-export fn gen_nat(_ rng: Rng) -> (Int, Rng) {
-  gen_int_range(rng = rng, lo = 0, hi = 1000)
-}
-
-export fn check_int(name: String, seed: Int, count: Int, prop: (Int) -> Bool) -> QcResult {
-  let mut r = rng_new(seed)
   let mut i = 0
-  let mut fail_msg = ""
-  while i < count && fail_msg == "" {
-    let (v, r2) = gen_int(r)
-    r = r2
-    if not(prop(v)) {
-      fail_msg = "\{name}: failed for \{show_int(v)} (iteration \{show_int(i)})"
+  while i < Array::length(a) {
+    if Array::get(a, at = i) != Array::get(than, at = i) {
+      return Array::get(a, at = i) < Array::get(than, at = i)
     }
     i = i + 1
   }
-  if fail_msg == "" {
-    QcOk
+  false
+}
+
+/// Run the property on `script`, if there is a run left.
+fn shrink_run(s: Shrink, script: Array[Int]) -> (Bool, Array[Int]) {
+  if s.runs >= shrink_limit {
+    s.stopped = true
+    (false, s.best)
   } else {
-    QcFail(fail_msg)
+    s.runs = s.runs + 1
+    let run = s.run
+    run(script)
   }
 }
 
-export fn check_nat(name: String, seed: Int, count: Int, prop: (Int) -> Bool) -> QcResult {
-  let mut r = rng_new(seed)
-  let mut i = 0
-  let mut fail_msg = ""
-  while i < count && fail_msg == "" {
-    let (v, r2) = gen_nat(r)
-    r = r2
-    if not(prop(v)) {
-      fail_msg = "\{name}: failed for \{show_int(v)} (iteration \{show_int(i)})"
+/// Keep what a run of `script` took if it fails and is simpler than the best
+/// case, or shorter than it where only that will do.
+fn shrink_try(s: Shrink, script: Array[Int], shorter: Bool) -> Bool {
+  if !is_simpler(a = script, than = s.best) {
+    return false
+  }
+  let (failed, taken) = shrink_run(s = s, script = script)
+  if failed && is_simpler(a = taken, than = s.best) && (!shorter || Array::length(taken) < Array::length(s.best)) {
+    s.best = taken
+    true
+  } else {
+    false
+  }
+}
+
+/// The best case without `size` choices at `at`.
+fn without(s: Shrink, at: Int, size: Int) -> Array[Int] {
+  let script = Array::slice(s.best, start = 0, end = at)
+  Array::push_all(script, values = Array::slice(s.best, start = at + size, end = Array::length(s.best)))
+  script
+}
+
+/// Cut spans out, the long ones first and each length from the end.
+fn shrink_cuts(_ s: Shrink) -> Unit {
+  let mut size = 1
+  while size * 2 <= Array::length(s.best) {
+    size = size * 2
+  }
+  while size > 0 && !s.stopped {
+    let step = if size > 8 {
+      size
+    } else {
+      1
+    }
+    let mut at = Array::length(s.best) - size
+    while at >= 0 && !s.stopped {
+      // A cut that only makes the generator draw as many others would trade
+      // one case for another without end.
+      if !shrink_try(s = s, script = without(s = s, at = at, size = size), shorter = true) {
+        at = at - step
+      } else if at > Array::length(s.best) - size {
+        at = Array::length(s.best) - size
+      }
+    }
+    size = if size > 8 {
+      size / 2
+    } else {
+      size - 1
+    }
+  }
+}
+
+/// Set every choice equal to the one at `at` to `to`, or that one alone.
+fn shrink_set(s: Shrink, at: Int, to: Int, equal: Bool) -> Bool {
+  let from = Array::get(s.best, at = at)
+  let script = Array::map(s.best, f = (choice) -> if equal && choice == from {
+    to
+  } else {
+    choice
+  })
+  Array::set(script, at = at, value = to)
+  shrink_try(s = s, script = script, shorter = false)
+}
+
+/// Lower a choice: to 0, to 1, or down in steps. A step of 2 keeps the sign of
+/// a number, and the longer ones what it is divisible by.
+fn shrink_lower(s: Shrink, at: Int, equal: Bool) -> Unit {
+  if shrink_set(s = s, at = at, to = 0, equal = equal) || shrink_set(s = s, at = at, to = 1, equal = equal) {
+    return ()
+  }
+  // To 2 or more, 0 and 1 being tried. A step that has doubled past the
+  // largest `Int` is negative.
+  let down = (step: Int) -> Bool {
+    step > 0 && at < Array::length(s.best) && Array::get(s.best, at = at) - step > 1 && shrink_set(s = s, at = at, to = Array::get(s.best, at = at) - step, equal = equal)
+  }
+  let mut unit = 1
+  while unit <= 20 {
+    let mut step = unit
+    while down(step) {
+      step = step * 2
+    }
+    while step > unit {
+      step = step / 2
+      let _ = down(step)
+    }
+    unit = if unit < 8 {
+      unit + 1
+    } else {
+      unit + 2
+    }
+  }
+}
+
+/// Take items out where the choice at `at` says how many follow. One less
+/// drops the last item, which tells how long an item is; then any item of that
+/// length may go in its place.
+fn shrink_counted(s: Shrink, at: Int) -> Unit {
+  let mut again = true
+  while again && at < Array::length(s.best) && Array::get(s.best, at = at) > 0 {
+    let fewer = Array::slice(s.best, start = 0, end = Array::length(s.best))
+    Array::set(fewer, at = at, value = Array::get(fewer, at = at) - 1)
+    let (_, taken) = shrink_run(s = s, script = fewer)
+    let size = Array::length(s.best) - Array::length(taken)
+    again = false
+    let mut item = at + 1
+    while !again && size > 0 && item + size <= Array::length(s.best) {
+      let script = without(s = s, at = item, size = size)
+      Array::set(script, at = at, value = Array::get(fewer, at = at))
+      again = shrink_try(s = s, script = script, shorter = true)
+      item = item + size
+    }
+  }
+}
+
+fn shrink_choices(_ s: Shrink) -> Unit {
+  let mut at = 0
+  while at < Array::length(s.best) && !s.stopped {
+    shrink_lower(s = s, at = at, equal = false)
+    shrink_counted(s = s, at = at)
+    if at < Array::length(s.best) && Array::length(Array::filter(s.best, f = (choice) -> choice == Array::get(s.best, at = at))) > 1 {
+      shrink_lower(s = s, at = at, equal = true)
+    }
+    at = at + 1
+  }
+}
+
+/// The simplest failing case that no edit makes simpler, or the best one when
+/// the limit is reached. `script` fails.
+fn shrink(script: Array[Int], run: (Array[Int]) -> (Bool, Array[Int])) -> Shrink {
+  let s = Shrink::{ run: run, best: script, runs: 0, stopped: false }
+  let mut before: Array[Int] = []
+  while s.best != before && !s.stopped {
+    before = s.best
+    shrink_cuts(s)
+    shrink_choices(s)
+  }
+  s
+}
+
+//# Checking
+
+/// A run of `gen` on given choices, or on fresh ones behind them.
+fn tape_run[T](script: Array[Int], gen: () -> T with Random) -> (T, Tape) {
+  // The source is fixed: shrinking has to answer the same every time.
+  let tape = tape_new(script = script, rng = rng_new(1))
+  let value = on_tape(tape = tape, gen = gen)
+  (value, tape)
+}
+
+fn replay_case[T](name: String, token: String, gen: () -> T with Random, show: (T) -> String, prop: (T) -> Bool) -> QcResult {
+  let refuse = (why: String) -> QcFail("\{name}: cannot replay \"\{token}\": \{why}, or leave `replay` out to look for the case again")
+  let parts = String::split(token, sep = "-")
+  let version = Array::get(parts, at = 0)
+  if version != token_version && is_token_version(version) {
+    return refuse("this version of @vibex/quickcheck reads \{token_version} tokens; use the version that wrote it")
+  }
+  let script = if Array::length(parts) == 3 && version == token_version {
+    token_script(Array::get(parts, at = 1))
+  } else {
+    None
+  }
+  match script {
+    None => refuse("it is not a whole token; copy all of it from the failure"),
+    Some(choices) => {
+      let (value, tape) = tape_run(script = choices, gen = gen)
+      // The same text again means the same bounds, the same number of choices
+      // and no choice out of bounds.
+      if token_of(tape) != token {
+        refuse("it was copied wrong or the generator has changed since; copy it again from the failure")
+      } else if prop(value) {
+        QcOk
+      } else {
+        // Made anew: the property may have changed the value it was given.
+        let (shown, _) = tape_run(script = choices, gen = gen)
+        QcFail("\{name}: failed for \{show(shown)}\n  replayed from \"\{token}\"")
+      }
+    }
+  }
+}
+
+/// `qc` and a number.
+fn is_token_version(_ text: String) -> Bool {
+  let mut i = 2
+  while i < String::length(text) {
+    if String::byte_at(text, at = i) < '0' || String::byte_at(text, at = i) > '9' {
+      return false
     }
     i = i + 1
   }
-  if fail_msg == "" {
-    QcOk
-  } else {
-    QcFail(fail_msg)
-  }
+  i > 2 && String::starts_with(text, prefix = "qc")
 }
 
-export fn check_int2(name: String, seed: Int, count: Int, prop: (Int, Int) -> Bool) -> QcResult {
-  let mut r = rng_new(seed)
+fn search_case[T](name: String, seed: Int, count: Int, gen: () -> T with Random, show: (T) -> String, prop: (T) -> Bool) -> QcResult {
+  let run = (script: Array[Int]) -> (Bool, Array[Int]) {
+    let (value, tape) = tape_run(script = script, gen = gen)
+    (!prop(value), tape.taken)
+  }
+  let mut rng = rng_new(seed)
   let mut i = 0
-  let mut fail_msg = ""
-  while i < count && fail_msg == "" {
-    let (a, r1) = gen_int(r)
-    let (b, r2) = gen_int(r1)
-    r = r2
-    if not(prop(a, b)) {
-      fail_msg = "\{name}: failed for (\{show_int(a)}, \{show_int(b)}) (iteration \{show_int(i)})"
+  while i < count {
+    let tape = tape_new(script = [], rng = rng)
+    if !prop(on_tape(tape = tape, gen = gen)) {
+      let s = shrink(script = tape.taken, run = run)
+      let (shown, smallest) = tape_run(script = s.best, gen = gen)
+      let shrunk = if s.stopped {
+        "shrinking iteration \{i} stopped at its limit of \{s.runs} runs, so a simpler case may exist"
+      } else {
+        "shrunk from iteration \{i} in \{s.runs} runs"
+      }
+      return QcFail("\{name}: failed for \{show(shown)}\n  \{shrunk}\n  to run this case first, add: replay = \"\{token_of(smallest)}\"")
     }
+    rng = tape.rng
     i = i + 1
   }
-  if fail_msg == "" {
-    QcOk
+  QcOk
+}
+
+fn check_case[T](name: String, seed: Int, count: Int, gen: () -> T with Random, show: (T) -> String, prop: (T) -> Bool, token: Option[String]) -> QcResult {
+  match token {
+    Some(text) => {
+      let replayed = replay_case(name = name, token = text, gen = gen, show = show, prop = prop)
+      // A case that passes now does not stand in for the others.
+      if is_ok(replayed) {
+        search_case(name = name, seed = seed, count = count, gen = gen, show = show, prop = prop)
+      } else {
+        replayed
+      }
+    },
+    None => search_case(name = name, seed = seed, count = count, gen = gen, show = show, prop = prop)
+  }
+}
+
+//# Generators
+
+/// `false` is the simplest.
+export fn gen_bool() -> Bool with Random {
+  perform Random::NextBool
+}
+
+/// A number from `lo` to `hi`, the simplest being the one closest to 0. A
+/// range over more than half of all `Int`s is cut to its numbers closest to 0.
+export fn gen_int_range(lo: Int, hi: Int) -> Int with Random {
+  perform Random::NextInt(lo, hi)
+}
+
+/// A number from -1000 to 1000.
+export fn gen_int() -> Int with Random {
+  gen_int_range(lo = -1000, hi = 1000)
+}
+
+/// A number from 0 to 1000.
+export fn gen_nat() -> Int with Random {
+  gen_int_range(lo = 0, hi = 1000)
+}
+
+/// Up to `max_len` items, every length as likely as another.
+export fn gen_array[T](max_len: Int, item: () -> T with Random) -> Array[T] with Random {
+  // One choice in front of each item says whether there is another one, so
+  // shrinking can take any item out by cutting its choices.
+  let items: Array[T] = []
+  while Array::length(items) < max_len && gen_int_range(lo = 0, hi = max_len - Array::length(items)) > 0 {
+    Array::push(items, value = item())
+  }
+  items
+}
+
+export fn gen_int_array(_ max_len: Int) -> Array[Int] with Random {
+  gen_array(max_len = max_len, item = gen_int)
+}
+
+/// Up to `max_len` letters from `a` to `z`.
+export fn gen_string(_ max_len: Int) -> String with Random {
+  let letters = gen_array(max_len = max_len, item = () -> String::from_byte(gen_int_range(lo = 'a', hi = 'z')))
+  String::join(letters, sep = "")
+}
+
+//# Values as text
+
+export fn show_bool(_ b: Bool) -> String {
+  if b {
+    "true"
   } else {
-    QcFail(fail_msg)
+    "false"
   }
 }
 
-fn gen_ascii_code(_ rng: Rng) -> (Int, Rng) {
-  gen_int_range(rng = rng, lo = 97, hi = 122)
-}
-
-export fn gen_string(rng: Rng, max_len: Int) -> (String, Rng) {
-  let (slen, r1) = gen_int_range(rng = rng, lo = 0, hi = max_len)
-  let mut r = r1
-  let mut s = ""
-  let mut i = 0
-  while i < slen {
-    let (code, r2) = gen_ascii_code(r)
-    s = "\{s}\{String::from_char_code(code)}"
-    r = r2
-    i = i + 1
-  }
-  (s, r)
-}
-
-export fn check_string(name: String, seed: Int, count: Int, max_len: Int, prop: (String) -> Bool) -> QcResult {
-  let mut r = rng_new(seed)
-  let mut i = 0
-  let mut fail_msg = ""
-  while i < count && fail_msg == "" {
-    let (s, r2) = gen_string(rng = r, max_len = max_len)
-    r = r2
-    if not(prop(s)) {
-      fail_msg = "\{name}: failed for \"\{s}\" (iteration \{show_int(i)})"
-    }
-    i = i + 1
-  }
-  if fail_msg == "" {
-    QcOk
-  } else {
-    QcFail(fail_msg)
-  }
+export fn show_int(_ n: Int) -> String {
+  "\{n}"
 }
 
 export fn show_int_array(_ arr: Array[Int]) -> String {
@@ -256,40 +594,35 @@ export fn show_int_array(_ arr: Array[Int]) -> String {
   "\{s}]"
 }
 
-fn empty_int_array() -> Array[Int] {
-  Array::slice([0], start = 0, end = 0)
+//# Checks
+
+/// Try `prop` on `count` values of `gen`, a generator of any type. A failure
+/// is shrunk to a simple case, and its message holds a token for `replay`:
+/// that case then runs first, and alone for as long as it fails.
+export fn check_prop[T](name: String, seed: Int, count: Int, gen: () -> T with Random, show: (T) -> String, prop: (T) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = gen, show = show, prop = prop, token = replay)
 }
 
-export fn gen_int_array(rng: Rng, max_len: Int) -> (Array[Int], Rng) {
-  let (alen, r1) = gen_int_range(rng = rng, lo = 0, hi = max_len)
-  let mut r = r1
-  let mut arr = empty_int_array()
-  let mut i = 0
-  while i < alen {
-    let (v, r2) = gen_int(r)
-    Array::push(arr, value = v)
-    r = r2
-    i = i + 1
-  }
-  (arr, r)
+export fn check_bool(name: String, seed: Int, count: Int, prop: (Bool) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = gen_bool, show = show_bool, prop = prop, token = replay)
 }
 
-export fn check_int_array(name: String, seed: Int, count: Int, max_len: Int, prop: (Array[Int]) -> Bool) -> QcResult {
-  let mut r = rng_new(seed)
-  let mut i = 0
-  let mut fail_msg = ""
-  while i < count && fail_msg == "" {
-    let (arr, r2) = gen_int_array(rng = r, max_len = max_len)
-    r = r2
-    if not(prop(arr)) {
-      fail_msg = "\{name}: failed for \{show_int_array(arr)} (iteration \{show_int(i)})"
-    }
-    i = i + 1
-  }
-  if fail_msg == "" {
-    QcOk
-  } else {
-    QcFail(fail_msg)
-  }
+export fn check_int(name: String, seed: Int, count: Int, prop: (Int) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = gen_int, show = show_int, prop = prop, token = replay)
 }
 
+export fn check_nat(name: String, seed: Int, count: Int, prop: (Int) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = gen_nat, show = show_int, prop = prop, token = replay)
+}
+
+export fn check_int2(name: String, seed: Int, count: Int, prop: (Int, Int) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = () -> (gen_int(), gen_int()), show = (p: (Int, Int)) -> "(\{show_int(p.0)}, \{show_int(p.1)})", prop = (p: (Int, Int)) -> prop(p.0, p.1), token = replay)
+}
+
+export fn check_string(name: String, seed: Int, count: Int, max_len: Int, prop: (String) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = () -> gen_string(max_len), show = (s: String) -> "\"\{s}\"", prop = prop, token = replay)
+}
+
+export fn check_int_array(name: String, seed: Int, count: Int, max_len: Int, prop: (Array[Int]) -> Bool, replay?: String) -> QcResult {
+  check_case(name = name, seed = seed, count = count, gen = () -> gen_int_array(max_len), show = show_int_array, prop = prop, token = replay)
+}
