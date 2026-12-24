@@ -51,6 +51,8 @@ import ./state.vibe {
   dtd_show_inline_arr_elems,
   dtd_show_inline_stack,
   dtd_show_refusals,
+  dtd_show_witness_calls,
+  dtd_show_witness_depth,
   dtd_type_param_names
 }
 
@@ -314,6 +316,7 @@ export fn show_for_typed(fty0: TypeExpr, val: Expr, known_types: Array[String]) 
     // representation, so `__to_string` printed `97` / `0`.
     TyName("Char") => char_render_expr(val),
     TyUnit => unit_render_expr(val),
+    TyName("Unit") => unit_render_expr(val),
     // #3082: a substituted formal reaches here as its argument (`v: Bool` in a
     // `Box[Bool]`), where codegen sees only the erased field; name the
     // renderer rather than leave it to the representation.
@@ -326,9 +329,7 @@ export fn show_for_typed(fty0: TypeExpr, val: Expr, known_types: Array[String]) 
     // `f32` resolves to `Float` too (#3543): its field prints as an f32.
     TyName("f32") => ECall(builtin_ref("Float32::to_string"), [val], -1, []),
     TyName(n) => if !is_scalar_type_name(n) && str_array_contains(arr = known_types, val = n) {
-      ECall(EIdent(qualified_name(tname = n, method = "to_string"), -1), Array::slice([
-        val
-      ], start = 0, end = 1), -1, [])
+      declared_show_call(n = n, val = val)
     } else {
       ECall(builtin_ref("__to_string"), Array::slice([val], start = 0, end = 1), -1, [
       ])
@@ -393,7 +394,7 @@ export fn show_for_typed(fty0: TypeExpr, val: Expr, known_types: Array[String]) 
       EMatch(val, Array::slice([(PTuple(pats), acc)], start = 0, end = 1))
     },
     TyApp("Array", args) => if Array::length(args) == 1 {
-      if show_array_elem_is_bare_formal(Array::get(args, at = 0)) {
+      if in_show_witness() || show_array_elem_is_bare_formal(Array::get(args, at = 0)) {
         show_array_inline(elem_ty = Array::get(args, at = 0), val = val, known_types = known_types)
       } else {
         // #3564: record the helper this call names wherever the array sits
@@ -409,16 +410,14 @@ export fn show_for_typed(fty0: TypeExpr, val: Expr, known_types: Array[String]) 
       ECall(builtin_ref("__to_string"), Array::slice([val], start = 0, end = 1), -1, [
       ])
     },
-    TyApp(n, targs) => if show_generic_known(n) && show_ty_args_concrete(targs = targs, known_types = known_types) {
+    TyApp(n, targs) => if show_generic_known(n) && (in_show_witness() || show_ty_args_concrete(targs = targs, known_types = known_types)) {
       // #3082: a derived renderer's field or payload of a `derive (Show)`
       // generic type at a concrete instantiation (`b: Box[Bool]`). Its own
       // `to_string` erases the formal (`Outer { b: Box { v: 1 } }`), so the
       // value is rendered here with the arguments substituted.
       show_generic_inline(n = n, targs = targs, val = val, known_types = known_types)
     } else if str_array_contains(arr = known_types, val = n) {
-      ECall(EIdent(qualified_name(tname = n, method = "to_string"), -1), Array::slice([
-        val
-      ], start = 0, end = 1), -1, [])
+      declared_show_call(n = n, val = val)
     } else {
       ECall(builtin_ref("__to_string"), Array::slice([val], start = 0, end = 1), -1, [
       ])
@@ -426,6 +425,35 @@ export fn show_for_typed(fty0: TypeExpr, val: Expr, known_types: Array[String]) 
     _ => ECall(builtin_ref("__to_string"), Array::slice([val], start = 0, end = 1), -1, [
     ])
   }
+}
+
+/// The call of the renderer of the declared type `n`.
+fn declared_show_call(n: String, val: Expr) -> Expr {
+  if in_show_witness() && !str_array_contains(arr = dtd_show_witness_calls, val = n) {
+    Array::push(dtd_show_witness_calls, value = n)
+  } else {
+    ()
+  }
+  ECall(EIdent(qualified_name(tname = n, method = "to_string"), -1), [val], -1, [
+  ])
+}
+
+fn in_show_witness() -> Bool {
+  Array::get(dtd_show_witness_depth, at = 0) > 0
+}
+
+/// The `to_string` of a witness for `target`, a `derive (Show)` generic type
+/// whose arguments are known: the text `"\{v}"` gives. The derived
+/// `to_string` is one function for every instantiation, and prints a field of
+/// the type parameter as an address. `dtd_show_witness_calls` then holds the
+/// declared types whose own renderer it calls.
+export fn derived_show_witness(target: TypeExpr, known_types: Array[String]) -> Expr {
+  let v = show_tmp_name()
+  Array::truncate(dtd_show_witness_calls, length = 0)
+  Array::set(dtd_show_witness_depth, at = 0, value = Array::get(dtd_show_witness_depth, at = 0) + 1)
+  let body = show_for_typed(fty0 = target, val = EIdent(v, -1), known_types = known_types)
+  Array::set(dtd_show_witness_depth, at = 0, value = Array::get(dtd_show_witness_depth, at = 0) - 1)
+  EFn([], [], [(v, Some(target))], Some(TyName("String")), None, body)
 }
 
 /// Is `elem`, after peeling `Array` layers, a bare type parameter of the

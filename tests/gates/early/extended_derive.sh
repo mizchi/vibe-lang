@@ -515,6 +515,12 @@ ur_refused fixtures/err_eq_erased_constructor_witness_refused.vibe 'the type par
 # that its witness reads.
 ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 19:6'
 ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 19:6'
+# #4310: the same for the renderer that `derive (Show)` generates, and for a
+# field whose own type has none.
+ur_refused fixtures/err_show_unknown_witness_arguments_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_show_unknown_witness_arguments_refused.vibe: line 23:18'
+ur_refused fixtures/err_show_unknown_witness_arguments_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_show_unknown_witness_arguments_refused.vibe: line 23:18'
+ur_refused fixtures/err_show_witness_field_without_renderer_refused.vibe 'a value of type `Plain`: it has no Show renderer' 'add `derive(Show)` to `Plain`' linear 'fixtures/err_show_witness_field_without_renderer_refused.vibe: line 21:18'
+ur_refused fixtures/err_show_witness_field_without_renderer_refused.vibe 'a value of type `Plain`: it has no Show renderer' 'add `derive(Show)` to `Plain`' gc 'fixtures/err_show_witness_field_without_renderer_refused.vibe: line 21:18'
 # #4265: and for a call through a local of unknown type that hides a top-level function, which
 # that function's result used to type.
 ur_refused fixtures/err_shadowed_function_witness_refused.vibe 'the type `F` stands for is needed for its `Tag` witness and is not available here' 'annotate the argument this call reads `F` from' linear 'fixtures/err_shadowed_function_witness_refused.vibe: line 33:3'

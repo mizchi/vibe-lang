@@ -432,8 +432,18 @@ parameter (`Cell[F[Int]]`) has no such witness, and the call is refused
 The arguments of the result of `fn made[A](a: A) -> Cell[A]` are read off the
 arguments of the call (`formal_at_call`). Where they cannot be read
 (`made(Array::slice(xs, ..))`), the type says so (`has_unread_arguments`): a
-trait that does not compare is chosen by the name `Cell`, and `Eq` is refused
-(`fixtures/err_eq_unknown_witness_arguments_refused.vibe`).
+trait whose methods read no argument is chosen by the name `Cell`, and one that
+reads them is refused
+(`fixtures/err_{eq,show}_unknown_witness_arguments_refused.vibe`).
+A dictionary reads them where a method is the comparator or the renderer that
+`derive` generates: the derived function is one for every instantiation and sees
+the field through the erased type parameter. The dictionary then holds one built
+for the concrete type (`eq_for_typed_declared_app`, `derived_show_witness`), also
+where the bound is a subtrait (`trait Key: Eq`, #4299, #4310). An inherited
+method comes from the impl of the trait that declares it
+(`inherited_impl_method`), and a dictionary is built under the name of its
+struct (`KeyDict`): its fields are found by that struct's tag, and without it
+`T::related(a, b)` ran another method of `trait Key: First + Second`.
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
 (`colliding_exported_type_alias_names`), to a name that no file writes
@@ -475,6 +485,9 @@ of an open one has no type to file. Pinned by
 `fixtures/applied_element_type_test.vibe`,
 `fixtures/applied_element_witness_test.vibe`,
 `fixtures/generic_result_witness_test.vibe`,
+`fixtures/inherited_trait_witness_test.vibe`,
+`fixtures/inherited_trait_method_slot_test.vibe`,
+`fixtures/derived_show_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,
 `fixtures/type_alias_collision_companion_test.vibe`,
 `lib/@vibe/compiler/tests/entry_alias_companion_test.vibe`,
