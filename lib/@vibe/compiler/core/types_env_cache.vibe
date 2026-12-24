@@ -27,12 +27,14 @@ import ./env_name_index.vibe {
   env_name_index_find,
   env_name_index_has_tail_names,
   env_name_index_is_sorted,
+  env_name_index_is_tail_base,
   env_name_index_length,
   env_name_index_lookup,
   env_name_index_miss_is_final,
   env_name_index_new,
   env_name_index_note_tail_binding,
   env_name_index_of_sorted,
+  env_name_index_tail_base,
   env_name_index_with_tail_names
 }
 
@@ -288,9 +290,10 @@ export fn env_cached(names: Array[String], bindings: Array[EnvValueBinding], res
 
 /// A canonical snapshot must be discarded when its tail is transformed:
 /// its cached types/provenance may be stale as well as its absence proof.
+/// The mark under it goes too, since it speaks only for that snapshot.
 /// Ordinary partial accelerators preserve their historical behavior.
 export fn env_cached_after_tail_change(names: EnvNameIndex, bindings: Array[EnvValueBinding], rest: TypeEnv) -> TypeEnv {
-  if env_name_index_has_tail_names(names) {
+  if env_name_index_has_tail_names(names) || env_name_index_is_tail_base(names) {
     rest
   } else {
     EnvCached(names, bindings, rest)
@@ -873,7 +876,16 @@ export fn env_cache_complete(_ env: TypeEnv) -> TypeEnv {
     None => env_cache(env_without_complete_prefix(env))
   }
   match cached {
-    EnvCached(names, bindings, rest) => EnvCached(env_name_index_with_tail_names(names), bindings, rest),
+    EnvCached(names, bindings, rest) => {
+      // A lookup that misses the index and reaches the mark is final, so a
+      // name some earlier function bound costs no walk of the whole program.
+      let tail = if env_name_index_length(names) >= 1024 {
+        EnvCached(env_name_index_tail_base(), [], rest)
+      } else {
+        rest
+      }
+      EnvCached(env_name_index_with_tail_names(names), bindings, tail)
+    },
     other => other
   }
 }
@@ -942,7 +954,11 @@ fn env_collect_tucked(index: EnvNameIndex, tail: TypeEnv, seen: MutMap[String, I
       EnvTypeDefs(_, _, rest) => cur = rest,
       EnvShowWrappers(_, _, rest) => cur = rest,
       EnvMutCell(_, _, rest) => cur = rest,
-      EnvCached(_, _, rest) => cur = rest,
+      EnvCached(at, _, rest) => {
+        // Behind the mark every binding already has its row.
+        done = env_name_index_is_tail_base(at)
+        cur = rest
+      },
       EnvEmpty => done = true,
       EnvFlat(flat) => {
         for row in flat {
@@ -1054,15 +1070,42 @@ export fn env_cache_refresh(_ env: TypeEnv) -> TypeEnv {
 /// rebuild sorts and hashes every name, so it is rare; a refresh is one array
 /// copy and keeps the walk in front of the index short. A rebuild is still what
 /// gives a newly bound name its row: one every 2048 statements made the
-/// compiler's own compile 45% slower than one every 512.
+/// compiler's own compile 45% slower than one every 512. Completing the type
+/// declarations rewrites the tail and drops the index, so a missing one is
+/// built at the next step rather than at the next multiple of 512.
 export fn env_cache_at_statement(env: TypeEnv, step: Int) -> TypeEnv {
-  if step % 512 == 0 {
-    env_cache_complete(env)
-  } else if step % 64 == 0 {
-    env_cache_refresh(env)
-  } else {
+  if step % 32 != 0 {
     env
+  } else if step % 512 == 0 || !env_has_complete_index(env) {
+    env_cache_complete(env)
+  } else {
+    env_cache_refresh(env)
   }
+}
+
+fn env_has_complete_index(_ env: TypeEnv) -> Bool {
+  let mut cur = env
+  let mut done = false
+  let mut found = false
+  while !done {
+    match cur {
+      EnvBind(_, _, rest) => cur = rest,
+      EnvTraitDef(_, _, _, _, rest, _, _) => cur = rest,
+      EnvTraitImpl(_, _, rest) => cur = rest,
+      EnvTraitImplGen(_, _, _, _, rest) => cur = rest,
+      EnvTypeDefs(_, _, rest) => cur = rest,
+      EnvShowWrappers(_, _, rest) => cur = rest,
+      EnvMutCell(_, _, rest) => cur = rest,
+      EnvCached(index, _, rest) => {
+        found = env_name_index_has_tail_names(index)
+        done = found
+        cur = rest
+      },
+      EnvEmpty => done = true,
+      EnvFlat(_) => done = true
+    }
+  }
+  found
 }
 
 fn env_read_snapshot_push(name: String, binding: EnvValueBinding, barriers: Array[EnvNameIndex], names: Array[String], bindings: Array[EnvValueBinding]) -> Unit {
@@ -1564,6 +1607,7 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
   let mut cur = env
   let mut result = missing
   let mut done = false
+  let mut behind = false
   while !done {
     match cur {
       EnvEmpty => {
@@ -1642,6 +1686,8 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
         } else if slot == -2 {
           done = true
         } else {
+          done = behind && env_name_index_is_tail_base(names_sorted)
+          behind = behind || env_name_index_has_tail_names(names_sorted)
           cur = rest
         }
       }
@@ -1658,6 +1704,7 @@ export fn env_lookup_binding_including_surface(env: TypeEnv, name: String) -> Op
   let mut cur = env
   let mut result = None
   let mut done = false
+  let mut behind = false
   while !done {
     match cur {
       EnvEmpty => {
@@ -1708,6 +1755,8 @@ export fn env_lookup_binding_including_surface(env: TypeEnv, name: String) -> Op
         } else if slot == -2 {
           done = true
         } else {
+          done = behind && env_name_index_is_tail_base(names_sorted)
+          behind = behind || env_name_index_has_tail_names(names_sorted)
           cur = rest
         }
       }
