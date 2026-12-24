@@ -288,6 +288,11 @@ fn fa_check(_ state: FunctionAssembly) -> Unit with Exception {
     0
   }), message = "line placement columns differ")
   fa_require(ok = Array::length(sections.table_slots_used) == 0 && Array::length(sections.blind_owners) == 0 && Array::length(sections.blind_offsets) == 0 && Array::length(sections.blind_kinds) == 0 && Array::length(sections.blind_syms) == 0, message = "expected fresh relocation output")
+  fa_require(ok = Array::length(sections.independent_thunks) == (if sections.entry_name_in == "__no_entry__" {
+    Array::length(sections.thunk_names_list)
+  } else {
+    0
+  }), message = "module-level value flags differ")
   fa_check_linemap(sections.linemap_state)
   fa_check_lambdas(sections.lt_w)
 }
@@ -315,7 +320,7 @@ export fn function_assembly_new(_ prepared: LinkedModulePreparation) -> Function
 export fn write_function_assembly(state: FunctionAssembly, context_digest: String) -> Bytes with Exception {
   fa_digest(context_digest); fa_check(state)
   let b = Bytes::new()
-  fa_put_string(b = b, value = "vibe-function-assembly-1")
+  fa_put_string(b = b, value = "vibe-function-assembly-2")
   fa_put_string(b = b, value = context_digest)
   fa_put_bool(b = b, value = state.enable_rc)
   fa_put_bytes(b = b, value = write_function_product_plan(state.replay.validation))
@@ -524,6 +529,11 @@ export fn write_function_assembly(state: FunctionAssembly, context_digest: Strin
   fa_put_int(b = b, value = sections.tcp_write_import_idx)
   fa_put_strings(b = b, values = sections.test_fn_names)
   fa_put_strings(b = b, values = sections.thunk_names_list)
+  // #4291: what a test build says about its module-level values.
+  fa_put_count(b = b, value = Array::length(sections.independent_thunks))
+  for independent in sections.independent_thunks {
+    fa_put_bool(b = b, value = independent)
+  }
   fa_put_int(b = b, value = sections.trace_cap)
   fa_put_int(b = b, value = sections.trace_counter_addr)
   fa_put_int(b = b, value = sections.trace_log_base)
@@ -555,7 +565,7 @@ export fn read_function_assembly(bytes: Bytes, shared: Bytes, packet_digest: Str
   fa_require(ok = blake3_bytes_simd(bytes) == packet_digest, message = "packet receipt differs")
   fa_require(ok = blake3_bytes_simd(shared) == context_digest, message = "context receipt differs")
   let r = linear_string_reader(bytes)
-  fa_require(ok = fa_get_string(r) == "vibe-function-assembly-1", message = "unsupported format")
+  fa_require(ok = fa_get_string(r) == "vibe-function-assembly-2", message = "unsupported format")
   fa_require(ok = fa_get_string(r) == context_digest, message = "context binding differs")
   let enable_rc = fa_get_bool(r)
   let validation = read_function_product_plan(fa_get_bytes(r))
@@ -763,6 +773,11 @@ export fn read_function_assembly(bytes: Bytes, shared: Bytes, packet_digest: Str
   let tcp_write_import_idx = fa_get_int(r)
   let test_fn_names = fa_get_strings(r)
   let thunk_names_list = fa_get_strings(r)
+  let independent_thunks: Array[Bool] = []
+  let independent_count = ast_binary_read_count_checked(r)
+  while Array::length(independent_thunks) < independent_count {
+    Array::push(independent_thunks, value = fa_get_bool(r))
+  }
   let trace_cap = fa_get_int(r)
   let trace_counter_addr = fa_get_int(r)
   let trace_log_base = fa_get_int(r)
@@ -799,6 +814,7 @@ export fn read_function_assembly(bytes: Bytes, shared: Bytes, packet_digest: Str
   let exceptions = fa_get_bool(prefix)
   fa_require(ok = !debug_break && !debug_trace && !shadow && context_rc == enable_rc && (!exceptions || facts.uses_exceptions), message = "context modes differ")
   let sections = LinkedSectionPlan::{
+    independent_thunks: independent_thunks,
     arr_concat_idx: arr_concat_idx,
     arr_get_idx: arr_get_idx,
     arr_len_idx: arr_len_idx,

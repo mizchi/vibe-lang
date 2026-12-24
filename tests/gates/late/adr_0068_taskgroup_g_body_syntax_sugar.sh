@@ -1624,8 +1624,8 @@ echo "[compiler-gate] async for-loop Async requirement ok"
 # this the closure was checked against its OWN row (so it always satisfied
 # itself) and the call site consulted only the top-level call-graph map, in
 # which a local name never appears -- so the row escaped the enclosing
-# declaration silently, and file_entry_cacheable / file_tests_cacheable (which
-# reuse this walk) judged such an entry deterministic. Registering the binding
+# declaration silently, and file_entry_cacheable (which reuses this walk)
+# judged such an entry deterministic. Registering the binding
 # in the #885 callback overlay closes both. Measured on the corpus at the time
 # of the fix: 499/499 test files and 27/27 doctest ```vibe run blocks keep their
 # cache judgment, so nothing was de-cached to buy this.

@@ -1,0 +1,89 @@
+//# What a test build tells the runner about itself (#4291): which
+//# module-level values one block can change under another, and the rows that
+//# say which constants are references. The reader's own tests are in
+//# runtime/viberun/src/test_results.rs.
+
+import @vibe/compiler/codegen/wasi {
+  lc_emit_test_refs, lc_emit_test_state, lc_independent_thunks
+}
+
+import @vibe/compiler/codegen/reloc {
+  blind_kind_fn_value, blind_kind_str_fat
+}
+
+import @vibe/compiler/core {
+  bytebuf_new
+}
+
+import @vibe/compiler/syntax {
+  lex, parse_program
+}
+
+fn flags(_ source: String, names: Array[String]) -> String with Exception {
+  let stmts = parse_program(lex(source))
+  String::join(Array::map(lc_independent_thunks(stmts = stmts, thunk_names = names), f = (b: Bool) -> {
+    if b {
+      "fixed"
+    } else {
+      "shared"
+    }
+  }), sep = ",")
+}
+
+fn bytes_from(_ buf: Bytes, start: Int) -> String {
+  let out: Array[String] = []
+  let mut i = start
+  while i < Bytes::length(buf) {
+    Array::push(out, value = Int::to_string(Bytes::get(buf, at = i)))
+    i = i + 1
+  }
+  String::join(out, sep = " ")
+}
+
+test "only a value built from literals is independent" {
+  inspect(flags("let a = 1\nlet b = -2 + 3\nlet c = \"s\"\nlet d = (1, \"s\", true)\nlet e = 1.5\n", names = [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e"
+  ]), content = "fixed,fixed,fixed,fixed,fixed")
+  inspect(flags("let a: Array[Int] = []\nlet b = f()\nlet c = (1, [2])\nlet d = a\n", names = [
+    "a",
+    "b",
+    "c",
+    "d"
+  ]), content = "shared,shared,shared,shared")
+}
+
+test "a name with no binding, or with two, is shared" {
+  inspect(flags("let a = 1\nlet a = 2\n", names = ["a", "missing"]), content = "shared,shared")
+}
+
+test "the kind cell of a throw is independent" {
+  inspect(flags("", names = ["__exn_kind_cell"]), content = "fixed")
+}
+
+test "the state section lists the layout, the first memo global and the flags" {
+  let out = bytebuf_new()
+  lc_emit_test_state(out = out, layout = [200, 8], first_thunk_global = 7, independent = [
+    true,
+    false
+  ])
+  // id 0, size, name length 14, 14 name bytes, then the fields.
+  inspect(bytes_from(out, start = 17), content = "1 2 200 1 8 7 2 1 0")
+}
+
+test "rows are ordered by offset and count from the start of the body" {
+  let out = bytebuf_new()
+  // One runtime helper (code index 0) and one user body (code index 1) with
+  // an i64 local, whose two references were recorded out of order.
+  lc_emit_test_refs(out = out, body_count = 2, num_generated = 1, num_imported = 3, lambda_ci_base = 2, owners = [
+    0,
+    0
+  ], offsets = [9, 4], kinds = [blind_kind_fn_value, blind_kind_str_fat], meta_i32 = [
+    0,
+    0
+  ], meta_i64 = [0, 1], meta_v128 = [0, 0])
+  inspect(bytes_from(out, start = 16), content = "86 76 77 49 3 0 200 1 0 1 7 104 0 0 5 101 0")
+}

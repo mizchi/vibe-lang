@@ -161,6 +161,7 @@ pub(super) fn kill_child_groups() {
 }
 
 pub(super) fn write_wasi_fd(host: &mut HostState, fd: i32, bytes: &[u8]) -> io::Result<()> {
+    host.guest_output = true;
     match fd {
         1 if host.discard_stdout => Ok(()),
         1 if host.capture_stdout => {
@@ -1218,6 +1219,7 @@ pub(super) fn register_vibe_imports(linker: &mut Linker<HostState>) -> Result<()
         "vibe",
         "stdout_write_stream",
         |mut caller: Caller<'_, HostState>, s: i64| -> Result<()> {
+            caller.data_mut().guest_output = true;
             let s = vibe_read_packed_str(&mut caller, s)?;
             if caller.data().discard_stdout {
                 return Ok(());
@@ -1233,7 +1235,8 @@ pub(super) fn register_vibe_imports(linker: &mut Linker<HostState>) -> Result<()
     linker.func_wrap(
         "vibe",
         "stdout_write_char",
-        |caller: Caller<'_, HostState>, code: i64| -> Result<()> {
+        |mut caller: Caller<'_, HostState>, code: i64| -> Result<()> {
+            caller.data_mut().guest_output = true;
             if caller.data().discard_stdout {
                 return Ok(());
             }
@@ -1251,6 +1254,7 @@ pub(super) fn register_vibe_imports(linker: &mut Linker<HostState>) -> Result<()
         "vibe",
         "stderr_write_stream",
         |mut caller: Caller<'_, HostState>, s: i64| -> Result<()> {
+            caller.data_mut().guest_output = true;
             let s = vibe_read_packed_str(&mut caller, s)?;
             let stderr = io::stderr();
             let mut h = stderr.lock();
@@ -1260,16 +1264,21 @@ pub(super) fn register_vibe_imports(linker: &mut Linker<HostState>) -> Result<()
             Ok(())
         },
     )?;
-    linker.func_wrap("vibe", "stderr_write_char", |code: i64| -> Result<()> {
-        let cu = (code as u32 & 0xffff) as u16;
-        let s = String::from_utf16_lossy(&[cu]);
-        let stderr = io::stderr();
-        let mut h = stderr.lock();
-        h.write_all(s.as_bytes())
-            .map_err(|e| format_err!("vibe stderr_write_char: {e}"))?;
-        h.flush().ok();
-        Ok(())
-    })?;
+    linker.func_wrap(
+        "vibe",
+        "stderr_write_char",
+        |mut caller: Caller<'_, HostState>, code: i64| -> Result<()> {
+            caller.data_mut().guest_output = true;
+            let cu = (code as u32 & 0xffff) as u16;
+            let s = String::from_utf16_lossy(&[cu]);
+            let stderr = io::stderr();
+            let mut h = stderr.lock();
+            h.write_all(s.as_bytes())
+                .map_err(|e| format_err!("vibe stderr_write_char: {e}"))?;
+            h.flush().ok();
+            Ok(())
+        },
+    )?;
     // #lsp-selfhost: `Stdin` (lib/@vibe/io) -- same pre-existing-JS-only gap
     // as Stdout/Stderr above (#901), just never hit until a program that
     // actually READS stdin (rather than only writing it) was run under this

@@ -1421,7 +1421,7 @@ fn lc_linemap_has_magic(src: Bytes, pos: Int, end: Int) -> Bool {
 /// Encode/remap streams one row at a time. Copying the table into scratch
 /// arrays showed up as selfcompile bump high-water (#2199, +4% on the
 /// compact-encoding commit) because the KPI lane never frees.
-fn lc_linemap_put_row(dst: Bytes, f: Int, o: Int, file_id: Int, line: Int, prev_f: Int, prev_o: Int, have: Bool, write: Bool) -> Int {
+export fn lc_linemap_put_row(dst: Bytes, f: Int, o: Int, file_id: Int, line: Int, prev_f: Int, prev_o: Int, have: Bool, write: Bool) -> Int {
   let fd = if have {
     f - prev_f
   } else {
@@ -1571,9 +1571,21 @@ fn lc_pf_emit_linemap(mod_bytes: Bytes, sstart: Int, send: Int, cell: Array[Int]
   size
 }
 
+/// Are the `n` bytes at `p` exactly `name`?
+fn lc_pf_name_is(b: Bytes, p: Int, n: Int, name: String) -> Bool {
+  let mut same = n == String::length(name)
+  let mut i = 0
+  while same && i < n {
+    same = Bytes::get(b, at = p + i) == String::byte_at(name, at = i)
+    i = i + 1
+  }
+  same
+}
+
 /// Final step: write the module back out, substituting the rebuilt function
 /// and code sections and remapping every function index the other sections
-/// carry (exports, element segments, the name section, vibe.linemap). Every
+/// carry (exports, element segments, the name section, vibe.linemap and
+/// vibe.testrefs, which has the same rows). Every
 /// section goes straight into one reserved output: the sizing mode of each
 /// helper supplies both its section length and the total capacity before
 /// writing begins.
@@ -1611,7 +1623,7 @@ fn lc_pf_reemit(mod_bytes: Bytes, cell: Array[Int], failed: Array[Bool], sec_id:
       let nlen = lc_pf_leb(b = mod_bytes, p = sstart, cell = cell)
       let nstart = Array::get(cell, at = 0)
       is_name = nlen == 4 && Bytes::get(mod_bytes, at = nstart) == 110 && Bytes::get(mod_bytes, at = nstart + 1) == 97 && Bytes::get(mod_bytes, at = nstart + 2) == 109 && Bytes::get(mod_bytes, at = nstart + 3) == 101
-      is_linemap = nlen == 12 && Bytes::get(mod_bytes, at = nstart) == 118 && Bytes::get(mod_bytes, at = nstart + 1) == 105 && Bytes::get(mod_bytes, at = nstart + 2) == 98 && Bytes::get(mod_bytes, at = nstart + 3) == 101 && Bytes::get(mod_bytes, at = nstart + 4) == 46 && Bytes::get(mod_bytes, at = nstart + 5) == 108 && Bytes::get(mod_bytes, at = nstart + 6) == 105 && Bytes::get(mod_bytes, at = nstart + 7) == 110 && Bytes::get(mod_bytes, at = nstart + 8) == 101 && Bytes::get(mod_bytes, at = nstart + 9) == 109 && Bytes::get(mod_bytes, at = nstart + 10) == 97 && Bytes::get(mod_bytes, at = nstart + 11) == 112
+      is_linemap = lc_pf_name_is(b = mod_bytes, p = nstart, n = nlen, name = "vibe.testrefs") || nlen == 12 && Bytes::get(mod_bytes, at = nstart) == 118 && Bytes::get(mod_bytes, at = nstart + 1) == 105 && Bytes::get(mod_bytes, at = nstart + 2) == 98 && Bytes::get(mod_bytes, at = nstart + 3) == 101 && Bytes::get(mod_bytes, at = nstart + 4) == 46 && Bytes::get(mod_bytes, at = nstart + 5) == 108 && Bytes::get(mod_bytes, at = nstart + 6) == 105 && Bytes::get(mod_bytes, at = nstart + 7) == 110 && Bytes::get(mod_bytes, at = nstart + 8) == 101 && Bytes::get(mod_bytes, at = nstart + 9) == 109 && Bytes::get(mod_bytes, at = nstart + 10) == 97 && Bytes::get(mod_bytes, at = nstart + 11) == 112
       if is_name {
         size = lc_pf_emit_name_section(mod_bytes = mod_bytes, sstart = sstart, send = send, cell = cell, newidx = newidx, failed = failed, dst = sizing, write = false)
       } else if is_linemap {

@@ -78,8 +78,8 @@ run_transcript() {
   local rc=0
   (
     cd "$workdir"
-    # The launcher's pass-cache is PERSISTENT ($VIBE_HOME/cache/test, keyed
-    # on the compiled wasm's sha256); a warm cache answers
+    # The results of passed blocks are PERSISTENT ($VIBE_HOME/cache/test, keyed
+    # on the code a block reaches); a warm cache answers
     # `ok <file> (cached)`, which is not the transcript the book shows.
     # Point VIBE_HOME (and so the cache) at this gate's own scratch tree so
     # every run is a first run; VIBE_LIB keeps the checkout's stdlib

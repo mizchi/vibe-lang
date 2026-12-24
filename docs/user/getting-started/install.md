@@ -86,7 +86,7 @@ $VIBE_HOME/                           default ~/.vibe
   lib/@scope/name/                    shared packages from `vibe pkg install`
   cache/pkg/<algo>/<hex>/             content-addressed package store (CAS; algo is b3 on new writes, sha1 for historical entries)
   cache/pkg/{versions,provenance}.tsv
-  cache/test/<sha256>.pass            pure-test result cache
+  cache/test/<digest>.block           passed `test` blocks, one empty-bodied file each
   cache/downloads/<tag>/              release assets while `self update` runs
   log/                                transparency log (publisher state)
 ```
@@ -101,8 +101,8 @@ under [Updating](#updating)). Its name is the release version (`0.2.0`) for
 a release install and the sanitized ref (`main`, `my-branch`) for a checkout
 install. What is shared is only what is keyed by content or independent of
 the compiler version: the package store `cache/pkg/`, the test result cache
-(its key is the sha256 of the compiled wasm, which already folds in the
-compiler), the `vibe pkg install` root `lib/`, and `log/`. The launcher
+(its key is a digest of the compiled code a `test` block reaches, which already
+folds in the compiler, and of the runner), the `vibe pkg install` root `lib/`, and `log/`. The launcher
 resolves `@scope/name` through the active toolchain's `lib/` first, then the
 shared `$VIBE_HOME/lib`: it sets `VIBE_LIB` to that pair when you have not
 set it. The names `build` and `store` are reserved directly under
@@ -221,7 +221,7 @@ both the project marker and the manifest:
       cache/vibe_*                    the compiler's persistent cache
       vpkg_types/                     vpkg type stubs
       run/<stem>.wasm (+ .funcmap)    `vibe run`
-      test/<path>/<stem>.wasm (+ .testmeta)
+      test/<path>/<stem>.wasm
       bench/<stem>.wasm
       out/<stem>.wasm                 `vibe build` without -o
 ```
@@ -262,7 +262,7 @@ What each verb writes:
 | verb | writes |
 | --- | --- |
 | `vibe run x.vibex` | `.vibe/build/run/x.wasm` and its `.funcmap`, overwritten each run |
-| `vibe test a/b_test.vibe` | `.vibe/build/test/a/b_test.wasm` and its `.testmeta`; the PASS record goes to `$VIBE_HOME/cache/test/` |
+| `vibe test a/b_test.vibe` | `.vibe/build/test/a/b_test.wasm`; the record of each passed block goes to `$VIBE_HOME/cache/test/` |
 | `vibe bench x_bench.vibe` | `.vibe/build/bench/x_bench.wasm` |
 | `vibe build x.vibex`, `vibe compile x.vibe` without `-o` | `.vibe/build/out/x.wasm` (`--wit`: `.vibe/build/out/x.wit`); the path is printed |
 | `-o <path>` | as given, relative to the directory you ran from. A sidecar (`.funcmap`, `.diag`) lives next to the artifact it describes, never next to a source |

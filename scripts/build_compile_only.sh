@@ -5,7 +5,7 @@
 # (lib/@vibe/compiler/cli_adapter.vibe) instead of `main`. Its lane tables
 # name only the two production allocator lanes (RC, and bump under VIBE_RC=0),
 # so the gc backend, the coverage / trace / break instrumentation compiles,
-# the rc-shadow lane and the body-cache / heap-marked / testmeta twins are
+# the rc-shadow lane and the body-cache / heap-marked twins are
 # unreachable at module-source emission and absent from the wasm -- not merely
 # skipped at run time. A request for one of them (VIBE_BACKEND=gc,
 # VIBE_DEBUG_BREAK=1, VIBE_RC=shadow, ...) is refused by name; it never falls

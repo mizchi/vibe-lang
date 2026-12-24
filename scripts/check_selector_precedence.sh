@@ -80,7 +80,7 @@ for line in read_source_group(adapter).splitlines():
     # (`== "gc"`), and restricting the match to "1" silently dropped it -- so
     # `selector_clears_before VIBE_BACKEND` was clearing everything by accident
     # rather than by derivation. Every other non-"1" comparison in the adapter
-    # (VIBE_RC, VIBE_TESTMETA_OUT, VIBE_CHECK_ERROR_ROW, VIBE_HOST_ACTION_OUT,
+    # (VIBE_RC, VIBE_CHECK_ERROR_ROW, VIBE_HOST_ACTION_OUT,
     # VIBE_ARTIFACT_INPUT_TRACE_NONCE) is a mode or a value, not a branch.
     for em in re.finditer(r'Env::get\("(VIBE_[A-Z_]+)"\) == "(?:1|gc)"', line):
         n = em.group(1)

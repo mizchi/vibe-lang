@@ -9,7 +9,7 @@
 #   1. ABSENCE. The wasm defines no function from the gc backend
 #      (codegen/gc, entry/source_compile/gc_only), no instrumentation compile
 #      (coverage / trace / break), no rc-shadow, body-cache, heap-marked,
-#      testmeta or artifact-input-trace twin. Read from the name section, so
+#      or artifact-input-trace twin. Read from the name section, so
 #      the artifact is built with VIBE_WASM_NAMES=1 -- and a wasm whose
 #      functions are mostly UNNAMED fails here: a scanner that cannot see is
 #      unchecked, not safe.
@@ -135,7 +135,7 @@ fail() { echo "compile-only-lanes: FAIL: $*" >&2; exit 1; }
 # (`fold_const_bool_params`) removes the arms and the pruner the helpers. They
 # were present in the unit-1 artifact, which dropped lanes by reachability
 # only.
-ABSENT_PATTERNS='emit_shadow_mark_freed|emit_str_operand_guard|codegen_gc_backend|source_compile_gc_only|compile_file_fs_mode_gc|compile_file_fs_mode_break|compile_file_fs_mode_trace|compile_file_fs_mode_coverage|compile_file_fs_mode_rc_shadow|compile_file_fs_mode_rc_body_cached|compile_file_fs_mode_testmeta|heap_marked|artifact_input_trace|sources_coverage_impl|sources_trace_impl|sources_break_impl|rc_shadow_impl|gc_only_impl|wasi_only_coverage|wasi_only_rc_shadow'
+ABSENT_PATTERNS='emit_shadow_mark_freed|emit_str_operand_guard|codegen_gc_backend|source_compile_gc_only|compile_file_fs_mode_gc|compile_file_fs_mode_break|compile_file_fs_mode_trace|compile_file_fs_mode_coverage|compile_file_fs_mode_rc_shadow|compile_file_fs_mode_rc_body_cached|heap_marked|artifact_input_trace|sources_coverage_impl|sources_trace_impl|sources_break_impl|rc_shadow_impl|gc_only_impl|wasi_only_coverage|wasi_only_rc_shadow'
 # #2497: measured replay, relocation and harvest code. Cache constructors and
 # layout fingerprints remain shared with production; they are not cache replay.
 ABSENT_PATTERNS="$ABSENT_PATTERNS|codegen_body_cache_(replay|record|filter_fold_sigs|find_at|find_named|set_fold_table)|lc_src_edit_(of|reindex|replayable)|lc_relocate_replayed_strings|lc_string_remap|lc_(types|structs|effects)_agree"

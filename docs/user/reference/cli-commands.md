@@ -201,6 +201,28 @@ actually produced, add `--update`; the file is patched, recompiled and rerun:
 vibe test --update <file_test.vibe|dir...>
 ```
 
+A `test` block that has already passed is not run again while the code it can
+reach is unchanged (#4291). The verdict line says so: `(cached)` when every
+block of the file was replayed, `(3 cached)` when three were.
+
+```
+ok   src/parser_test.vibe (11 cached)
+```
+
+- What counts is the compiled code: the block itself, every function it calls
+  or passes on, and the strings, constants and types they use, through imports
+  as well. An edit elsewhere in the file leaves the block's result standing.
+- A block that can reach the host (a file, the environment, the clock, the
+  network, a process) always runs, and so does one that prints or that failed
+  the last time.
+- Blocks that can reach the same mutable module-level value, such as
+  `let table: Array[Int] = []`, are replayed or run together.
+- `--no-cache` runs everything. So do `--update` and a run you observe
+  (`--mem`, a profile, a trace, a fuel limit).
+
+`--no-cache` is also the way to re-check a suspected compiler bug: the results
+do not record where code and data were placed in the module.
+
 ### check
 
 Parse and type-check without producing output. Errors go to stdout, one per

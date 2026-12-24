@@ -102,6 +102,10 @@ import ./linked_compile_linkedhostplan.vibe {
   LinkedSectionInputs
 }
 
+import ./linked_test_refs.vibe {
+  lc_emit_test_refs, lc_emit_test_state
+}
+
 fn lc_sections_uleb_size(_ value: Int) -> Int {
   let mut n = value
   let mut size = 1
@@ -2209,6 +2213,21 @@ export fn lc_emit_module_sections(input: LinkedSectionInputs, coverage: Bool, de
       lm_g = lm_g + 1
     }
     bytebuf_push_section(out = out, section_id = 0, content = lm_content)
+  } else {
+    ()
+  }
+  // #4291: what a per-block result cache reads beside `vibe_tests`. An
+  // instrumented build reports through its run, so it is never replayed.
+  if entry_name_in == "__no_entry__" && !library_mode && !coverage && !debug_trace && !debug_break && !rc_shadow {
+    lc_emit_test_refs(out = out, body_count = Array::length(bodies), num_generated = num_generated, num_imported = num_imported_funcs, lambda_ci_base = lambda_ci_base, owners = blind_owners, offsets = blind_offsets, kinds = blind_kinds, meta_i32 = meta_i32, meta_i64 = meta_i64, meta_v128 = meta_v128)
+    // The memo globals follow the base globals: see the global section.
+    let first_thunk_global = if enable_rc {
+      7
+    } else {
+      6
+    }
+    let rc_bins_base = fixed_top - region_reserve - rc_bins_reserve
+    lc_emit_test_state(out = out, layout = [heap_start, rc_bins_base, fixed_top], first_thunk_global = first_thunk_global, independent = prepared_sections.independent_thunks)
   } else {
     ()
   }
