@@ -98,8 +98,11 @@ import @vibe/compiler/core {
   handler_or_arm_groups,
   handler_or_arm_groups_clear,
   mark_handler_or_arm,
+  mark_host_handler,
   mark_inspect,
+  mark_railway,
   mark_stdin_provider,
+  mark_try_none,
   program_marks,
   resolved_callee_capture_reset,
   resolved_callee_capture_rows,
@@ -159,7 +162,7 @@ import @vibe/compiler/normalize {
   derive_trait_namespace_operations,
   desugar_handled_host_calls,
   desugar_inspect_calls,
-  desugar_railway_binds,
+  desugar_railway_binds_reporting_change,
   erase_railway_origin_markers,
   inject_trait_method_generics
 }
@@ -235,7 +238,7 @@ import ./checker_stmt_stmts_with_binders.vibe {
 
 import ./checker_stmt_unknown_effect_label_errors.vibe {
   builtin_seed_withheld,
-  canonicalize_stdin_provider_type_import_heads,
+  canonicalize_stdin_provider_type_import_heads_reporting_change,
   check_program_bounds,
   collect_async_effect_errors,
   collect_constructor_binder_errors,
@@ -1405,11 +1408,17 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       inject_trait_method_generics(stmts)
       // #635: lower `let*`/`?` railway sentinels before checking (see
       // check_program). This path checks each imported/entry file pre-codegen.
-      desugar_railway_binds(stmts)
-      check_import_kinds(stmts = stmts, initial_env = initial_env, errors = frozen_errors, imports_already_projected = imports_already_projected)
-      canonicalize_stdin_provider_type_import_heads(stmts)
       // #3483: one walk says which of the rewrites below have anything to find.
-      let marks = program_marks(stmts)
+      // The two that can add what a later one looks for ask for it again.
+      let marks_as_written = program_marks(stmts)
+      let railway_lowered = (marks_as_written&mark_railway()) != 0 && desugar_railway_binds_reporting_change(stmts)
+      check_import_kinds(stmts = stmts, initial_env = initial_env, errors = frozen_errors, imports_already_projected = imports_already_projected)
+      let heads_renamed = canonicalize_stdin_provider_type_import_heads_reporting_change(stmts)
+      let marks = if railway_lowered || heads_renamed {
+        program_marks(stmts)
+      } else {
+        marks_as_written
+      }
       if (marks&mark_stdin_provider()) != 0 {
         collect_stdin_provider_direct_call_errors(stmts = stmts, errors = frozen_errors)
       }
@@ -1439,7 +1448,10 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       // #1962 (Option 1): a direct host-builtin call inside a `handle` whose arms
       // name the same operation becomes `perform <Op>(..)`. BEFORE checking, so
       // the effect row the checker computes is the one the program actually has.
-      desugar_handled_host_calls(stmts)
+      // An or-pattern arm split above may have left an arm it looks for.
+      if (marks&(mark_host_handler()|mark_handler_or_arm())) != 0 {
+        desugar_handled_host_calls(stmts)
+      }
       // #2141: loud guard at the binder, before checking -- see the pass doc.
       collect_type_param_shadowing_errors(stmts = stmts, errors = frozen_errors)
       let empty_defs = array_empty()
@@ -1525,7 +1537,9 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       // #3301: see check_program.
       check_handler_or_arm_resume_types(groups = handler_or_arms, defs = empty_defs, final_s = final_s, errors = frozen_errors)
       // The split's group stamps are the checker's alone.
-      erase_handler_or_arm_stamps(stmts)
+      if (marks&mark_handler_or_arm()) != 0 {
+        erase_handler_or_arm_stamps(stmts)
+      }
       if Array::length(frozen_errors) > 0 {
         // #3369: every collected diagnostic, as check_program reports them
         // (#2831). Throwing `frozen_errors[0]` made a file with an import
@@ -1533,7 +1547,9 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
         throw(String::join(dedupe_error_lines(frozen_errors), sep = "\n"))
       }
       // #1947: see the standalone path — marker is gone before codegen.
-      erase_railway_origin_markers(stmts)
+      if (marks&mark_try_none()) != 0 {
+        erase_railway_origin_markers(stmts)
+      }
       CheckedProgramTypeDefsObservation::{
         checked_program: CheckedProgram::{
           checked_stmts: stmts,

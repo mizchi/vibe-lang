@@ -11,6 +11,10 @@ import ./ast.vibe {
   Expr, Pat, Stmt
 }
 
+import ./builtin_name.vibe {
+  canonical_builtin_name
+}
+
 import ./expr_children.vibe {
   expr_child_at, expr_children_pop, expr_children_push, expr_children_top
 }
@@ -53,6 +57,20 @@ export fn mark_process_exit() -> Int {
 /// A handler arm with an or-pattern anywhere in its pattern.
 export fn mark_handler_or_arm() -> Int {
   128
+}
+
+/// What the railway pass (`desugar_railway_binds`) rewrites: the parser's
+/// `let*` / `?` sentinels, an index `m[k]`, and a field read of an anonymous
+/// `record { .. }`. The last is marked by the record expression, the only
+/// thing that tells the pass a name holds one.
+export fn mark_railway() -> Int {
+  256
+}
+
+/// A handler arm that names a host operation by its legacy spelling
+/// (`Fs::ReadFile`), or-pattern alternatives aside.
+export fn mark_host_handler() -> Int {
+  512
 }
 
 /// The union of the marks of every expression `stmts` holds.
@@ -99,6 +117,7 @@ fn expr_marks(_ expr: Expr) -> Int {
     _ => {
       let mut marks = match expr {
         EHandle(_, arms) => handler_arm_marks(arms),
+        ERecord(head, _, _) => mark_when(hit = String::length(head) == 0, mark = mark_railway()),
         _ => 0
       }
       let mark = expr_children_push(expr)
@@ -132,7 +151,7 @@ fn name_marks(_ name: String) -> Int {
       105 => mark_when(hit = name == "inspect", mark = mark_inspect()),
       112 => mark_when(hit = name == "perform?", mark = mark_optional_perform()),
       118 => mark_when(hit = name == "vibe_process_exit_raw", mark = mark_process_exit()),
-      95 => mark_when(hit = name == "__try_none", mark = mark_try_none()),
+      95 => mark_when(hit = name == "__try_none", mark = mark_try_none())|mark_when(hit = name == "__index" || name == "__try_bind" || name == "__try_op", mark = mark_railway()),
       _ => 0
     }
   }
@@ -147,13 +166,26 @@ fn mark_when(hit: Bool, mark: Int) -> Int {
 }
 
 fn handler_arm_marks(_ arms: Array[(Pat, Expr)]) -> Int {
-  let mut found = false
+  let mut marks = 0
   let mut i = 0
-  while !found && i < Array::length(arms) {
-    found = pat_has_or(Array::get(arms, at = i).0)
+  while i < Array::length(arms) {
+    let pat = Array::get(arms, at = i).0
+    marks = marks|mark_when(hit = pat_has_or(pat), mark = mark_handler_or_arm())|mark_when(hit = pat_names_legacy_builtin(pat), mark = mark_host_handler())
     i = i + 1
   }
-  mark_when(hit = found, mark = mark_handler_or_arm())
+  marks
+}
+
+/// The parser wraps an arm's pattern as `$source_span(pattern, start, end)`.
+fn pat_names_legacy_builtin(_ pat: Pat) -> Bool {
+  match pat {
+    PCtor(name, args) => if name == "$source_span" {
+      Array::length(args) > 0 && pat_names_legacy_builtin(Array::get(args, at = 0))
+    } else {
+      canonical_builtin_name(name) != name
+    },
+    _ => false
+  }
 }
 
 fn pat_has_or(_ pat: Pat) -> Bool {
