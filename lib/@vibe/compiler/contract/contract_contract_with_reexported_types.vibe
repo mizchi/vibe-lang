@@ -9,7 +9,7 @@ import @vibe/ast {
 }
 
 import @vibe/compiler/syntax {
-  Token, lex, offset_to_line_col, parse_program, print_stmt, print_type_expr
+  Token, lex, offset_to_line_col, parse_program, parse_program_with_cfg, print_stmt, print_type_expr
 }
 
 import @vibe/core {
@@ -1158,88 +1158,22 @@ export fn contract_effects_prefix_text(_ type_defs: Array[Stmt]) -> String {
   }
 }
 
-/// Where the item list of the `import` at `at` opens, or -1 when the
-/// statement binds no bare name: `import p @alias` has no list, and
-/// `import p as m only { .. }` binds `m.x`.
-fn ctm_import_items_open(tokens: Array[Token], at: Int) -> Int {
-  let mut i = at + 1
-  let mut brace = 0 - 1
-  let mut scanning = true
-  while scanning && i < Array::length(tokens) {
-    match Array::get(tokens, at = i) {
-      TLBrace => {
-        brace = i
-        scanning = false
-      },
-      TAs => scanning = false,
-      TIdent(name) => if i > at + 1 && String::starts_with(name, prefix = "@") {
-        scanning = false
-      },
-      _ => ()
-    }
-    i = i + 1
-  }
-  brace
-}
-
-fn ctm_push_name(names: Array[String], name: String) -> Unit {
-  if name != "" {
-    Array::push(names, value = name)
-  }
-}
-
-/// The names `text` declares as an `effect` or `effectset` at the top level,
-/// and every name its imports bind. Read from tokens, so a string or a comment
-/// cannot pose as a declaration.
-fn ctm_own_effect_names(_ text: String) -> Array[String] with Exception {
+/// The names `stmts` declares as an `effect` or `effectset`, and every name its
+/// imports bind.
+fn ctm_own_effect_names(_ stmts: Array[Stmt]) -> Array[String] {
   let names: Array[String] = []
-  let tokens = lex(text)
-  let n = Array::length(tokens)
-  let mut depth = 0
-  let mut i = 0
-  while i < n {
-    match Array::get(tokens, at = i) {
-      TLBrace => depth = depth + 1,
-      TRBrace => depth = depth - 1,
-      TIdent(word) => if depth == 0 && (word == "effect" || word == "effectset") && i + 1 < n {
-        match Array::get(tokens, at = i + 1) {
-          TIdent(name) => Array::push(names, value = name),
-          _ => ()
-        }
-      },
-      TImport => {
-        let brace = ctm_import_items_open(tokens = tokens, at = i)
-        if brace >= 0 {
-          // An item binds its last name: `X`, `effect X`, `X as Y`.
-          let mut bound = ""
-          let mut j = brace + 1
-          let mut in_items = true
-          while in_items && j < n {
-            match Array::get(tokens, at = j) {
-              TIdent(name) => bound = name,
-              TDoubleColon => {
-                // `E::f` binds the qualified name, not `f`.
-                bound = ""
-                j = j + 1
-              },
-              TComma => {
-                ctm_push_name(names = names, name = bound)
-                bound = ""
-              },
-              TRBrace => {
-                ctm_push_name(names = names, name = bound)
-                in_items = false
-              },
-              _ => ()
-            }
-            j = j + 1
-          }
-          i = j - 1
-        }
+  for stmt in stmts {
+    match stmt {
+      SEffectDef(_, name, _, _, _) => Array::push(names, value = name),
+      SEffectSet(_, name, _) => Array::push(names, value = name),
+      SImport(_, items) => for item in items {
+        Array::push(names, value = match item.alias {
+          Some(alias) => alias,
+          None => item.name
+        })
       },
       _ => ()
     }
-    i = i + 1
   }
   names
 }
@@ -1247,9 +1181,10 @@ fn ctm_own_effect_names(_ text: String) -> Array[String] with Exception {
 /// #4300: `prefix` (a contract's directory-shared prefix) with its effect
 /// declarations fitted to the implementation file `sibling`: left out when the
 /// file's text holds none of the names, and without those it declares or imports
-/// itself, whose own declaration `check_contract` compares. `ident` is the
-/// file's own suffix for a private name.
-export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: String) -> String with Exception {
+/// itself, whose own declaration `check_contract` compares. A declaration that
+/// `cfg_flags` turns off is not one. `ident` is the file's own suffix for a
+/// private name.
+export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: String, cfg_flags: Array[String]) -> String with Exception {
   if !String::starts_with(prefix, prefix = ctm_effects_marker) {
     return prefix
   }
@@ -1265,9 +1200,9 @@ export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: S
   if !mentioned {
     return rest
   }
-  // A file that does not lex is reported by its own parse, with a position.
+  // A file that does not parse is reported by its own parse, with a position.
   let own = handle {
-    ctm_own_effect_names(sibling)
+    ctm_own_effect_names(parse_program_with_cfg(lex(sibling), cfg_flags = cfg_flags))
   } with { Exception::Throw(_) => [] }
   let mut kept = 0
   for name in names {

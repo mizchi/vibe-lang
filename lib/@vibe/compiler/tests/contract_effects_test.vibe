@@ -75,7 +75,9 @@ fn effects_text(_ contract: String) -> String with Exception {
 }
 
 fn fitted(contract: String, sibling: String) -> String with Exception {
-  contract_effects_for_sibling(prefix = String::concat(effects_text(contract), "import @a/b { c }\n"), sibling = sibling, ident = "me")
+  contract_effects_for_sibling(prefix = String::concat(effects_text(contract), "import @a/b { c }\n"), sibling = sibling, ident = "me", cfg_flags = [
+    "on"
+  ])
 }
 
 //# Refused in an implementation file
@@ -139,6 +141,14 @@ test "an implementation file may use, declare again, or import a contract's effe
     ])
     assert_eq(report, "")
   }
+}
+
+test "an implementation file may declare a qualified effectset of a contract's effect" {
+  let source = "effectset Draw::One = { Draw::Next }\n\nexport fn gen() -> Int with Draw::One {\n  perform Draw::Next(2)\n}\n"
+  assert_eq(check_files(dir = "qualified", files = [
+    ("index.vpkg", "effect Draw {\n  Next(Int) -> Int\n}\n\nfn gen() -> Int with Draw\n"),
+    ("impl.vibe", source)
+  ]), "")
 }
 
 test "the whole-program compile takes a contract's effect" {
@@ -210,18 +220,29 @@ test "a file that names no contract effect gets none" {
   let imports = "import @a/b { c }\n"
   assert_eq(fitted(contract = two_effects, sibling = "fn f() -> Int { 1 }"), imports)
   let no_effects = "import ./types.vibe { struct Item }\nimport @a/b { c }\n"
-  assert_eq(contract_effects_for_sibling(prefix = no_effects, sibling = "Ask", ident = "me"), no_effects)
+  assert_eq(contract_effects_for_sibling(prefix = no_effects, sibling = "Ask", ident = "me", cfg_flags = [
+    "on"
+  ]), no_effects)
 }
 
 test "a file gets every contract effect but its own" {
   let all = String::concat(String::join(String::split(effects_text(two_effects), sep = "SIBLING"), sep = "me"), "import @a/b { c }\n")
   let whole = [
     "fn f() -> Int with Ask { 1 }",
-    // Neither a comment nor a string nor a nested block declares an effect.
-    "// effect Ask {}\nlet s = \"effect Ask {}\"\nfn f() -> Int { effect Ask }",
+    // Neither a comment nor a string declares an effect.
+    "// effect Ask {}\nlet s = \"effect Ask {}\"\nfn f() -> Int { 1 }",
+    // Turned off.
+    "#cfg(off)\neffect Ask {\n  Get -> Token\n}",
+    "#cfg(not(on))\nimport ./x.vibe { Ask }",
+    // A qualified effectset is not its effect.
+    "effectset Ask::Read = { Ask::Get }\nfn f() -> Int with Ask { 1 }",
     // These imports bind `m.Ask`, `E::Ask`, `Other` and `@ask`.
-    "import ./x.vibe as m only { Ask }\nimport ./y.vibe { E::Ask }\nimport ./z.vibe { Ask as Other }\nimport ./w @ask\nfn f() -> Int { Ask }",
-    // Does not lex; its own parse reports it.
+    "import ./x.vibe as m only { Ask }",
+    "import ./x.vibe { E::Ask }",
+    "import ./x.vibe { Ask as Other }",
+    "import ./x.vibe @ask\nfn f() -> Int with Ask { 1 }",
+    // Does not parse; its own parse reports it.
+    "effect Ask {",
     "effect Ask { \""
   ]
   for sibling in whole {
@@ -239,6 +260,7 @@ test "a file gets every contract effect but its own" {
     "import ./x.vibe { E::Log, Ask, }",
     "import ./x.vibe { a }\neffect Ask {\n  Get -> Token\n}",
     "import ./x.vibe @x\nimport ./y.vibe { Ask }",
+    "#cfg(on)\neffect Ask {\n  Get -> Token\n}",
     "import ./x.vibe { a, effect Ask, b }",
     "import ./x.vibe { Other as Ask }",
     "import @p/q { E::f as Ask }"
@@ -247,4 +269,11 @@ test "a file gets every contract effect but its own" {
     assert_eq(fitted(contract = two_effects, sibling = sibling), without_ask)
   }
   assert_eq(fitted(contract = two_effects, sibling = "import ./x.vibe { Ask, Log, Both }"), "import @a/b { c }\n")
+}
+
+test "a file that has the contract's qualified effectset keeps the effect" {
+  let contract = "effect Ask {\n  Get -> Int\n}\neffectset Ask::Read = { Ask::Get }\n"
+  let expected = "effect Ask {\n  Get -> Int\n}\nimport @a/b { c }\n"
+  assert_eq(fitted(contract = contract, sibling = "effectset Ask::Read = { Ask::Get }"), expected)
+  assert_eq(fitted(contract = contract, sibling = "import ./x.vibe { a, Ask::Read }"), expected)
 }
