@@ -412,7 +412,8 @@ looks up a witness keeps it. A builtin's name can be marked too (`type Text =
 String` beside `[String]`), so an operand's builtin type is asked with
 `infer_arg_is_builtin`, not by comparing the recorded name. The shapes `==`
 reads keep it too: an operand whose shape is marked is typed whole by `eq_marked_operand_type`, before the other
-operand is asked. Neither prefix can be written in a program: a type
+operand is asked. Only a builtin container has no mark in a shape, where its
+brackets spell it (`ty_to_row_shape`); `shape_to_eq_ty` gives the mark back. Neither prefix can be written in a program: a type
 declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
 An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
@@ -426,7 +427,8 @@ argument (`fixtures/err_eq_unknown_witness_arguments_refused.vibe`): a reader
 that finds only the name answers with no type (`infer_arg_witness_type`).
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
-(`colliding_exported_type_alias_names`). A function declared on it
+(`colliding_exported_type_alias_names`), to a name that no file writes
+(`unwritten_alias_name`). A function declared on it
 (`fn Row::tag`) is renamed with it, in whichever file declares it
 (`alias_companions`), so a file that imports `Row::tag` and not `Row` follows.
 The entry's own ones take back the names they are written with
@@ -458,6 +460,7 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
 `fixtures/async_for_alias_beside_formal_test.vibe`,
 `fixtures/builtin_alias_beside_formal_test.vibe`,
+`fixtures/function_alias_witness_test.vibe`,
 `lib/@vibe/compiler/tests/builtin_alias_beside_formal_no_rows_test.vibe`,
 `fixtures/applied_element_type_test.vibe`,
 `fixtures/applied_element_witness_test.vibe`,

@@ -286,6 +286,41 @@ export fn is_renamed_alias(_ target: String, aliases: Array[String]) -> Bool {
   }
 }
 
+/// The per-provider name of an alias, `name`, with `_` added while a file of the
+/// program binds that spelling itself: a type, a function on one
+/// (`fn Row_exp_a_vibe::api`), an imported name or a declaration's type
+/// parameter. The rename would give the two one name.
+export fn unwritten_alias_name(_ name: String, stmts_list: Array[Array[Stmt]]) -> String {
+  if Array::any(stmts_list, f = (stmts) -> Array::any(stmts, f = (stmt) -> binds_type_name(stmt, name = name))) {
+    unwritten_alias_name(name + "_", stmts_list = stmts_list)
+  } else {
+    name
+  }
+}
+
+fn binds_type_name(_ stmt: Stmt, name: String) -> Bool {
+  let formal = (params: Array[String]) -> Array::any(params, f = (param) -> type_param_name(param) == name)
+  match stmt {
+    SStruct(_, declared, _, _, _, params) => declared == name || formal(params),
+    SEnum(_, declared, params, _, _) => declared == name || formal(params),
+    STypeAlias(_, declared, params, _) => declared == name || formal(params),
+    STrait(_, declared, _, _, _, params) => declared == name || formal(params),
+    SSuberror(_, declared, _) => declared == name,
+    SImpl(params, _, _, _) => formal(params),
+    SLet(_, _, declared, _, EFn(params, _, _, _, _, _)) => String::starts_with(declared, prefix = name + "::") || formal(params),
+    SLet(_, _, declared, _, _) => String::starts_with(declared, prefix = name + "::"),
+    SFnDecl(_, declared, body, _, _) => binds_type_name(SLet(false, true, declared, None, body), name = name),
+    SImport(_, items) => Array::any(items, f = (item) -> {
+      let local = match item.alias {
+        Some(alias) => alias,
+        None => item.name
+      }
+      local == name || String::starts_with(local, prefix = name + "::")
+    }),
+    _ => false
+  }
+}
+
 /// The nominal types `stmts` declares: struct, enum and suberror names.
 export fn declared_nominal_type_names(_ stmts: Array[Stmt]) -> Array[String] {
   let out = empty_strings()

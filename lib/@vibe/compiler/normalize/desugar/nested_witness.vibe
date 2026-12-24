@@ -45,7 +45,7 @@ import ./formal_scope.vibe {
 }
 
 import ./type_names.vibe {
-  fn_return_type
+  dtd_tuple_index_of, fn_return_type
 }
 
 import ./state.vibe {
@@ -338,6 +338,14 @@ fn mentions_any_formal(t: TypeExpr, formals: Array[String]) -> Bool {
 }
 
 fn declared_field_type(rt: TypeExpr, field: String) -> Option[TypeExpr] {
+  match (rt, dtd_tuple_index_of(field)) {
+    (TyTuple(parts), Some(at)) => if at >= 0 && at < Array::length(parts) {
+      return Some(Array::get(parts, at = at))
+    } else {
+      ()
+    },
+    _ => ()
+  }
   let (head, args) = match rt {
     TyName(n) => (n, array_empty()),
     TyApp(n, xs) => (n, xs),
@@ -487,7 +495,8 @@ fn constructor_formals(_ type_params: Array[String]) -> Array[String] {
 /// `F[Int]` against `Option[Int]` reads a constructor formal `F` as `Option`.
 /// `constructors` are all the callee's constructor formals: any of them stands
 /// for whatever head `actual` has, so `F[T]` against `Option[Int]` still reads
-/// `T` as `Int`.
+/// `T` as `Int`. A head of `actual` can carry the mark of a declared type, which
+/// `ann` does not have.
 fn collect_formal_positions(ann: TypeExpr, actual: TypeExpr, formal: String, constructors: Array[String], out: Array[TypeExpr]) -> Unit {
   match ann {
     TyName(n) => if n == formal {
@@ -496,7 +505,7 @@ fn collect_formal_positions(ann: TypeExpr, actual: TypeExpr, formal: String, con
       ()
     },
     TyApp(h, as_) => match actual {
-      TyApp(h2, bs) => if (h == h2 || str_array_contains(arr = constructors, val = h)) && Array::length(as_) == Array::length(bs) {
+      TyApp(h2, bs) => if (h == declared_type_name(h2) || str_array_contains(arr = constructors, val = h)) && Array::length(as_) == Array::length(bs) {
         if h == formal {
           Array::push(out, value = TyName(h2))
         } else {

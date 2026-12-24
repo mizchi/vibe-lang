@@ -11,12 +11,18 @@ type Maybe = Option[String]
 
 type Cells = Array[Cell[Array[Int]]]
 
+type Maybes = Array[Maybe]
+
+type Pair = (Cell[Array[Int]], Cell[Array[Int]])
+
+type Pairs = Array[Pair]
+
 // `fn f[Array](..) -> Array[Bool]` would apply its own type parameter.
 type Answers = Array[Bool]
 
 struct Cell[A] {
   v: A
-} derive (Eq)
+} derive (Eq, Show)
 
 fn text(_ a: String, _ b: String) -> Text {
   String::concat(a, b)
@@ -38,8 +44,20 @@ fn cells(_ n: Int) -> Cells {
   [Cell::{ v: [1] }, Cell::{ v: [n] }]
 }
 
+fn pairs(_ n: Int) -> Pairs {
+  [(Cell::{ v: [1] }, Cell::{ v: [n] })]
+}
+
 fn same[T: Eq](_ a: T, _ b: T) -> Bool {
   a == b
+}
+
+fn same_payload[T: Eq](_ a: Option[T], _ b: Option[T]) -> Bool {
+  a == b
+}
+
+fn same_nested[T: Eq](_ xs: Array[Option[T]], _ ys: Array[Option[T]]) -> Bool {
+  xs == ys
 }
 
 fn first_two[T: Eq](_ xs: Array[T]) -> Bool {
@@ -87,6 +105,52 @@ fn same_cells[Array](_ x: Array, _ n: Int) -> Answers {
   ]
 }
 
+/// `T` is read from inside the alias: `Maybe` is the `Option[..]` that
+/// `same_payload` declares, whatever this function's type parameter is named.
+fn payloads[Option](_ x: Option, _ a: Maybe, _ b: Maybe) -> Array[Bool] {
+  let c = b
+  [same_payload(a, b), same_payload(a, c), same_payload(maybe(1), b)]
+}
+
+fn payloads_of_text[String](_ x: String, _ a: Maybe, _ b: Maybe) -> Array[Bool] {
+  [same_payload(a, b), maybe(1) == b]
+}
+
+fn nested_payloads[Array](_ x: Array, _ a: Maybes, _ b: Maybes) -> Bool {
+  same_nested(a, b)
+}
+
+fn elements[Option](_ x: Option, _ xs: Array[Maybe], _ ys: Maybes) -> Array[Bool] {
+  let a = xs[0]
+  let b = xs[1]
+  let c = ys[0]
+  [a == b, a != b, xs[0] == xs[1], ys[0] == ys[1], c == ys[1]]
+}
+
+fn made[Option](_ x: Option, _ n: Int) -> Bool {
+  maybe(1) == maybe(n)
+}
+
+fn made_text[String](_ x: String, _ n: Int) -> Bool {
+  maybe(1) == maybe(n)
+}
+
+fn tuple_elements[Array](_ x: Array, _ n: Int) -> Answers {
+  let made = pairs(n)
+  let written: Pairs = [(Cell::{ v: [1] }, Cell::{ v: [n] })]
+  let q = made[0]
+  let r = written[0]
+  [same(q.0, q.1), same(r.0, r.1), q.0 == q.1, r.0 == r.1]
+}
+
+fn shown_elements[Array](_ x: Array, _ n: Int) -> String {
+  let made = pairs(n)
+  let written: Pairs = [(Cell::{ v: [1] }, Cell::{ v: [n] })]
+  let q = made[0]
+  let r = written[0]
+  "\{q.1}\{r.1}"
+}
+
 test "order and concatenation of a String alias" {
   // The greater one is made first, so that the order of the addresses is not
   // the order of the contents.
@@ -112,4 +176,31 @@ test "interpolation of a Char alias" {
 test "the Eq witness of an element of an Array alias" {
   inspect(same_cells(1, 1), content = "[true, true, true, true, true]")
   inspect(same_cells(1, 2), content = "[false, false, false, false, false]")
+}
+
+test "a type parameter inside an Option alias or an Array alias" {
+  inspect(payloads(1, maybe(1), maybe(1)), content = "[true, true, true]")
+  inspect(payloads(1, maybe(1), maybe(2)), content = "[false, false, false]")
+  inspect(payloads_of_text(1, maybe(1), maybe(1)), content = "[true, true]")
+  inspect(payloads_of_text(1, maybe(1), maybe(2)), content = "[false, false]")
+  inspect(nested_payloads(1, [maybe(1)], [maybe(1)]), content = "true")
+  inspect(nested_payloads(1, [maybe(1)], [maybe(2)]), content = "false")
+}
+
+test "an element of an Array of an Option alias" {
+  inspect(elements(1, [maybe(1), maybe(1)], [maybe(1), maybe(1)]), content = "[true, false, true, true, true]")
+  inspect(elements(1, [maybe(1), maybe(2)], [maybe(1), maybe(2)]), content = "[false, true, false, false, false]")
+}
+
+test "two calls that return an Option alias" {
+  inspect(made(1, 1), content = "true")
+  inspect(made(1, 2), content = "false")
+  inspect(made_text(1, 1), content = "true")
+  inspect(made_text(1, 2), content = "false")
+}
+
+test "a tuple that is an element of an Array alias" {
+  inspect(tuple_elements(1, 1), content = "[true, true, true, true]")
+  inspect(tuple_elements(1, 2), content = "[false, false, false, false]")
+  inspect(shown_elements(1, 2), content = "Cell { v: [2] }Cell { v: [2] }")
 }

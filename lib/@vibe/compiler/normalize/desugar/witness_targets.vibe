@@ -208,8 +208,12 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
       },
       EIdent(name, _) => match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = name) {
         Some(key) => impl_target_from_key(key),
-        None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        None => match eq_fn_result_of_name(var_types = var_types, n = name) {
+          Some(result) => Some(TyFn([], result, None)),
+          None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        }
       },
+      ETuple(items) => function_tuple_target(items = items, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
       ECall(EIdent("Some", _), args, _, _) => if Array::length(args) == 1 {
         match infer_impl_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
           Some(payload) => Some(TyApp("Option", [payload])),
@@ -233,6 +237,33 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
       },
       _ => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     }
+  }
+}
+
+/// The type of a tuple literal that holds a function, where every item's type is
+/// known. The recorded shapes spell the other tuples, and have no spelling for a
+/// function.
+fn function_tuple_target(items: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  let parts: Array[TypeExpr] = []
+  let mut holds_function = false
+  for item in items {
+    match infer_impl_target_expr(arg = item, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(t) => {
+        Array::push(parts, value = t)
+        match t {
+          TyFn(_, _, _) => {
+            holds_function = true
+          },
+          _ => ()
+        }
+      },
+      None => ()
+    }
+  }
+  if holds_function && Array::length(parts) == Array::length(items) {
+    Some(TyTuple(parts))
+  } else {
+    None
   }
 }
 

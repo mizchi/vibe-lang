@@ -21,7 +21,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty, written_type
+  declared_row_name, declared_type_name, eq_expand_alias_ty, written_type
 }
 
 import ./equality_registry.vibe {
@@ -269,6 +269,8 @@ export fn shape_type_head(_ sh: String) -> Option[String] {
 /// structural match with unknown payloads — the same upgrade the bare-`==`
 /// name path applies via `opt_eq_match` — while a bare "Array"/"Tuple"/"Map"
 /// head carries nothing to dispatch on and stays unknown.
+/// The brackets of a shape stand for the builtin container, so its head is
+/// marked where a type parameter has its name.
 export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
   if String::length(sh) == 0 {
     TyName("?EqUnknown")
@@ -284,15 +286,17 @@ export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
     }
     TyTuple(ts)
   } else if String::starts_with(sh, prefix = "[") {
-    TyApp("Array", Array::slice([shape_to_eq_ty(shape_inner(sh))], start = 0, end = 1))
+    TyApp(declared_row_name("Array"), Array::slice([
+      shape_to_eq_ty(shape_inner(sh))
+    ], start = 0, end = 1))
   } else if String::starts_with(sh, prefix = "{o:") {
-    TyApp("Option", Array::slice([
+    TyApp(declared_row_name("Option"), Array::slice([
       shape_to_eq_ty(String::substring(sh, start = 3, end = String::length(sh) - 1))
     ], start = 0, end = 1))
   } else if String::starts_with(sh, prefix = "{m:") {
     let parts = shape_split(String::substring(sh, start = 3, end = String::length(sh) - 1))
     if Array::length(parts) == 2 {
-      TyApp("Map", Array::slice([
+      TyApp(declared_row_name("Map"), Array::slice([
         shape_to_eq_ty(Array::get(parts, at = 0)),
         shape_to_eq_ty(Array::get(parts, at = 1))
       ], start = 0, end = 2))
@@ -302,7 +306,7 @@ export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
   } else if String::starts_with(sh, prefix = "{r:") {
     let parts = shape_split(String::substring(sh, start = 3, end = String::length(sh) - 1))
     if Array::length(parts) == 2 {
-      TyApp("Result", Array::slice([
+      TyApp(declared_row_name("Result"), Array::slice([
         shape_to_eq_ty(Array::get(parts, at = 0)),
         shape_to_eq_ty(Array::get(parts, at = 1))
       ], start = 0, end = 2))
@@ -323,9 +327,12 @@ export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
       TyName("?EqUnknown")
     }
   } else if sh == "Option" {
-    TyApp("Option", Array::slice([TyName("?EqUnknown")], start = 0, end = 1))
+    TyApp(declared_row_name("Option"), Array::slice([TyName("?EqUnknown")], start = 0, end = 1))
   } else if sh == "Result" {
-    TyApp("Result", Array::slice([TyName("?EqUnknown"), TyName("?EqUnknown")], start = 0, end = 2))
+    TyApp(declared_row_name("Result"), Array::slice([
+      TyName("?EqUnknown"),
+      TyName("?EqUnknown")
+    ], start = 0, end = 2))
   } else if sh == "Array" || sh == "Tuple" || sh == "Map" {
     TyName("?EqUnknown")
   } else {
@@ -716,10 +723,14 @@ export fn infer_static_eq_type_binop(l: Expr, r: Expr) -> Option[TypeExpr] {
 /// #825: shapes worth dispatching through `eq_for_typed` at a bare `==` site.
 /// Only the aggregate shapes the runtime word-compare gets wrong; scalars keep
 /// the raw binop and anything unrecognized falls back to the name-based
-/// dispatch (which preserves the pre-#825 behavior).
+/// dispatch (which preserves the pre-#825 behavior). The mark of a declared type
+/// does not count: `eq_for_typed` drops it.
 export fn static_eq_dispatchable(_ t: TypeExpr) -> Bool {
   match t {
-    TyApp(n, args) => (n == "Option" && Array::length(args) == 1) || (n == "Result" && Array::length(args) == 2) || (n == "Array" && Array::length(args) == 1) || (generic_eq_struct_declared(n) && Array::length(args) > 0) || (eq_generic_enum_declared(n) && Array::length(args) > 0),
+    TyApp(head, args) => {
+      let n = declared_type_name(head)
+      (n == "Option" && Array::length(args) == 1) || (n == "Result" && Array::length(args) == 2) || (n == "Array" && Array::length(args) == 1) || (generic_eq_struct_declared(n) && Array::length(args) > 0) || (eq_generic_enum_declared(n) && Array::length(args) > 0)
+    },
     TyTuple(_) => true,
     _ => false
   }

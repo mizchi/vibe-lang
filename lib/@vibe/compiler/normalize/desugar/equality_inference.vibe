@@ -29,11 +29,15 @@ import ./equality_type_shapes.vibe {
 }
 
 import ./state.vibe {
-  dtd_scope_formals
+  dtd_marked_declared_names, dtd_scope_formals
 }
 
 import ./type_names.vibe {
   fn_return_type, lookup_var_type
+}
+
+import ./witness_targets.vibe {
+  infer_impl_target_expr
 }
 
 /// The dispatchable shape type of ONE bare-`==` operand reached through a
@@ -182,22 +186,30 @@ fn eq_operand_shape_ty(e: Expr, struct_sets: Array[(String, Array[String])], var
 /// The complete type of an operand whose shape marks a declared type that a
 /// type parameter hides here (`declared_row_name`). The other operand has the
 /// same type, and its shape may spell that declared type like the parameter or
-/// leave it unknown.
+/// leave it unknown. An operand with no shape (`let a = xs[0]`) has the type its
+/// witness is chosen by.
 export fn eq_marked_operand_type(l: Expr, r: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   if Array::length(dtd_scope_formals) == 0 {
     None
   } else {
+    let complete = (t: TypeExpr) -> Option[TypeExpr] {
+      if mentions_declared_mark(t) && !ty_contains_eq_unknown(t) {
+        Some(t)
+      } else {
+        None
+      }
+    }
     let marked = (e: Expr) -> Option[TypeExpr] {
       let sh = infer_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       if shape_is_composite(sh) {
-        let t = shape_to_eq_ty(sh)
-        if mentions_declared_mark(t) && !ty_contains_eq_unknown(t) {
-          Some(t)
-        } else {
-          None
-        }
-      } else {
+        complete(shape_to_eq_ty(sh))
+      } else if Array::length(dtd_marked_declared_names) == 0 {
         None
+      } else {
+        match infer_impl_target_expr(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+          Some(t) => complete(t),
+          None => None
+        }
       }
     }
     match marked(l) {

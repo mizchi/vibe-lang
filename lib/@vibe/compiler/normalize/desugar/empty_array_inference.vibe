@@ -92,6 +92,10 @@ import ./type_names.vibe {
   anon_record_prefix, anon_tuple_elems, anon_tuple_prefix, lookup_var_type, tuple_sentinel_from_exprs
 }
 
+import ./witness_targets.vibe {
+  infer_impl_target_expr
+}
+
 import ./utilities.vibe {
   empty_fn_returns, empty_str_array, empty_struct_sets, str_array_contains
 }
@@ -751,14 +755,24 @@ export fn arm_binder_var_types(scrut: Expr, p: Pat, var_types: Array[(String, St
 
 /// The binders of the `idx`th element pattern of a tuple LITERAL scrutinee,
 /// typed the way that element alone would be (#3287). Any other scrutinee
-/// binds nothing here.
+/// binds nothing here. A pattern that is one name is `tuple_part_row_into`'s.
 fn tuple_item_rows_into(rows: Array[(String, String)], scrut: Expr, idx: Int, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
   match scrut {
     ETuple(titems) => if idx < Array::length(titems) {
-      match p {
-        PBind(_) => (),
-        _ => arm_binder_rows_into(rows = rows, scrut = Array::get(titems, at = idx), p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
-      }
+      arm_binder_rows_into(rows = rows, scrut = Array::get(titems, at = idx), p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+    } else {
+      ()
+    },
+    _ => ()
+  }
+}
+
+/// The witness target of `name` bound to the part `idx` of a tuple, where no
+/// recorded shape spells that part (a function).
+fn tuple_part_row_into(rows: Array[(String, String)], name: String, scrut: Expr, idx: Int, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
+  match infer_impl_target_expr(arg = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(TyTuple(parts)) => if idx < Array::length(parts) {
+      Array::push(rows, value = (impl_target_var_key(name), impl_target_key(Array::get(parts, at = idx))))
     } else {
       ()
     },
@@ -904,7 +918,7 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
               PBind(ev) => {
                 let ety = Array::get(tup_elems, at = epi)
                 if String::length(ety) == 0 {
-                  ()
+                  tuple_part_row_into(rows = rows, name = ev, scrut = scrut, idx = epi, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
                 } else if dtd_shape_is_tuple(ety) {
                   // A NESTED tuple: record it under the binder's own tuple key
                   // so `inner.0` resolves, instead of putting a shape where a
@@ -947,7 +961,10 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
         ETuple(titems) => if Array::length(titems) == Array::length(tup_pats) {
           let mut ci = 0
           while ci < Array::length(tup_pats) {
-            tuple_item_rows_into(rows = rows, scrut = scrut, idx = ci, p = Array::get(tup_pats, at = ci), var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+            match Array::get(tup_pats, at = ci) {
+              PBind(name) => tuple_part_row_into(rows = rows, name = name, scrut = scrut, idx = ci, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns),
+              other => tuple_item_rows_into(rows = rows, scrut = scrut, idx = ci, p = other, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+            }
             ci = ci + 1
           }
           return ()
