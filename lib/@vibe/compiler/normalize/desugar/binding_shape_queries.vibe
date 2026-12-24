@@ -21,11 +21,17 @@ import ./constructor_environments.vibe {
 }
 
 import ./env_keys.vibe {
-  array_elem_key_prefix, constructor_mask_key_prefix, fn_alias_key_prefix, hidden_fn_mask_fact, lookup_var_type_keyed, shape_key_prefix
+  array_elem_key_prefix,
+  constructor_mask_key_prefix,
+  eq_shape_key_prefix,
+  fn_alias_key_prefix,
+  hidden_fn_mask_fact,
+  lookup_var_type_keyed,
+  shape_key_prefix
 }
 
 import ./equality_aliases.vibe {
-  written_type
+  declared_row_name, written_type
 }
 
 import ./equality_registry.vibe {
@@ -75,6 +81,23 @@ export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -
       Some(t)
     },
     None => None
+  }
+}
+
+/// The type name of an element of the array `name`, an application of a
+/// declared generic type included: `Cell` for `Array[Cell[Int]]`, whose element
+/// `array_elem_type_of` leaves out because the name alone is not its type.
+export fn array_elem_head_of(var_types: Array[(String, String)], name: String) -> Option[String] {
+  match array_elem_type_of(var_types = var_types, name = name) {
+    Some(t) => Some(t),
+    None => match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = name) {
+      Some(sh) => if String::starts_with(sh, prefix = "[{g:") {
+        Some(declared_row_name(generic_shape_head(shape_inner(sh))))
+      } else {
+        None
+      },
+      None => None
+    }
   }
 }
 
@@ -195,25 +218,12 @@ export fn ctor_payload_key(pname: String, ctor: String) -> String {
   String::concat("__ctorpay$", String::concat(ctor, String::concat("$", pname)))
 }
 
-/// Split a `tuple_shape_key` value back into its per-element type names.
-/// Written by hand rather than via `String::split` because an EMPTY element
-/// (an uninferable one) must survive as an empty entry -- it is what keeps the
-/// entry count equal to the tuple's arity.
+/// Split a `tuple_shape_key` value back into its per-element entries, on the
+/// top-level commas only: an entry is a type name or the shape of a composite
+/// element (`{g:Cell,Int}`), and an uninferable element is an EMPTY entry,
+/// which keeps the entry count equal to the tuple's arity.
 export fn tuple_shape_parts(_ sentinel: String) -> Array[String] {
-  let out = empty_str_array()
-  let mut rest = sentinel
-  let mut go = true
-  while go {
-    let comma = String::index_of(rest, needle = ",")
-    if comma < 0 {
-      Array::push(out, value = rest)
-      go = false
-    } else {
-      Array::push(out, value = String::substring(rest, start = 0, end = comma))
-      rest = String::substring(rest, start = comma + 1, end = String::length(rest))
-    }
-  }
-  out
+  shape_split(sentinel)
 }
 
 /// #2128: a `(A, B, ..)` annotation -> the `tuple_shape_key` sentinel (the

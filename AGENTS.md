@@ -399,11 +399,17 @@ a `let z: Fixed` that recorded `Fixed` was printed as its address. A
 type formal hides an alias of its spelling in the body and the parameters of
 its binder, and a declared
 result or field of the top level is the alias, also when such a body reads it.
-Where the program also has a type parameter spelled like the declared type an
-alias names, the recorded name is marked as the declared type's
+Where a type parameter that can hide the declared type an alias names has its
+spelling, the recorded name is marked as the declared type's
 (`declared_type_mark_prefix`): for an imported `type Fixed = Item`, `Item` would
-be read as the type parameter inside `fn go[Item: Tag]`. A reader that looks a
-declaration up by a recorded name drops the mark with `declared_type_name`.
+be read as the type parameter inside `fn go[Item: Tag]`. Those are the
+parameters in scope and the ones a nested lambda binds. A table every body reads
+(a function's declared result, a field's type) is marked beside any parameter in
+the program, and a read outside the binder drops the mark (`declared_names_here`,
+`declared_type_here`). A reader that looks a declaration up by a recorded name (a
+`for` protocol, a method, a field) drops it with `declared_type_name`; one that
+looks up a witness keeps it. An element or payload of an applied type
+(`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
 (`colliding_exported_type_alias_names`).
@@ -427,6 +433,8 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_alias_witness_test.vibe`,
 `fixtures/formal_beside_imported_type/formal_beside_imported_type_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/alias_reads_beside_formal_test.vibe`,
+`fixtures/applied_element_type_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,
 `fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/declared_type_outranks_alias_test.vibe`,

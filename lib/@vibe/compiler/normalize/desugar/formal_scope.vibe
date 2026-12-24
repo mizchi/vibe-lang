@@ -266,6 +266,12 @@ fn collect_expr_type_param_names(e: Expr, acc: Array[String]) -> Unit {
     EFn(tparams, _, _, _, _, _) => push_names_once(acc = acc, names = tparams),
     _ => ()
   }
+  collect_inner_type_param_names(e = e, acc = acc)
+}
+
+/// `collect_expr_type_param_names` over the children of `e`: the binders inside
+/// it, its own left out.
+fn collect_inner_type_param_names(e: Expr, acc: Array[String]) -> Unit {
   let mark = expr_children_push(e)
   let end = expr_children_top()
   let mut i = mark
@@ -283,7 +289,7 @@ fn collect_expr_type_param_names(e: Expr, acc: Array[String]) -> Unit {
 /// helper. (#2136.)
 export fn type_param_names_reset(stmts: Array[Stmt], known_types: Array[String]) -> Unit {
   Array::truncate(dtd_type_param_names, length = 0)
-  let found = bound_type_param_keys(stmts)
+  let found = bound_type_param_keys(stmts, inner = empty_str_array())
   let mut j = 0
   while j < Array::length(found) {
     let n = Array::get(found, at = j)
@@ -297,34 +303,47 @@ export fn type_param_names_reset(stmts: Array[Stmt], known_types: Array[String])
 }
 
 /// Every type parameter the statements bind, as its binder writes it
-/// (`type_param_key`), once each.
-fn bound_type_param_keys(_ stmts: Array[Stmt]) -> Array[String] {
+/// (`type_param_key`), once each. Those a binder inside an expression binds
+/// (a nested lambda's) are pushed to `inner` too.
+fn bound_type_param_keys(_ stmts: Array[Stmt], inner: Array[String]) -> Array[String] {
   let found = empty_str_array()
   let mut i = 0
   while i < Array::length(stmts) {
     match Array::get(stmts, at = i) {
       SStruct(_, _, _, _, _, tparams) => push_names_once(acc = found, names = tparams),
       SEnum(_, _, tparams, _, _) => push_names_once(acc = found, names = tparams),
-      SLet(_, _, _, _, e) => collect_expr_type_param_names(e = e, acc = found),
-      SLetMut(_, _, e) => collect_expr_type_param_names(e = e, acc = found),
-      SLetPat(_, e) => collect_expr_type_param_names(e = e, acc = found),
-      SExpr(e) => collect_expr_type_param_names(e = e, acc = found),
-      STest(_, e) => collect_expr_type_param_names(e = e, acc = found),
-      SBench(_, e) => collect_expr_type_param_names(e = e, acc = found),
+      SLet(_, _, _, _, e) => {
+        match e {
+          EFn(tparams, _, _, _, _, _) => push_names_once(acc = found, names = tparams),
+          _ => ()
+        }
+        collect_inner_type_param_names(e = e, acc = inner)
+      },
+      SLetMut(_, _, e) => collect_expr_type_param_names(e = e, acc = inner),
+      SLetPat(_, e) => collect_expr_type_param_names(e = e, acc = inner),
+      SExpr(e) => collect_expr_type_param_names(e = e, acc = inner),
+      STest(_, e) => collect_expr_type_param_names(e = e, acc = inner),
+      SBench(_, e) => collect_expr_type_param_names(e = e, acc = inner),
       _ => ()
     }
     i = i + 1
   }
+  push_names_once(acc = found, names = inner)
   found
 }
 
-/// Every type parameter the program binds, by its source name. A trait method's
-/// own (`same: [X: Eq](Self, X, X) -> Bool`) is read from the trait, because the
-/// impl's function receives it only later.
-export fn bound_type_param_names(_ stmts: Array[Stmt]) -> Array[String] {
+/// Every type parameter the program binds, by its source name, and in `inner`
+/// those of `dtd_inner_formal_names`. A trait method's own (`same: [X: Eq](Self,
+/// X, X) -> Bool`) is read from the trait, because the impl's function receives
+/// it only later.
+export fn bound_type_param_names(_ stmts: Array[Stmt], inner: Array[String]) -> Array[String] {
   let names = empty_str_array()
-  for key in bound_type_param_keys(stmts) {
+  let inner_keys = empty_str_array()
+  for key in bound_type_param_keys(stmts, inner = inner_keys) {
     push_name_once(acc = names, name = type_param_name(key))
+  }
+  for key in inner_keys {
+    push_name_once(acc = inner, name = type_param_name(key))
   }
   for stmt in stmts {
     match stmt {
@@ -332,6 +351,7 @@ export fn bound_type_param_names(_ stmts: Array[Stmt]) -> Array[String] {
         for method in method_gens {
           for key in method.1 {
             push_name_once(acc = names, name = type_param_name(key))
+            push_name_once(acc = inner, name = type_param_name(key))
           }
         }
       },

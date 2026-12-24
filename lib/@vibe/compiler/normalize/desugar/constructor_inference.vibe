@@ -25,7 +25,7 @@ import ./binder_scope.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  array_elem_type_of,
+  array_elem_head_of,
   constructor_binding_is_masked,
   constructor_binding_is_unknown,
   dtd_mask_shadowed_params,
@@ -103,18 +103,18 @@ export fn anon_or_constructor_infer(val: Expr, gens: Array[DictGen], struct_sets
 }
 
 /// Synthesize the witness dictionaries for a call to a transformed generic, or
-/// #1199 bug 1: the call-site counterpart of array_elem_type_of, for an
+/// #1199 bug 1: the call-site counterpart of array_elem_head_of, for an
 /// ARRAY-ELEMENT receiver (see encode_array_elem_recv_index) whose call-site
 /// argument expression is the array itself, not a plain identifier already
 /// carrying a recorded element type. Handles the two shapes that actually
 /// occur at a call site: a variable naming an Array-typed parameter
-/// (array_elem_type_of's existing sentinel lookup), or an inline array
+/// (array_elem_head_of's existing sentinel lookup), or an inline array
 /// literal (infer the element type from its own first element — an empty
 /// literal has nothing to infer FROM and is left unresolved, same
 /// conservative stance as every other best-effort case in this file).
 export fn infer_arg_elem_type_name(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
   match arg {
-    EIdent(name, _) => array_elem_type_of(var_types = var_types, name = name),
+    EIdent(name, _) => array_elem_head_of(var_types = var_types, name = name),
     EArray(elems) => if Array::length(elems) > 0 {
       infer_arg_type_name(arg = Array::get(elems, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     } else {
@@ -134,7 +134,7 @@ export fn infer_constructor_arg_type_name(arg: Expr, gens: Array[DictGen], struc
     EIdent(name, _) => if constructor_binding_is_unknown(var_types = var_types, name = name) {
       None
     } else match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(head) => Some(declared_type_name(head)),
+      Some(head) => Some(head),
       None => match lookup_var_type_keyed(var_types = var_types, prefix = shape_key_prefix(), name = name) {
         Some(shape) => if String::starts_with(shape, prefix = "[") {
           Some("Array")
@@ -204,7 +204,8 @@ export fn infer_constructor_arg_type_name(arg: Expr, gens: Array[DictGen], struc
     ECall(EIdent(name, _), args, _, _) => infer_constructor_generic_call_type_name(name = name, args = args, whole = arg, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
     ECall(EDot(obj, method, _, _), args, _, _) => {
       let resolved = match infer_arg_type_name(arg = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-        Some(receiver) => {
+        Some(recorded) => {
+          let receiver = declared_type_name(recorded)
           let qualified = dtd_program_fn_name(fn_returns = fn_returns, qual = String::concat(receiver, String::concat("::", method)))
           if !struct_set_member(struct_sets = struct_sets, name = receiver, member = method) && fn_exists(fn_returns = fn_returns, fname = qualified) {
             Some(qualified)

@@ -82,7 +82,7 @@ import ./empty_array_inference.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_subst_ty
+  declared_type_name, eq_subst_ty
 }
 
 import ./equality_content_types.vibe {
@@ -1686,7 +1686,8 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
               // checker applies the same rule, so typing and codegen agree.
               let name = if String::index_of(name_ctor, needle = "::") < 0 && !fn_exists(fn_returns = fn_returns, fname = name_ctor) && Array::length(args) >= 1 {
                 match infer_arg_type_name(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-                  Some(tn) => {
+                  Some(recorded) => {
+                    let tn = declared_type_name(recorded)
                     let qual = dtd_program_fn_name(fn_returns = fn_returns, qual = String::concat(tn, String::concat("::", name_ctor)))
                     if struct_set_has(struct_sets = struct_sets, name = tn) && fn_exists(fn_returns = fn_returns, fname = qual) {
                       qual
@@ -1766,7 +1767,8 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
               let as_recv_method = match as_tparam_dict {
                 Some(_) => None,
                 None => match recv_tn {
-                  Some(tn) => {
+                  Some(recorded) => {
+                    let tn = declared_type_name(recorded)
                     let qual = dtd_program_fn_name(fn_returns = fn_returns, qual = String::concat(tn, String::concat("::", m)))
                     let is_field = struct_set_member(struct_sets = struct_sets, name = tn, member = m)
                     if !is_field && fn_exists(fn_returns = fn_returns, fname = qual) {
@@ -2273,15 +2275,15 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
                         // (merged) program declares under that name -- the
                         // struct dispatch would call `T::equals` on erased
                         // operands and read garbage.
-                        None => if struct_set_has(struct_sets = struct_sets, name = t) && !formal_in_scope(t) && eq_derived_comparator_reads_formal(t) {
+                        None => if struct_set_has(struct_sets = struct_sets, name = declared_type_name(t)) && !formal_in_scope(t) && eq_derived_comparator_reads_formal(declared_type_name(t)) {
                           // #3297: only the head is known here, and the
                           // derived comparator of this generic head compares a
                           // formal-typed field or payload by reference. Every
                           // complete-type rung above declined, so refuse
                           // rather than call it.
-                          eq_derived_generic_refused(op = op, head = t, off = boff)
-                        } else if struct_set_has(struct_sets = struct_sets, name = t) && !formal_in_scope(t) {
-                          let call = ECall(EIdent(String::concat(t, "::equals"), -1), [
+                          eq_derived_generic_refused(op = op, head = declared_type_name(t), off = boff)
+                        } else if struct_set_has(struct_sets = struct_sets, name = declared_type_name(t)) && !formal_in_scope(t) {
+                          let call = ECall(EIdent(String::concat(declared_type_name(t), "::equals"), -1), [
                             rl,
                             rr
                           ], -1, [])

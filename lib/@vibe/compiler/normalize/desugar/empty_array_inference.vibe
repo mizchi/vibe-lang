@@ -4,6 +4,10 @@ import @vibe/compiler/core {
   Expr, Pat, TypeExpr, expr_child_at, expr_children_pop, expr_children_push, expr_children_top, pattern_ctor_base_name
 }
 
+import @vibe/ast {
+  impl_target_key
+}
+
 import @vibe/core {
   array_empty
 }
@@ -28,6 +32,10 @@ import ./binding_shape_queries.vibe {
   ctor_payload_idx_key, ctor_payload_key, shape_inner, shape_is_composite, tuple_shape_parts
 }
 
+import ./callable_names.vibe {
+  impl_target_var_key
+}
+
 import ./constructor_annotations.vibe {
   dtd_tuple_parts_of_shape
 }
@@ -37,7 +45,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_subst_ty
+  declared_row_name, eq_subst_ty
 }
 
 import ./equality_content_types.vibe {
@@ -53,7 +61,7 @@ import ./equality_registry.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_shape_key, infer_generic_record_static, shape_to_eq_ty, shape_type_head
+  eq_shape_key, infer_generic_record_static, shape_to_eq_ty, shape_type_head, ty_contains_eq_unknown
 }
 
 import ./equality_type_shapes.vibe {
@@ -769,6 +777,43 @@ export fn arm_binder_rows(scrut: Expr, p: Pat, var_types: Array[(String, String)
   rows
 }
 
+/// The rows of `name` in `Some(name) => ..`, `Ok(name)` or `Err(name)` over the
+/// binding `scrut`, where the payload is an application of a declared generic
+/// type (`Option[Cell[Int]]`): the type name, and the full type for a witness.
+fn applied_payload_rows_into(rows: Array[(String, String)], name: String, ctor: String, scrut: String, var_types: Array[(String, String)]) -> Unit {
+  let sh = match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = scrut) {
+    Some(recorded) => recorded,
+    None => ""
+  }
+  let payloads = if (ctor == "Some" && String::starts_with(sh, prefix = "{o:")) || ((ctor == "Ok" || ctor == "Err") && String::starts_with(sh, prefix = "{r:")) {
+    match shape_to_eq_ty(sh) {
+      TyApp(_, args) => args,
+      _ => []
+    }
+  } else {
+    []
+  }
+  let at = if ctor == "Err" {
+    1
+  } else {
+    0
+  }
+  if at < Array::length(payloads) {
+    let payload = Array::get(payloads, at = at)
+    match payload {
+      TyApp(head, _) => if String::starts_with(ty_to_eq_shape(payload), prefix = "{g:") && !ty_contains_eq_unknown(payload) {
+        Array::push(rows, value = (name, declared_row_name(head)))
+        Array::push(rows, value = (impl_target_var_key(name), impl_target_key(payload)))
+      } else {
+        ()
+      },
+      _ => ()
+    }
+  } else {
+    ()
+  }
+}
+
 fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
   // #1878: a PTuple arm over a tuple that carries anonymous records — either
   // a NAME whose var_types entry is the compound `__anontup:` sentinel, or a
@@ -905,7 +950,11 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
                 } else {
                   Array::push(rows, value = (v, sh))
                 },
-                None => ()
+                None => if n == 1 {
+                  applied_payload_rows_into(rows = rows, name = v, ctor = cn, scrut = sname, var_types = var_types)
+                } else {
+                  ()
+                }
               }
             },
             _ => ()

@@ -49,7 +49,7 @@ import ./callable_names.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty
+  declared_type_name, eq_expand_alias_ty
 }
 
 import ./equality_shape_queries.vibe {
@@ -92,7 +92,7 @@ export fn collect_constructor_recvs(tparams: Array[String], params: Array[(Strin
 /// Record what the constructor formal `formal` stands for at a call. The last
 /// record of a formal is the one read.
 export fn push_constructor_subst(substs: Array[(String, String)], formal: String, actual: String) -> Unit {
-  Array::push(substs, value = (formal, actual))
+  Array::push(substs, value = (formal, declared_type_name(actual)))
 }
 
 fn constructor_subst_of(substs: Array[(String, String)], name: String) -> String {
@@ -227,9 +227,12 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
           Some(result) => Some(result),
           None => match called_fn_fact(name = name, key_of = impl_target_fn_key, var_types = var_types, fn_returns = fn_returns) {
             Some(key) => impl_target_from_key(key),
-            None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-              Some(head) => Some(TyName(head)),
-              None => None
+            None => match read_element_target(name = name, args = args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+              Some(target) => Some(target),
+              None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+                Some(head) => Some(TyName(head)),
+                None => None
+              }
             }
           }
         }
@@ -239,6 +242,23 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
         None => None
       }
     }
+  }
+}
+
+/// The type of the element that `Array::get(xs, at = i)`, also spelled `xs[i]`,
+/// reads: the argument of the array's own target.
+fn read_element_target(name: String, args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  if (name == "Array::get" || name == "__index") && Array::length(args) == 2 {
+    match infer_impl_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(TyApp("Array", elems)) => if Array::length(elems) == 1 {
+        Some(Array::get(elems, at = 0))
+      } else {
+        None
+      },
+      _ => None
+    }
+  } else {
+    None
   }
 }
 

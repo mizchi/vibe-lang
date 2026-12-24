@@ -1,0 +1,166 @@
+// `Count` is an imported alias of `struct Counter`, and `names.vibe` names a
+// type parameter `Counter`. The two are kept apart, and what reads the value
+// (a `for`, a method, a field, `==`, a witness) still finds the struct.
+import ./counters.vibe {
+  Count, Counter, Holder, IntPair, Pair, Weigh, counter, holder, pair
+}
+
+import ./names.vibe {
+  second, second_by_lambda
+}
+
+fn sum_param(_ c: Count) -> Int {
+  let mut acc = 0
+  for x in c {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_let(_ n: Int) -> Int {
+  let c: Count = counter(n)
+  let mut acc = 0
+  for x in c {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_call(_ n: Int) -> Int {
+  let mut acc = 0
+  for x in counter(n) {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_method(_ c: Count) -> Int {
+  let mut acc = 0
+  for x in c.next_one() {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_field(_ h: Holder) -> Int {
+  let mut acc = 0
+  for x in h.one {
+    acc = acc + x
+  }
+  for x in h.two {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_generic(_ p: IntPair) -> Int {
+  let mut acc = 0
+  for x in p {
+    acc = acc + x
+  }
+  acc
+}
+
+fn weight[T: Weigh](_ x: T) -> Int {
+  T::weigh(x)
+}
+
+fn weights(_ c: Count, _ cs: Array[Count], _ t: (Count, Int), _ h: Holder) -> Array[Int] {
+  [weight(c), weight(cs[0]), weight(t.0), weight(h.one), weight(h.two.value)]
+}
+
+fn beside[Counter](_ x: Counter, _ c: Count, _ t: (Count, Int)) -> String {
+  let mut acc = 0
+  for i in c {
+    acc = acc + i
+  }
+  "\{acc} \{t.0} \{t.0 == c} \{c.next_one().next_one()}"
+}
+
+fn beside_bound[Counter: Weigh](_ x: Counter, _ c: Count, _ t: (Count, Int)) -> Array[Int] {
+  [x.weigh(), c.weigh(), t.0.weigh(), weight(c), weight(x)]
+}
+
+struct Box[T] {
+  v: T
+}
+
+trait Total {
+  total(Self, Count) -> Int
+}
+
+impl [Counter: Weigh] Total for Box[Counter] {
+  total(self: Box[Counter], c: Count) -> Int {
+    let mut acc = 0
+    for x in c {
+      acc = acc + x
+    }
+    let d: Count = counter(3)
+    acc * 1000 + d.weigh() + self.v.weigh() + c.next_one().n
+  }
+}
+
+trait Mix {
+  mix: [Counter: Weigh](Self, Counter, Count) -> Int
+}
+
+impl Mix for Int {
+  mix(self: Int, x: Counter, c: Count) -> Int {
+    let mut acc = 0
+    for i in c {
+      acc = acc + i
+    }
+    let d: Count = c.next_one()
+    acc * 1000 + x.weigh() + c.weigh() + d.weigh() + self
+  }
+}
+
+test "a for loop finds the protocol of the struct" {
+  assert_eq([
+    sum_param(counter(4)),
+    sum_let(4),
+    sum_call(4),
+    sum_method(counter(3))
+  ], [10, 10, 10, 10])
+  assert_eq(sum_field(holder(4)), 18)
+  assert_eq(sum_generic(pair(4)), 8)
+}
+
+test "a method, a field and == find the struct" {
+  let c: Count = counter(1)
+  assert_eq(c.next_one().next_one().n, 3)
+  assert(c == counter(1))
+  assert(c != counter(2))
+  inspect("\{c} \{pair(2)}", "Counter { n: 1 } Pair { left: 2, value: 2 }")
+}
+
+test "a witness is the one of the struct" {
+  assert_eq(weights(counter(1), [counter(2)], (counter(3), 0), holder(4)), [
+    101,
+    102,
+    103,
+    104,
+    504
+  ])
+}
+
+test "inside the binder of the type parameter too" {
+  inspect(beside("a", counter(4), (counter(4), 1)), "10 Counter { n: 4 } true Counter { n: 6 }")
+  assert_eq(beside_bound(7, counter(1), (counter(2), 1)), [
+    507,
+    101,
+    102,
+    101,
+    507
+  ])
+}
+
+test "a parameter of a generic impl, and one of a trait method" {
+  assert_eq(Total::total(Box::{ v: 7 }, counter(4)), 10615)
+  assert_eq(Mix::mix(1, 6, counter(4)), 10716)
+}
+
+test "the type parameters are type parameters" {
+  assert_eq(second("a", 3), 3)
+  assert_eq(second_by_lambda(4), 4)
+}

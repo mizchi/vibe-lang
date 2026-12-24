@@ -1,0 +1,103 @@
+// An array, an option or a tuple whose element is an applied generic type
+// (`Array[Cell[Int]]`, or `Array[IntCell]` through an alias). What reads the
+// element by its type name found none: a `for` over it ran zero times, and a
+// trait call on it was refused.
+struct Cell[T] {
+  left: Int;
+  value: T
+}
+
+type IntCell = Cell[Int]
+
+fn Cell::iter_length[T](_ c: Cell[T]) -> Int {
+  c.left
+}
+
+fn Cell::iter_get[T](_ c: Cell[T], i: Int) -> T {
+  c.value
+}
+
+trait Weigh {
+  weigh(Self) -> Int
+}
+
+impl [T] Weigh for Cell[T] {
+  weigh(c: Cell[T]) -> Int {
+    100 + c.left
+  }
+}
+
+impl Weigh for Int {
+  weigh(n: Int) -> Int {
+    500 + n
+  }
+}
+
+fn weight[T: Weigh](_ x: T) -> Int {
+  T::weigh(x)
+}
+
+fn cell(_ n: Int) -> Cell[Int] {
+  Cell::{ left: 2, value: n }
+}
+
+fn sum_of_element(_ xs: Array[Cell[Int]]) -> Int {
+  let mut acc = 0
+  for x in xs[0] {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_of_alias_element(_ xs: Array[IntCell]) -> Int {
+  let mut acc = 0
+  for x in xs[0] {
+    acc = acc + x
+  }
+  acc
+}
+
+fn sum_of_payload(_ o: Option[Cell[Int]]) -> Int {
+  let mut acc = 0
+  match o {
+    Some(c) => {
+      for x in c {
+        acc = acc + x
+      }
+      ()
+    },
+    None => ()
+  }
+  acc
+}
+
+fn sum_of_part(_ t: (IntCell, Int)) -> Int {
+  let mut acc = t.1
+  for x in t.0 {
+    acc = acc + x
+  }
+  acc
+}
+
+fn weights(_ xs: Array[Cell[Int]], _ ys: Array[IntCell]) -> Array[Int] {
+  [weight(xs[0]), weight(xs[0].value), weight(ys[0]), weight(ys[0].value)]
+}
+
+fn weight_of_payload(_ o: Option[Cell[Int]]) -> Int {
+  match o {
+    Some(c) => weight(c) + weight(c.value),
+    None => 0
+  }
+}
+
+test "a for over the element draws from its type" {
+  assert_eq(sum_of_element([cell(4)]), 8)
+  assert_eq(sum_of_alias_element([cell(4)]), 8)
+  assert_eq(sum_of_payload(Some(cell(4))), 8)
+  assert_eq(sum_of_part((cell(4), 1)), 9)
+}
+
+test "a trait call on the element finds its witness" {
+  assert_eq(weights([cell(4)], [cell(5)]), [102, 504, 102, 505])
+  assert_eq(weight_of_payload(Some(cell(4))), 606)
+}
