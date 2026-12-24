@@ -25,7 +25,7 @@ assertion prints the report of one that did not:
 ```text
 small: failed for [101]
   shrunk from iteration 1 in 79 runs
-  to run this case first, add: replay = "qc1-1s90-tmka"
+  to run this case first, add: replay = "qc1-1s90-4o7k"
 ```
 
 The case that was found first was a longer list. Shrinking left out what the
@@ -51,7 +51,7 @@ fn all_small(_ xs: Array[Int]) -> Bool {
 }
 
 test "no item is over 100" {
-  let result = check_int_array(name = "small", seed = 1, count = 100, max_len = 10, prop = all_small, replay = "qc1-1s90-tmka")
+  let result = check_int_array(name = "small", seed = 1, count = 100, max_len = 10, prop = all_small, replay = "qc1-1s90-4o7k")
   assert_eq(fail_msg(result), "")
 }
 ```
@@ -60,7 +60,7 @@ The property now runs once, on `[101]`:
 
 ```text
 small: failed for [101]
-  replayed from "qc1-1s90-tmka"
+  replayed from "qc1-1s90-4o7k"
 ```
 
 Once that case passes, the check goes on to its `count` cases as before. A
