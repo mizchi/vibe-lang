@@ -12,6 +12,10 @@ import @vibe/ast {
   type_param_name
 }
 
+import ./expr_children.vibe {
+  expr_any_node
+}
+
 import ./module_graph_path.vibe {
   dir_of_path, resolve_import_path_candidates_with_roots
 }
@@ -300,16 +304,25 @@ export fn unwritten_alias_name(_ name: String, stmts_list: Array[Array[Stmt]]) -
 
 fn binds_type_name(_ stmt: Stmt, name: String) -> Bool {
   let formal = (params: Array[String]) -> Array::any(params, f = (param) -> type_param_name(param) == name)
+  let formal_within = (body: Expr) -> expr_any_node(expr = body, pred = (node) -> match node {
+    EFn(params, _, _, _, _, _) => formal(params),
+    _ => false
+  })
   match stmt {
     SStruct(_, declared, _, _, _, params) => declared == name || formal(params),
     SEnum(_, declared, params, _, _) => declared == name || formal(params),
     STypeAlias(_, declared, params, _) => declared == name || formal(params),
     STrait(_, declared, _, _, _, params) => declared == name || formal(params),
     SSuberror(_, declared, _) => declared == name,
+    SEffectDef(_, _, params, _, _) => formal(params),
     SImpl(params, _, _, _) => formal(params),
-    SLet(_, _, declared, _, EFn(params, _, _, _, _, _)) => String::starts_with(declared, prefix = name + "::") || formal(params),
-    SLet(_, _, declared, _, _) => String::starts_with(declared, prefix = name + "::"),
-    SFnDecl(_, declared, body, _, _) => binds_type_name(SLet(false, true, declared, None, body), name = name),
+    SLet(_, _, declared, _, body) => String::starts_with(declared, prefix = name + "::") || formal_within(body),
+    SFnDecl(_, declared, body, _, _) => String::starts_with(declared, prefix = name + "::") || formal_within(body),
+    SLetPat(_, body) => formal_within(body),
+    STest(_, body) => formal_within(body),
+    SBench(_, body) => formal_within(body),
+    SExample(_, body) => formal_within(body),
+    SModule(_, _, body) => Array::any(body, f = (inner) -> binds_type_name(inner, name = name)),
     SImport(_, items) => Array::any(items, f = (item) -> {
       let local = match item.alias {
         Some(alias) => alias,

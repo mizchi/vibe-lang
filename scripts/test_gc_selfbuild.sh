@@ -344,6 +344,7 @@ if VIBE_TEST_CLI_WASM="$CLI_WASM" VIBE_TEST_BACKEND=gc \
     fixtures/builtin_alias_beside_formal_test.vibe \
     fixtures/function_alias_witness_test.vibe \
     fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe \
+    fixtures/formal_beside_imported_type/constructor_argument_beside_formal_test.vibe \
     lib/@vibe/compiler/tests/generic_formal_shadow_import_test.vibe \
     fixtures/trait_bound_through_type_alias_test.vibe \
     fixtures/trait_bound_through_imported_alias_test.vibe \

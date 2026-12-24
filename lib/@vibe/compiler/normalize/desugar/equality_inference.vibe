@@ -102,6 +102,37 @@ export fn infer_eq_shape(e: Expr, struct_sets: Array[(String, Array[String])], v
       }
       String::concat(acc, ")")
     },
+    // An array literal keeps its element's type arguments, as a tuple does:
+    // `infer_shape` names an element that is not rendered by its head alone, and
+    // `KEn::equals` of a bare head compares a payload typed by a parameter by
+    // identity. Every element has one type, so the first element whose shape is
+    // complete answers, or else the first composite one.
+    EArray(items) => {
+      let mut elem = ""
+      let mut complete = false
+      for item in items {
+        if !complete {
+          let sh = infer_eq_shape(e = item, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+          if shape_is_composite(sh) {
+            complete = !ty_contains_eq_unknown(shape_to_eq_ty(sh))
+            if complete || String::length(elem) == 0 {
+              elem = sh
+            } else {
+              ()
+            }
+          } else {
+            ()
+          }
+        } else {
+          ()
+        }
+      }
+      if String::length(elem) > 0 {
+        String::concat("[", String::concat(elem, "]"))
+      } else {
+        infer_ordinary_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      }
+    },
     EIdent(n, _) => {
       match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n) {
         Some(s) => s,
@@ -137,30 +168,24 @@ export fn infer_eq_shape(e: Expr, struct_sets: Array[(String, Array[String])], v
         Some(s) => s,
         None => match called_fn_fact(name = fname, key_of = fn_eq_shape_key, var_types = var_types, fn_returns = fn_returns) {
           Some(s) => s,
-          None => {
-            let ordinary = infer_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-            if shape_is_composite(ordinary) {
-              ordinary
-            } else {
-              match infer_static_eq_type(e) {
-                Some(t) => ty_to_eq_shape(t),
-                None => ordinary
-              }
-            }
-          }
+          None => infer_ordinary_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         }
       }
     },
-    _ => {
-      let ordinary = infer_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      if shape_is_composite(ordinary) {
-        ordinary
-      } else {
-        match infer_static_eq_type(e) {
-          Some(t) => ty_to_eq_shape(t),
-          None => ordinary
-        }
-      }
+    _ => infer_ordinary_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  }
+}
+
+/// `infer_shape`, or the shape of the expression's own syntax where that is no
+/// composite.
+fn infer_ordinary_eq_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
+  let ordinary = infer_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  if shape_is_composite(ordinary) {
+    ordinary
+  } else {
+    match infer_static_eq_type(e) {
+      Some(t) => ty_to_eq_shape(t),
+      None => ordinary
     }
   }
 }

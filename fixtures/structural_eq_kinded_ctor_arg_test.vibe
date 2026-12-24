@@ -139,6 +139,80 @@ test "a generic struct with a constructor parameter" {
   inspect(d == f, "false")
 }
 
+type Held = KSt[Option, Array[Int]]
+
+struct Rose[F[_], A] {
+  value: A;
+  kids: F[Rose[F, A]]
+} derive (Eq)
+
+fn held(_ n: Int) -> Held {
+  KSt::{ value: Some([n]) }
+}
+
+fn boxed(_ n: Int) -> KSt[Bx, Int] {
+  KSt::{ value: Bx::{ v: n } }
+}
+
+fn rose(_ n: Int) -> Rose[Array, Array[Int]] {
+  Rose::{ value: [1], kids: [Rose::{ value: [n], kids: [] }] }
+}
+
+// One answer for each place that holds the two values.
+fn within_alias(_ a: Held, _ b: Held) -> Array[Bool] {
+  let xs = [a]
+  let ys = [b]
+  let both = [a, b]
+  let (c, d) = (a, b)
+  let pair: (Held, Held) = (a, b)
+  [
+    Some(a) == Some(b),
+    (a, 1) == (b, 1),
+    [a] == [b],
+    xs == ys,
+    both[0] == both[1],
+    c == d,
+    pair.0 == pair.1
+  ]
+}
+
+fn within_spelled(_ a: KSt[Bx, Int], _ b: KSt[Bx, Int]) -> Array[Bool] {
+  let xs = [a]
+  let ys = [b]
+  let both = [a, b]
+  let (c, d) = (a, b)
+  let pushed = []
+  let other = []
+  Array::push(pushed, value = a)
+  Array::push(other, value = b)
+  [
+    Some(a) == Some(b),
+    (a, 1) == (b, 1),
+    [a] == [b],
+    xs == ys,
+    both[0] == both[1],
+    c == d,
+    pushed == other
+  ]
+}
+
+fn within_rose(_ a: Rose[Array, Array[Int]], _ b: Rose[Array, Array[Int]]) -> Array[Bool] {
+  let both = [a, b]
+  [Some(a) == Some(b), (a, 1) == (b, 1), [a] == [b], both[0] == both[1]]
+}
+
+test "a generic struct with a constructor parameter, inside another value" {
+  inspect(within_alias(held(1), held(1)), "[true, true, true, true, true, true, true]")
+  inspect(within_alias(held(1), held(2)), "[false, false, false, false, false, false, false]")
+  inspect(within_spelled(boxed(1), boxed(1)), "[true, true, true, true, true, true, true]")
+  inspect(within_spelled(boxed(1), boxed(2)), "[false, false, false, false, false, false, false]")
+}
+
+test "a recursive struct with a constructor parameter, inside another value" {
+  inspect(within_rose(rose(1), rose(1)), "[true, true, true, true]")
+  inspect(within_rose(rose(1), rose(2)), "[false, false, false, false]")
+}
+
 // The unconstrained constructor is filled with `Unit`, which has the wrong kind
 // for `F`. It lives only inside the generated comparators, which are not
 // type-checked again, and every application of it is rewritten to `Unit`.

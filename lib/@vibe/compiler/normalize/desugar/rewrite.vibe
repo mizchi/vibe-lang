@@ -46,7 +46,7 @@ import ./binding_environments.vibe {
 }
 
 import ./binding_shape_inference.vibe {
-  infer_shape, shape_rows_of_binding_into
+  infer_shape, recorded_part_shape, shape_rows_of_binding_into
 }
 
 import ./binding_shape_queries.vibe {
@@ -82,7 +82,7 @@ import ./empty_array_inference.vibe {
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_expand_alias_ty, eq_subst_ty
+  declared_type_name, eq_expand_alias_ty, member_type_at
 }
 
 import ./equality_content_types.vibe {
@@ -120,7 +120,7 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_row_shape
 }
 
 import ./exceptions.vibe {
@@ -299,6 +299,7 @@ import ./typed_rendering.vibe {
   dtd_typed_render_row_arg,
   dtd_typed_render_row_is_unknown,
   dtd_typed_render_row_is_unrenderable,
+  dtd_typed_render_row_names_formal,
   dtd_typed_render_shape_for,
   dtd_unnamed_head_row
 }
@@ -612,7 +613,7 @@ fn interp_expand_generic_struct(subject: Expr, sh: String, derived_only: Bool, g
       while fi < Array::length(fields) {
         let (fname, fty) = Array::get(fields, at = fi)
         let fsh = if Array::length(targs) == Array::length(formals) {
-          ty_to_eq_shape(eq_subst_ty(ty = fty, params = formals, args = targs))
+          ty_to_row_shape(member_type_at(t = fty, formals = formals, args = targs))
         } else {
           ""
         }
@@ -674,7 +675,7 @@ fn interp_expand_generic_enum(subject: Expr, sh: String, derived_only: Bool, gen
               let pv = show_tmp_name()
               Array::push(pats, value = PBind(pv))
               let psh = if Array::length(targs) == Array::length(formals) {
-                ty_to_eq_shape(eq_subst_ty(ty = Array::get(ptys, at = pi), params = formals, args = targs))
+                ty_to_row_shape(member_type_at(t = Array::get(ptys, at = pi), formals = formals, args = targs))
               } else {
                 ""
               }
@@ -987,7 +988,20 @@ fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], tr
   } else {
     syn_sh
   }
-  if String::length(sh) > 0 {
+  // The runtime renderer prints the address of a part whose type neither
+  // answer spells. In `fn go[Item](c: Array[(Fixed, Int)])` the row of `c[0].0`
+  // is `Item`, which is also the type parameter; the record of `c` tells them
+  // apart.
+  let part_sh = if String::length(sh) == 0 && String::length(head) == 0 && dtd_typed_render_row_names_formal(arg) {
+    recorded_part_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  } else {
+    ""
+  }
+  if String::length(part_sh) > 0 {
+    let v = show_tmp_name()
+    let subject = interp_shape_subject(subject = arg, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
+    Some(ELet(v, subject, interp_render_shaped(sub = EIdent(v, -1), sh = part_sh, derived_only = derived_only, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns), -1))
+  } else if String::length(sh) > 0 {
     Some(interp_expand_shape(subject = arg, sh = sh, derived_only = derived_only, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns))
   } else {
     let as_show = dtd_show_witness_dict(dict_binds = dict_binds, traits = traits, head = head)

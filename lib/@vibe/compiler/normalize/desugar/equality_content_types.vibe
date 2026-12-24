@@ -4,6 +4,10 @@ import @vibe/compiler/core {
   Expr, Stmt, TypeExpr
 }
 
+import @vibe/ast {
+  type_param_arity
+}
+
 import ./derive_operations.vibe {
   collect_decl_type_names, dtd_source_op_defined, hash_renderless_types, qualified_name
 }
@@ -526,7 +530,11 @@ fn eq_ty_field_is_content_comparable_expanded(t: TypeExpr, tparams: Array[String
       } else {
         // Concrete declared generic instantiations get a comparator specialized
         // with these arguments. Unknown heads (Map included) remain fail-closed.
-        generic_eq_struct_declared(head) && generic_eq_observed_args_content_comparable(head = head, args = args, tparams = tparams)
+        generic_eq_struct_declared(head) && if generic_eq_struct_takes_constructor(head) {
+          generic_eq_struct_fields_content_comparable(head = head, args = args, tparams = tparams)
+        } else {
+          generic_eq_observed_args_content_comparable(head = head, args = args, tparams = tparams)
+        }
       }
     },
     TyTuple(ts) => eq_tys_all_content_comparable(ts = ts, tparams = tparams),
@@ -566,6 +574,57 @@ fn generic_eq_observed_args_content_comparable(head: String, args: Array[TypeExp
     i = i + 1
   }
   ok
+}
+
+fn generic_eq_struct_takes_constructor(_ head: String) -> Bool {
+  let mut out = false
+  for decl in dtd_eq_generic_structs {
+    if decl.0 == head {
+      for tp in decl.1 {
+        if type_param_arity(tp) > 0 {
+          out = true
+        } else {
+          ()
+        }
+      }
+    } else {
+      ()
+    }
+  }
+  out
+}
+
+/// `generic_eq_observed_args_content_comparable` of a struct with a constructor
+/// parameter. A constructor argument (`Option` for `F[_]`) is no type to
+/// compare, so each field is asked with the arguments substituted. A struct met
+/// again inside its own fields is compared by the comparator under examination,
+/// which fails closed where its specializations do not end
+/// (`generic_eq_is_expanding_recursion`).
+fn generic_eq_struct_fields_content_comparable(head: String, args: Array[TypeExpr], tparams: Array[String]) -> Bool {
+  if eq_enum_inst_stack_verdict(head = head, args = args) != 0 {
+    true
+  } else {
+    Array::push(dtd_eq_enum_inst_check_stack, value = TyApp(head, args))
+    let mut found = false
+    let mut ok = true
+    for decl in dtd_eq_generic_structs {
+      let (sname, formals, fields) = decl
+      if sname == head && Array::length(formals) == Array::length(args) {
+        found = true
+        for field in fields {
+          if !eq_ty_field_is_content_comparable(t = eq_expand_alias_ty(eq_subst_ty(ty = field.1, params = formals, args = args)), tparams = tparams) {
+            ok = false
+          } else {
+            ()
+          }
+        }
+      } else {
+        ()
+      }
+    }
+    Array::truncate(dtd_eq_enum_inst_check_stack, length = Array::length(dtd_eq_enum_inst_check_stack) - 1)
+    found && ok
+  }
 }
 
 fn eq_tys_all_content_comparable(ts: Array[TypeExpr], tparams: Array[String]) -> Bool {

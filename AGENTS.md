@@ -413,7 +413,14 @@ String` beside `[String]`), so an operand's builtin type is asked with
 `infer_arg_is_builtin`, not by comparing the recorded name. The shapes `==`
 reads keep it too: an operand whose shape is marked is typed whole by `eq_marked_operand_type`, before the other
 operand is asked. Only a builtin container has no mark in a shape, where its
-brackets spell it (`ty_to_row_shape`); `shape_to_eq_ty` gives the mark back. Neither prefix can be written in a program: a type
+brackets spell it (`ty_to_row_shape`); `shape_to_eq_ty` gives the mark back. A
+value that is the argument of another type (`Cell::{ v: a }`, `Full(a)`) is
+known by its whole recorded type (`infer_argument_shape`): `a: Row` with `type
+Row = Option[Bool]` is an `Option` by name, which would print its payload as `1`.
+A field or a payload of an applied type is read at the arguments of the value
+(`member_type_at`). A part with no name of its own (`c[0].0`) is read from the
+record of `c` (`recorded_part_shape`): the checker's row does not tell a declared
+type from a type parameter of its name. Neither prefix can be written in a program: a type
 declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
 An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
@@ -458,6 +465,7 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/alias_reads_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/constructor_argument_beside_formal_test.vibe`,
 `fixtures/async_for_alias_beside_formal_test.vibe`,
 `fixtures/builtin_alias_beside_formal_test.vibe`,
 `fixtures/function_alias_witness_test.vibe`,
@@ -471,6 +479,7 @@ of an open one has no type to file. Pinned by
 `fixtures/declared_type_outranks_alias_test.vibe`,
 `fixtures/tuple_element_type_test.vibe`,
 `fixtures/interp_alias_declared_test.vibe`,
+`fixtures/interp_alias_argument_test.vibe`,
 `fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 
