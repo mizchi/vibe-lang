@@ -99,7 +99,7 @@ def request(args, bootstrap):
         'VIBE_IMPORT_ABI': 'raw', 'VIBE_PREOPEN_DIR': str(root),
         'VIBE_WASM_PRE_GROW_PAGES': '0',
         'VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE': '1', 'VIBE_SKIP_RUN_INIT': '1',
-        'VIBE_NODE_WASM_FLAGS': '--experimental-wasm-exnref --stack-size=131072',
+        'VIBE_NODE_WASM_FLAGS': '--experimental-wasm-exnref --experimental-wasm-inlining --stack-size=131072',
     }
     for key, value in defaults.items():
         env.setdefault(key, value)

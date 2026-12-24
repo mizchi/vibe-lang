@@ -96,6 +96,11 @@ import @vibe/compiler/core {
   erase_handler_or_arm_stamps,
   expr_children,
   handler_or_arm_groups,
+  handler_or_arm_groups_clear,
+  mark_handler_or_arm,
+  mark_inspect,
+  mark_stdin_provider,
+  program_marks,
   resolved_callee_capture_reset,
   resolved_callee_capture_rows,
   split_handler_or_arms,
@@ -108,6 +113,7 @@ import @vibe/compiler/core {
   typed_render_row_head,
   typed_render_unknown_name,
   typed_render_unrenderable_name,
+  typedef_index_begin,
   types_equal
 }
 
@@ -1134,6 +1140,7 @@ export fn check_program_type_table(_ stmts: Array[Stmt], checked_error_row: Bool
   handler_or_arm_resume_begin(handler_or_arms)
   set_generic_fn_decls(stmts)
   check_assignable_set_type_defs(empty_defs)
+  typedef_index_begin(empty_defs)
   // #3050: also record each local `let`'s value type, for hover alone.
   local_let_types_begin()
   handle {
@@ -1401,7 +1408,11 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       desugar_railway_binds(stmts)
       check_import_kinds(stmts = stmts, initial_env = initial_env, errors = frozen_errors, imports_already_projected = imports_already_projected)
       canonicalize_stdin_provider_type_import_heads(stmts)
-      collect_stdin_provider_direct_call_errors(stmts = stmts, errors = frozen_errors)
+      // #3483: one walk says which of the rewrites below have anything to find.
+      let marks = program_marks(stmts)
+      if (marks&mark_stdin_provider()) != 0 {
+        collect_stdin_provider_direct_call_errors(stmts = stmts, errors = frozen_errors)
+      }
       // #3086: see check_program.
       collect_constructor_binder_errors(stmts = stmts, env = initial_env, errors = frozen_errors)
       // #3073: see check_program.
@@ -1415,9 +1426,15 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       checker_call_header_flow_begin()
       checker_check_default_declarations(stmts = stmts, errors = frozen_errors)
       // #1571: see check_program.
-      desugar_inspect_calls(stmts)
+      if (marks&mark_inspect()) != 0 {
+        desugar_inspect_calls(stmts)
+      }
       // #3301: see check_program.
-      split_handler_or_arms(stmts = stmts, with_binders = false)
+      if (marks&mark_handler_or_arm()) != 0 {
+        split_handler_or_arms(stmts = stmts, with_binders = false)
+      } else {
+        handler_or_arm_groups_clear()
+      }
       let handler_or_arms = Array::slice(handler_or_arm_groups(), start = 0, end = Array::length(handler_or_arm_groups()))
       // #1962 (Option 1): a direct host-builtin call inside a `handle` whose arms
       // name the same operation becomes `perform <Op>(..)`. BEFORE checking, so
@@ -1457,6 +1474,7 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       handler_or_arm_resume_begin(handler_or_arms)
       set_generic_fn_decls(stmts)
       check_assignable_set_type_defs(empty_defs)
+      typedef_index_begin(empty_defs)
       // Keep CheckedProgram.checked_stmts as the original post-desugar source,
       // but match the ordinary path by checking and validating an expanded copy.
       let expanded_stmts = es_expand_top_level_effectset_rows(stmts = stmts, initial_env = initial_env)

@@ -15,7 +15,10 @@ export struct EnvNameIndex {
   // A shared set records names tucked behind this index after construction.
   // Growth can cause an older branch to scan unnecessarily, never to miss a
   // binding: membership is only an over-approximation for the miss fast path.
-  tail_names: Option[MutMap[String, Int]]
+  tail_names: Option[MutMap[String, Int]];
+  // One flag per hash bucket of `tail_names`: a clear one proves a name is not
+  // in the set, from the hash the row probe already computed.
+  tail_buckets: Array[Bool]
 }
 
 export fn env_name_index_new(_ names: Array[String]) -> EnvNameIndex {
@@ -84,18 +87,30 @@ fn env_name_index_build(owned: Array[String], sorted: Bool) -> EnvNameIndex {
     slots: slots,
     sorted: sorted,
     active_region_row: bsearch_leftmost(sorted = owned, name = "#active_region"),
-    tail_names: None
+    tail_names: None,
+    tail_buckets: []
   }
 }
 
 export fn env_name_index_with_tail_names(_ index: EnvNameIndex) -> EnvNameIndex {
+  let buckets: Array[Bool] = Array::with_capacity(tail_bucket_count())
+  let mut i = 0
+  while i < tail_bucket_count() {
+    Array::push(buckets, value = false)
+    i = i + 1
+  }
   EnvNameIndex::{
     names: index.names,
     slots: index.slots,
     sorted: index.sorted,
     active_region_row: index.active_region_row,
-    tail_names: Some(MutMap::new_string())
+    tail_names: Some(MutMap::new_string()),
+    tail_buckets: buckets
   }
+}
+
+fn tail_bucket_count() -> Int {
+  1024
 }
 
 export fn env_name_index_has_tail_names(_ index: EnvNameIndex) -> Bool {
@@ -104,7 +119,10 @@ export fn env_name_index_has_tail_names(_ index: EnvNameIndex) -> Bool {
 
 export fn env_name_index_note_tail_binding(index: EnvNameIndex, name: String) -> Unit {
   match index.tail_names {
-    Some(names) => MutMap::set(names, k = name, v = 1),
+    Some(names) => {
+      MutMap::set(names, k = name, v = 1)
+      Array::set(index.tail_buckets, at = hash_string(name)&(tail_bucket_count() - 1), value = true)
+    },
     None => ()
   }
 }
@@ -155,5 +173,41 @@ export fn env_name_index_find(index: EnvNameIndex, name: String) -> Int {
       }
     }
     result
+  }
+}
+
+/// `env_name_index_find`, with a miss told apart: -1 when the name may be
+/// bound behind the index, -2 when `env_name_index_miss_is_final` holds. The
+/// name is hashed once for both answers.
+export fn env_name_index_lookup(index: EnvNameIndex, name: String) -> Int {
+  let cap = Array::length(index.slots)
+  if cap == 0 {
+    let row = bsearch_leftmost(sorted = index.names, name = name)
+    if row < 0 && env_name_index_miss_is_final(index = index, name = name) {
+      -2
+    } else {
+      row
+    }
+  } else {
+    let hash = hash_string(name)
+    let mut slot = hash&(cap - 1)
+    let mut result = -1
+    let mut done = false
+    while !done {
+      let row = Array::get(index.slots, at = slot)
+      if row < 0 {
+        done = true
+      } else if String::equals(Array::get(index.names, at = row), name) {
+        result = row
+        done = true
+      } else {
+        slot = (slot + 1)&(cap - 1)
+      }
+    }
+    if result < 0 && Array::length(index.tail_buckets) > 0 && (!Array::get(index.tail_buckets, at = hash&(tail_bucket_count() - 1)) || env_name_index_miss_is_final(index = index, name = name)) {
+      -2
+    } else {
+      result
+    }
   }
 }

@@ -28,6 +28,7 @@ import ./env_name_index.vibe {
   env_name_index_has_tail_names,
   env_name_index_is_sorted,
   env_name_index_length,
+  env_name_index_lookup,
   env_name_index_miss_is_final,
   env_name_index_new,
   env_name_index_note_tail_binding,
@@ -1626,7 +1627,7 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
         }
       },
       EnvCached(names_sorted, types_sorted, rest) => {
-        let slot = env_name_index_find(index = names_sorted, name = name)
+        let slot = env_name_index_lookup(index = names_sorted, name = name)
         if slot >= 0 {
           let binding = Array::get(types_sorted, at = slot)
           match binding.origin {
@@ -1638,7 +1639,7 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
               done = true
             }
           }
-        } else if env_name_index_miss_is_final(index = names_sorted, name = name) {
+        } else if slot == -2 {
           done = true
         } else {
           cur = rest
@@ -1700,11 +1701,11 @@ export fn env_lookup_binding_including_surface(env: TypeEnv, name: String) -> Op
         done = true
       },
       EnvCached(names_sorted, types_sorted, rest) => {
-        let slot = env_name_index_find(index = names_sorted, name = name)
+        let slot = env_name_index_lookup(index = names_sorted, name = name)
         if slot >= 0 {
           result = Some(Array::get(types_sorted, at = slot))
           done = true
-        } else if env_name_index_miss_is_final(index = names_sorted, name = name) {
+        } else if slot == -2 {
           done = true
         } else {
           cur = rest
@@ -1917,7 +1918,68 @@ export fn opaque_qualified_name_refusal(defs: Array[TypeDef], name: String) -> O
   }
 }
 
+/// The declaration table the checker is filling, under an index of its names.
+/// The table only grows, and a slot is only ever replaced by the same
+/// declaration completed, so the first row of a name never moves.
+let typedef_index_table: Array[Array[TypeDef]] = []
+let typedef_index_rows: Array[MutMap[String, Int]] = []
+let typedef_index_count: Array[Int] = [0]
+
+/// Index `defs` from here on. `find_typedef` answers from the index for this
+/// table alone; every other table is scanned.
+export fn typedef_index_begin(_ defs: Array[TypeDef]) -> Unit {
+  Array::truncate(typedef_index_table, length = 0)
+  Array::push(typedef_index_table, value = defs)
+  Array::truncate(typedef_index_rows, length = 0)
+  Array::push(typedef_index_rows, value = MutMap::new_string())
+  Array::set(typedef_index_count, at = 0, value = 0)
+}
+
+/// Whether `defs` is the indexed table itself, not one with equal contents: a
+/// row pushed onto it shows in the other. The row is taken back at once.
+fn typedef_index_covers(_ defs: Array[TypeDef]) -> Bool {
+  let len = Array::length(defs)
+  if Array::length(typedef_index_table) == 0 || Array::length(Array::get(typedef_index_table, at = 0)) != len || len < Array::get(typedef_index_count, at = 0) {
+    false
+  } else {
+    Array::push(defs, value = Array::get(defs, at = 0))
+    let same = Array::length(Array::get(typedef_index_table, at = 0)) != len
+    Array::truncate(defs, length = len)
+    same
+  }
+}
+
+fn typedef_name(_ def: TypeDef) -> String {
+  match def {
+    TDEnum(n, _, _) => n,
+    TDStruct(n, _, _, _) => n,
+    TDAlias(n, _, _) => n,
+    TDEffect(n, _, _, _, _) => n,
+    TDEffectSet(n, _) => n,
+    TDOpaque(n, _, _, _) => n
+  }
+}
+
 export fn find_typedef(defs: Array[TypeDef], name: String) -> Option[TypeDef] {
+  // A short table is cheaper to scan than to look up.
+  if Array::length(defs) < 32 || !typedef_index_covers(defs) {
+    find_typedef_from_start(defs = defs, name = name)
+  } else {
+    let rows = Array::get(typedef_index_rows, at = 0)
+    let mut i = Array::get(typedef_index_count, at = 0)
+    while i < Array::length(defs) {
+      let _first = MutMap::insert_if_absent(rows, k = typedef_name(Array::get(defs, at = i)), v = i)
+      i = i + 1
+    }
+    Array::set(typedef_index_count, at = 0, value = i)
+    match MutMap::get(rows, k = name) {
+      Some(row) => Some(Array::get(defs, at = row)),
+      None => None
+    }
+  }
+}
+
+fn find_typedef_from_start(defs: Array[TypeDef], name: String) -> Option[TypeDef] {
   let len = Array::length(defs)
   let mut i = 0
   let mut result = None

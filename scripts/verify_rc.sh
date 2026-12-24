@@ -36,7 +36,7 @@ BUNDLE=lib/@vibe/compiler/_cli_adapter_module_source.vibe
 OUT=_build/rc_selfhost
 mkdir -p "$OUT"
 RUN="bash scripts/run_wasm_vibe_host_runner.sh"
-NODE_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
+NODE_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
 ENVV=(VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw VIBE_NODE_WASM_FLAGS="$NODE_FLAGS")
 
 # <name> <log>: report a step that left no output, with what it said.

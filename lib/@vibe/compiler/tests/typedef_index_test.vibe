@@ -1,0 +1,54 @@
+import @vibe/compiler/core {
+  Type, TypeDef, find_typedef, typedef_index_begin
+}
+
+fn enum_named(name: String, ctor: String) -> TypeDef {
+  TDEnum(name, [], [(ctor, [])])
+}
+
+fn table(_ ctor: String) -> Array[TypeDef] {
+  let defs: Array[TypeDef] = []
+  let mut i = 0
+  while i < 40 {
+    Array::push(defs, value = enum_named(name = String::concat("T", Int::to_string(i)), ctor = ctor))
+    i = i + 1
+  }
+  defs
+}
+
+fn ctor_of(defs: Array[TypeDef], name: String) -> String {
+  match find_typedef(defs = defs, name = name) {
+    Some(TDEnum(_, _, ctors)) => Array::get(ctors, at = 0).0,
+    Some(_) => "other",
+    None => "none"
+  }
+}
+
+test "the indexed table answers as a scan does while it grows" {
+  let defs = table("A")
+  typedef_index_begin(defs)
+  assert_eq(ctor_of(defs = defs, name = "T39"), "A")
+  assert_eq(ctor_of(defs = defs, name = "Late"), "none")
+  Array::push(defs, value = enum_named(name = "Late", ctor = "L"))
+  assert_eq(ctor_of(defs = defs, name = "Late"), "L")
+  // The first row of a name answers, and a completed slot is read in place.
+  Array::push(defs, value = enum_named(name = "T3", ctor = "Second"))
+  assert_eq(ctor_of(defs = defs, name = "T3"), "A")
+  Array::set(defs, at = 3, value = enum_named(name = "T3", ctor = "Done"))
+  assert_eq(ctor_of(defs = defs, name = "T3"), "Done")
+  assert_eq(Array::length(defs), 42)
+}
+
+test "a table of the same names and length is not the indexed one" {
+  let indexed = table("A")
+  typedef_index_begin(indexed)
+  assert_eq(ctor_of(defs = indexed, name = "T0"), "A")
+  let other = table("B")
+  assert_eq(ctor_of(defs = other, name = "T0"), "B")
+  Array::set(other, at = 0, value = enum_named(name = "Only", ctor = "O"))
+  assert_eq(ctor_of(defs = other, name = "Only"), "O")
+  assert_eq(ctor_of(defs = other, name = "T0"), "none")
+  assert_eq(ctor_of(defs = indexed, name = "T0"), "A")
+  assert_eq(Array::length(other), 40)
+  assert_eq(Array::length(indexed), 40)
+}

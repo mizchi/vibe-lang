@@ -313,7 +313,7 @@ run_cli_compile() {
   local out="$4"
   local compile_entry_name="${5:-$SEED_ENTRY_NAME}"
   local invoke="${6:-cli_main}"
-  local node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=$NODE_STACK_SIZE}"
+  local node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=$NODE_STACK_SIZE}"
   local import_abi="${VIBE_IMPORT_ABI:-}"
   if [ -z "$import_abi" ]; then
     import_abi="$(detect_wasm_host_import_abi "$compiler")"
@@ -384,7 +384,7 @@ reuse_validated_stages() {
       VIBE_WASM_PRE_GROW_PAGES="${VIBE_WASM_PRE_GROW_PAGES:-$WASM_PRE_GROW_PAGES}" \
       VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE:-$DISABLE_PERSISTENT_ARTIFACT_CACHE}" \
       VIBE_SKIP_RUN_INIT="${VIBE_SKIP_RUN_INIT:-$SKIP_RUN_INIT}" \
-      VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=$NODE_STACK_SIZE}" \
+      VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=$NODE_STACK_SIZE}" \
       python3 "$SCRIPT_DIR/seed_validation_receipt.py" consume \
         --root "$PROJECT_ROOT" --scripts "$SCRIPT_DIR" --source "$entry" \
         --seed "$seed" --runner "$RUNNER_SCRIPT" --entry "$compile_entry_name" \
@@ -507,7 +507,7 @@ run_selfbuild_compile() {
   local label="$1"
   local compiler="$2"
   local out="$3"
-  local node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=$NODE_STACK_SIZE}"
+  local node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=$NODE_STACK_SIZE}"
   local import_abi="${VIBE_IMPORT_ABI:-raw}"
   # #1262: VIBE_BACKEND=gc selects the wasm-gc twin of the selfbuild export.
   # The BACKEND IS PICKED HERE, not inside the wasm: making

@@ -9,7 +9,15 @@ import @vibe/compiler/core {
   collect_top_level_fn_alias_renames,
   dce_stmts,
   fold_const_bool_params,
+  mark_await,
+  mark_handler_or_arm,
+  mark_host_future,
+  mark_inspect,
+  mark_optional_perform,
+  mark_stdin_provider,
+  mark_try_none,
   namespace_rename_originals_reset,
+  program_marks,
   rename_builtin_shadow_defs,
   rewrite_top_level_fn_alias_refs,
   sorted_names_of,
@@ -721,13 +729,20 @@ export fn effect_lowering_prelude_grants(stmts: Array[Stmt], entry_name: String,
     // merged program codegen compiles has never seen that pass. Idempotent
     // (nothing named `inspect` survives it); its checked source placement
     // is retained when the original call is expanded here.
-    desugar_inspect_calls(stmts)
+    // #3483: one walk says which of the passes below have anything to find.
+    // Any of them that rewrites something can only remove what it looks for.
+    let marks = program_marks(stmts)
+    if (marks&mark_inspect()) != 0 {
+      desugar_inspect_calls(stmts)
+    }
     // #3301: a handler arm `A | B => body` is the arms `A => body` and
     // `B => body`. Split where the checker split it, before the host-call
     // interception below and every effect lowering read a handler arm: each
     // of them names one operation per arm, and an or-pattern arm reached
     // none of them -- its handle survived to codegen as `unreachable`.
-    split_handler_or_arms(stmts = stmts, with_binders = true)
+    if (marks&mark_handler_or_arm()) != 0 {
+      split_handler_or_arms(stmts = stmts, with_binders = true)
+    }
     // #1962 (Option 1): a direct host-builtin call inside a `handle` whose arms
     // name the same operation becomes `perform <Op>(..)`, so the handler
     // intercepts it. Runs HERE as well as in the checker for the reason the
@@ -742,11 +757,15 @@ export fn effect_lowering_prelude_grants(stmts: Array[Stmt], entry_name: String,
     // keep ambient full authority across their reachable helpers; every other
     // non-interactive artifact freezes absent build/apply facts to NotGranted.
     // The pass accepts an explicit table for the launcher ladder.
-    let optional_resolution = optional_perform_artifact_resolution(stmts = stmts, entry_name = entry_name, generated_test_artifact = false, resolution = grants)
-    lower_optional_performs(stmts = stmts, resolution = optional_resolution)
+    if (marks&mark_optional_perform()) != 0 {
+      let optional_resolution = optional_perform_artifact_resolution(stmts = stmts, entry_name = entry_name, generated_test_artifact = false, resolution = grants)
+      lower_optional_performs(stmts = stmts, resolution = optional_resolution)
+    }
     // #1947: merged FS programs are a fresh parse; check erased its own
     // array. Drop leftover `__try_none` markers before codegen.
-    erase_railway_origin_markers(stmts)
+    if (marks&mark_try_none()) != 0 {
+      erase_railway_origin_markers(stmts)
+    }
     // Method-bearing-trait dictionary passing (#641 PR-3). Universal codegen
     // convergence point — runs here on the fully merged program before generic
     // type params are stripped (just below). No-op unless a method-bearing trait
@@ -762,7 +781,15 @@ export fn effect_lowering_prelude_grants(stmts: Array[Stmt], entry_name: String,
     // qualified type heads. Validate provider direct-call-only syntax here,
     // before top-level alias retargeting could erase a value position and before
     // wrapper injection can introduce any raw provider ABI.
-    let provider_value_err = lc_validate_stdin_provider_stmts(stmts)
+    //
+    // Asked again: the dictionary pass above synthesizes calls, `await` among
+    // them, and nothing from here to `await_poll_pass` writes one of these.
+    let marks = program_marks(stmts)
+    let provider_value_err = if (marks&mark_stdin_provider()) != 0 {
+      lc_validate_stdin_provider_stmts(stmts)
+    } else {
+      ""
+    }
     if provider_value_err != "" {
       Array::push(errs, value = provider_value_err)
     } else {
@@ -773,7 +800,9 @@ export fn effect_lowering_prelude_grants(stmts: Array[Stmt], entry_name: String,
     // below (invalid wasm for any call arity). See import_alias_rewrite.vibe.
     if Array::length(errs) == 0 {
       rewrite_top_level_fn_alias_refs(stmts)
-      let _ = lc_inject_stdin_surface_wrappers(stmts)
+      if (marks&mark_stdin_provider()) != 0 {
+        let _ = lc_inject_stdin_surface_wrappers(stmts)
+      }
     } else {
       ()
     }
@@ -796,7 +825,9 @@ export fn effect_lowering_prelude_grants(stmts: Array[Stmt], entry_name: String,
     // waiter_hooks (ADR-0089 #1218): when @vibe/concurrent's direct-wake
     // hooks are callable (linked imports or local defs), poll rounds route
     // through __aw_wait so a Future::resolve can wake the awaiter directly.
-    await_poll_pass(stmts = stmts, host_future = lc_stmts_call_host_future(stmts), waiter_hooks = lc_waiter_hooks_available(stmts = stmts, linked_imports = linked_imports), cell_note = lc_aw_note_available(stmts = stmts, linked_imports = linked_imports))
+    if (marks&mark_await()) != 0 {
+      await_poll_pass(stmts = stmts, host_future = (marks&mark_host_future()) != 0 && lc_stmts_call_host_future(stmts), waiter_hooks = lc_waiter_hooks_available(stmts = stmts, linked_imports = linked_imports), cell_note = lc_aw_note_available(stmts = stmts, linked_imports = linked_imports))
+    }
     rewrite_self_tail_calls(stmts)
     // #944 (ADR-0073 stage C): entry-boundary Error handler -- see
     // wrap_entry_exception_boundary's doc comment. Runs BEFORE the effect
