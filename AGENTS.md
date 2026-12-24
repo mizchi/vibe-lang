@@ -399,9 +399,14 @@ a `let z: Fixed` that recorded `Fixed` was printed as its address. A
 type formal hides an alias of its spelling in the body and the parameters of
 its binder, and a declared
 result or field of the top level is the alias, also when such a body reads it.
-An alias whose expansion spells a type parameter of the program stays as
-written: for an imported `type Fixed = Item`, `Item` would be read as the type
-parameter inside `fn go[Item: Tag]`.
+Where the program also has a type parameter spelled like the declared type an
+alias names, the recorded name is marked as the declared type's
+(`declared_type_mark_prefix`): for an imported `type Fixed = Item`, `Item` would
+be read as the type parameter inside `fn go[Item: Tag]`. A reader that looks a
+declaration up by a recorded name drops the mark with `declared_type_name`.
+The aliases are read by name from the merged program, so an exported alias whose
+name another file also declares is renamed per provider in the grouped merge
+(`colliding_exported_type_alias_names`).
 A struct or enum outranks an alias of its name, as in the checker. An element
 of a tuple records what a `let` of the same value records, its type name for a
 witness and its shape for `==` and interpolation.
@@ -421,6 +426,8 @@ of an open one has no type to file. Pinned by
 `fixtures/eq_formal_alias_name_test.vibe`,
 `fixtures/formal_beside_alias_witness_test.vibe`,
 `fixtures/formal_beside_imported_type/formal_beside_imported_type_test.vibe`,
+`fixtures/formal_beside_imported_type/alias_beside_formal_test.vibe`,
+`fixtures/type_alias_collision_values_test.vibe`,
 `fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/declared_type_outranks_alias_test.vibe`,
 `fixtures/tuple_element_type_test.vibe`,

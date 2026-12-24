@@ -476,6 +476,21 @@ fn shipped_core_default_paths(paths: Array[String], stmts_list: Array[Array[Stmt
 /// including repeated paths and empty files; clone bodies belong to their
 /// importing source's contribution.
 fn build_grouped_merged_stmts_impl(source_groups: Array[(String, Array[(String, String)])], disjoint_offset_spaces: Bool, flat_paths_out: Array[String], flat_bases_out: Array[Int], clone_float_offsets_out: Array[Int], stmt_file_id_out: Array[Int], collect_stmt_ids: Bool, file_fps_out: Array[String], file_counts_out: Array[Int], collect_file_counts: Bool, cfg: TargetCfg, lowering_inputs: Option[CheckedLoweringInputs], checked_error_row: Bool) -> Array[Stmt] with Exception {
+  // #3929 / #4284: an exported type alias that two files publish is renamed per
+  // provider. The gc lane checks the merged program again, and on every lane the
+  // desugar reads its aliases by name.
+  let prev = swap_colliding_type_alias_renames(true)
+  let merged = handle {
+    merge_grouped_stmts(source_groups = source_groups, disjoint_offset_spaces = disjoint_offset_spaces, flat_paths_out = flat_paths_out, flat_bases_out = flat_bases_out, clone_float_offsets_out = clone_float_offsets_out, stmt_file_id_out = stmt_file_id_out, collect_stmt_ids = collect_stmt_ids, file_fps_out = file_fps_out, file_counts_out = file_counts_out, collect_file_counts = collect_file_counts, cfg = cfg, lowering_inputs = lowering_inputs, checked_error_row = checked_error_row)
+  } with { Exception::Throw(message) => {
+    swap_colliding_type_alias_renames(prev)
+    throw(message)
+  } }
+  swap_colliding_type_alias_renames(prev)
+  merged
+}
+
+fn merge_grouped_stmts(source_groups: Array[(String, Array[(String, String)])], disjoint_offset_spaces: Bool, flat_paths_out: Array[String], flat_bases_out: Array[Int], clone_float_offsets_out: Array[Int], stmt_file_id_out: Array[Int], collect_stmt_ids: Bool, file_fps_out: Array[String], file_counts_out: Array[Int], collect_file_counts: Bool, cfg: TargetCfg, lowering_inputs: Option[CheckedLoweringInputs], checked_error_row: Bool) -> Array[Stmt] with Exception {
   let flat_sources = flatten_group_sources(source_groups)
   match lowering_inputs {
     Some(inputs) => CheckedLoweringInputs::validate(inputs, sources = flat_sources, cfg_identity = target_cfg_identity(cfg), checked_error_row = checked_error_row),
@@ -734,20 +749,6 @@ export fn build_grouped_merged_source_configured(_ source_groups: Array[(String,
 }
 
 export fn build_grouped_merged_stmts_gc(_ source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[Stmt] with Env + Exception {
-  // #3929: this merge is checked again as one program, so an exported type
-  // alias two files publish is renamed per provider.
-  let prev = swap_colliding_type_alias_renames(true)
-  let merged = handle {
-    build_grouped_merged_stmts_gc_impl(source_groups, checked_error_row = checked_error_row)
-  } with { Exception::Throw(message) => {
-    swap_colliding_type_alias_renames(prev)
-    throw(message)
-  } }
-  swap_colliding_type_alias_renames(prev)
-  merged
-}
-
-fn build_grouped_merged_stmts_gc_impl(_ source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[Stmt] with Env + Exception {
   build_grouped_merged_stmts_impl(source_groups = source_groups, disjoint_offset_spaces = true, flat_paths_out = array_empty(), flat_bases_out = array_empty(), clone_float_offsets_out = array_empty(), stmt_file_id_out = array_empty(), collect_stmt_ids = false, file_fps_out = [
   ], file_counts_out = [], collect_file_counts = false, cfg = target_cfg_ambient(), lowering_inputs = None, checked_error_row = checked_error_row)
 }

@@ -1,0 +1,100 @@
+// #4284: `Fixed` is an imported alias of `struct Item`, and this file names a
+// type parameter `Item` too. A `Fixed` value was recorded under the alias's own
+// name, so interpolation printed its address, and a type built from it lost its
+// constructor.
+import ./items.vibe {
+  Fixed, Tag, fixed, item
+}
+
+trait Mapb[F[_]] {
+  mapb[A, B](F[A], (A) -> B) -> F[B]
+}
+
+impl Mapb[Array] for Array {
+  mapb[A, B](xs: Array[A], f: (A) -> B) -> Array[B] {
+    Array::map(xs, f = f)
+  }
+}
+
+impl Mapb[Option] for Option {
+  mapb[A, B](xs: Option[A], f: (A) -> B) -> Option[B] {
+    match xs {
+      Some(v) => Some(f(v)),
+      None => None
+    }
+  }
+}
+
+type Row = Array[Fixed]
+
+type Rows[A] = Array[Fixed]
+
+type Within[F[_]] = F[Fixed]
+
+struct Held {
+  one: Fixed
+}
+
+fn made() -> Fixed {
+  item(4)
+}
+
+fn shown(_ z: Fixed) -> String {
+  "\{z}"
+}
+
+fn shown_in(_ xs: Row, _ o: Option[Fixed]) -> String {
+  let first = match o {
+    Some(z) => "\{z}",
+    None => "none"
+  }
+  "\{xs} \{xs[0]} \{first}"
+}
+
+fn beside[Item: Tag](_ x: Item, _ z: Fixed) -> String {
+  let y: Fixed = item(2)
+  "\{tag_of(x)} \{z} \{y} \{fixed(3)}"
+}
+
+fn tag_of[T: Tag](_ x: T) -> Int {
+  T::tag(x)
+}
+
+impl Tag for Float64 {
+  tag(self: Float64) -> Int {
+    300
+  }
+}
+
+fn numbers(_ xs: Rows[Int]) -> Array[Int] {
+  Mapb::mapb(xs, (x: Fixed) -> x.n)
+}
+
+fn numbers_of_row(_ xs: Row) -> Array[Int] {
+  Mapb::mapb(xs, (x: Fixed) -> x.n)
+}
+
+fn numbers_within(_ xs: Within[Option]) -> Option[Int] {
+  Mapb::mapb(xs, (x: Fixed) -> x.n)
+}
+
+test "a value of the alias renders as the struct" {
+  let z: Fixed = item(1)
+  let make: () -> Fixed = () -> item(5)
+  let held = Held::{ one: item(6) }
+  inspect("\{z} \{made()} \{make()} \{held.one}", "Item { n: 1 } Item { n: 4 } Item { n: 5 } Item { n: 6 }")
+  inspect(shown(item(7)), "Item { n: 7 }")
+  inspect(shown_in([item(8)], Some(item(9))), "[Item { n: 8 }] Item { n: 8 } Item { n: 9 }")
+}
+
+test "inside the binder of the type parameter too" {
+  inspect(beside(1.5, item(1)), "300 Item { n: 1 } Item { n: 2 } Item { n: 3 }")
+}
+
+test "a type built from the alias keeps its constructor" {
+  let rows: Rows[Int] = [item(3)]
+  assert_eq(numbers([item(1), item(2)]), [1, 2])
+  assert_eq(numbers_of_row([item(1)]), [1])
+  assert_eq(numbers_within(Some(item(4))), Some(4))
+  assert_eq(Mapb::mapb(rows, (x: Fixed) -> x.n), [3])
+}

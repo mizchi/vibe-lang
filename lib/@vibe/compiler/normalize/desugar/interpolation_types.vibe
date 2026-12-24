@@ -24,6 +24,10 @@ import ./empty_array_inference.vibe {
   arm_binder_var_types
 }
 
+import ./equality_aliases.vibe {
+  declared_type_name
+}
+
 import ./formal_scope.vibe {
   formal_in_scope, is_scalar_type_name
 }
@@ -67,7 +71,8 @@ import ./utilities.vibe {
 /// they are the shapes a `T::to_string` name could plausibly collide with.
 export fn interp_show_target(arg: Expr, derived_only: Bool, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
   match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(tn) => {
+    Some(recorded) => {
+      let tn = declared_type_name(recorded)
       let target = String::concat(tn, "::to_string")
       // `derived_only` (#1398 review, Codex P1) restricts this to renderers
       // THIS PASS generated -- see dtd_derived_renderers. Set at a throw site,
@@ -75,7 +80,7 @@ export fn interp_show_target(arg: Expr, derived_only: Bool, struct_sets: Array[(
       // user wrote it.
       // #2141: an enclosing binder's formal shadows a same-spelled declared
       // type -- its values are NOT that struct, so its renderer must not fire.
-      if !is_scalar_type_name(tn) && !formal_in_scope(tn) && fn_exists(fn_returns = fn_returns, fname = target) && target != Array::get(dtd_show_self_fn, at = 0) && (!derived_only || has_derived_renderer(tn)) {
+      if !is_scalar_type_name(tn) && !formal_in_scope(recorded) && fn_exists(fn_returns = fn_returns, fname = target) && target != Array::get(dtd_show_self_fn, at = 0) && (!derived_only || has_derived_renderer(tn)) {
         target
       } else {
         ""
@@ -106,10 +111,13 @@ export fn interp_missing_show_type(arg: Expr, struct_sets: Array[(String, Array[
     // #2141: an enclosing binder's formal shadows a same-spelled declared
     // type. Its values are erased, not renderless-struct-shaped -- keep the
     // old fallback rendering instead of throwing a false "missing Show".
-    Some(tn) => if !is_scalar_type_name(tn) && !formal_in_scope(tn) && struct_set_has(struct_sets = struct_sets, name = tn) && !fn_exists(fn_returns = fn_returns, fname = String::concat(tn, "::to_string")) {
-      tn
-    } else {
-      ""
+    Some(recorded) => {
+      let tn = declared_type_name(recorded)
+      if !is_scalar_type_name(tn) && !formal_in_scope(recorded) && struct_set_has(struct_sets = struct_sets, name = tn) && !fn_exists(fn_returns = fn_returns, fname = String::concat(tn, "::to_string")) {
+        tn
+      } else {
+        ""
+      }
     },
     None => ""
   }

@@ -1,0 +1,53 @@
+// #4284: two dependencies each export a type alias spelled `Row`, and this file
+// declares a private one. The merged program kept all three under that name, so
+// a value of one was rendered as another's struct (`Count { n: b }`) or printed
+// as its address.
+import ./modules/type_alias_values_a.vibe {
+  count_row, count_shown
+}
+
+import ./modules/type_alias_values_b.vibe {
+  Row as LabelRow, label_row, label_shown
+}
+
+import ./modules/type_alias_values_facade.vibe {
+  CountRow
+}
+
+struct Point {
+  x: Float64
+} derive (Eq, Show)
+
+type Row = Point
+
+struct Held {
+  own: Row;
+  label: LabelRow
+}
+
+fn own_row(_ x: Float64) -> Row {
+  Point::{ x: x }
+}
+
+fn own_shown(_ row: Row) -> String {
+  "\{row}"
+}
+
+test "each provider reads its own alias" {
+  inspect(count_shown(count_row(1)), "Count { n: 1 } Count { n: 1 } Count { n: 1 } true")
+  let label = "Label { text: b, marks: [1] }"
+  assert_eq(label_shown(label_row("b")), "\{label} \{label} \{label} true")
+}
+
+test "a private alias of the importing file" {
+  let row: Row = own_row(1.5)
+  inspect("\{row} \{own_row(2.5)} \{own_shown(row)} \{row == own_row(1.5)}", "Point { x: 1.5 } Point { x: 2.5 } Point { x: 1.5 } true")
+}
+
+test "imported under another name" {
+  let count: CountRow = count_row(3)
+  let label: LabelRow = label_row("c")
+  let held = Held::{ own: own_row(4.5), label: label }
+  inspect("\{count} \{label}", "Count { n: 3 } Label { text: c, marks: [1] }")
+  inspect("\{held.own} \{held.label}", "Point { x: 4.5 } Label { text: c, marks: [1] }")
+}

@@ -17,7 +17,7 @@ import ./formal_scope.vibe {
 }
 
 import ./state.vibe {
-  dtd_bound_formal_names, dtd_eq_type_aliases, dtd_scope_formals
+  declared_type_mark_prefix, dtd_bound_formal_names, dtd_eq_type_aliases, dtd_scope_formals
 }
 
 import ./utilities.vibe {
@@ -71,7 +71,7 @@ export fn eq_subst_ty(ty: TypeExpr, params: Array[String], args: Array[TypeExpr]
 
 fn eq_alias_name_exists(_ name: String) -> Bool {
   let mut i = 0
-  let mut found = false
+  let mut found = String::starts_with(name, prefix = declared_type_mark_prefix)
   while i < Array::length(dtd_eq_type_aliases) {
     if Array::get(dtd_eq_type_aliases, at = i).0 == name {
       found = true
@@ -130,22 +130,36 @@ export fn eq_expand_alias_ty(_ ty: TypeExpr) -> TypeExpr {
 /// and not the alias of the same spelling (`type G[A] = Array[A]` beside
 /// `[G[_]: Pick]`).
 ///
-/// The result is recorded by name and read in the body of any generic, so a
-/// name that some binder uses for a type parameter is the wrong one to write
-/// down. Where only the expansion spells such a name, `t` stays as written: for
-/// `type Fixed = Item` with `struct Item` in another module, `Fixed` is not the
-/// `Item` of `fn go[Item: Tag]`, and `Item` would be taken for it.
+/// The result is recorded by name and read in the body of any generic. Where
+/// only the expansion spells a name that some binder uses for a type parameter,
+/// that name is marked as the declared type's: for `type Fixed = Item` with
+/// `struct Item` in another module, `Fixed` is not the `Item` of
+/// `fn go[Item: Tag]`.
 export fn expand_aliases_beside(t: TypeExpr, formals: Array[String]) -> TypeExpr {
   if eq_ty_mentions_alias(t) {
     let marked = mark_formal_names(t = t, formals = formals)
     let expanded = eq_expand_alias_ty(marked)
-    if ty_spells_type_param(expanded) && !ty_spells_type_param(marked) {
-      t
-    } else {
+    if ty_spells_type_param(marked) {
       rename_type_names(t = expanded, rename = unmark_formal_name)
+    } else {
+      rename_type_names(t = expanded, rename = (n) -> if str_array_contains(arr = dtd_bound_formal_names, val = n) {
+        String::concat(declared_type_mark_prefix, n)
+      } else {
+        unmark_formal_name(n)
+      })
     }
   } else {
     t
+  }
+}
+
+/// The name of the declared type that `n` stands for, without its mark
+/// (`declared_type_mark_prefix`); any other name is itself.
+export fn declared_type_name(_ n: String) -> String {
+  if String::starts_with(n, prefix = declared_type_mark_prefix) {
+    String::substring(n, start = String::length(declared_type_mark_prefix), end = String::length(n))
+  } else {
+    n
   }
 }
 
@@ -198,9 +212,17 @@ fn eq_expand_alias_ty_seen(ty: TypeExpr, seen: Array[String]) -> TypeExpr {
 }
 
 fn eq_expand_alias_app(head: String, args: Array[TypeExpr], fallback: TypeExpr, seen: Array[String]) -> TypeExpr {
+  // A marked name is a declared type, which no alias of its spelling hides.
+  let declared = declared_type_name(head)
   let mut i = 0
-  let mut out = fallback
-  let mut found = false
+  let mut found = declared != head
+  let mut out = if !found {
+    fallback
+  } else if Array::length(args) == 0 {
+    TyName(declared)
+  } else {
+    TyApp(declared, args)
+  }
   while i < Array::length(dtd_eq_type_aliases) {
     let alias = Array::get(dtd_eq_type_aliases, at = i)
     if !found && alias.0 == head && Array::length(alias.1) == Array::length(args) {
