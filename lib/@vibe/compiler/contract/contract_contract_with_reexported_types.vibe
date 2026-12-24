@@ -1,19 +1,19 @@
 // lib/@vibe/compiler/contract/contract.vibe — contract with reexported types.
 
 import @vibe/compiler/core {
-  Expr, ImportItem, Stmt, TypeExpr, is_builtin_type_name, lookup_registry_builtin, resolve_builtin
+  EffectOwner, Expr, ImportItem, Stmt, TypeExpr, is_builtin_type_name, lookup_registry_builtin, resolve_builtin, row_labels_renamed
 }
 
 import @vibe/ast {
-  type_param_arity
+  type_param_arity, type_param_name
 }
 
 import @vibe/compiler/syntax {
-  Token, offset_to_line_col, print_stmt, print_type_expr
+  Token, lex, offset_to_line_col, parse_program, parse_program_with_cfg, print_stmt, print_type_expr
 }
 
 import @vibe/core {
-  array_empty
+  array_empty, sorted_names_of
 }
 
 import ./identity.vibe {
@@ -356,6 +356,9 @@ export fn check_contract_with_reexported_types(decls: Array[(String, String)], o
     }
     tfi = tfi + 1
   }
+  for error in contract_effect_errors(contract_type_defs = contract_type_defs, impl_stmts = impl_stmts) {
+    Array::push(errors, value = error)
+  }
   errors
 }
 
@@ -612,8 +615,8 @@ export fn contract_impl_import_raw_paths(_ stmts: Array[Stmt]) -> Array[String] 
 /// constructors real value bindings in every lane (an enum living only in
 /// the facade left siblings failing with `unknown name: <Ctor>`, and
 /// re-defining it locally compiled into a second identity that trapped at
-/// runtime, #1879). Effects / effectsets stay in the facade: their use
-/// sites resolve through the row machinery, not through value names.
+/// runtime, #1879). Effects / effectsets stay in the facade, and siblings
+/// get copies (`contract_effects_prefix_text`).
 export fn contract_type_family_defs(_ type_defs: Array[Stmt]) -> Array[Stmt] {
   let out = array_empty()
   let mut i = 0
@@ -913,14 +916,41 @@ fn ctm_collect_type_expr_heads(te: TypeExpr, out: Array[String]) -> Unit {
         i = i + 1
       }
     },
-    TyFn(params, ret, _) => {
+    TyFn(params, ret, row) => {
       let mut i = 0
       while i < Array::length(params) {
         ctm_collect_type_expr_heads(te = Array::get(params, at = i), out = out)
         i = i + 1
       }
       ctm_collect_type_expr_heads(te = ret, out = out)
+      match row {
+        Some(text) => ctm_collect_row_names(row = text, out = out),
+        None => ()
+      }
     }
+  }
+}
+
+/// Every name in an effect row's text, for the types it applies its labels to
+/// (`Exception[Token]`). The labels are collected too: a caller asks only
+/// whether a TYPE of that name is known.
+fn ctm_collect_row_names(row: String, out: Array[String]) -> Unit {
+  let n = String::length(row)
+  let mut start = 0
+  let mut i = 0
+  while i <= n {
+    let c = if i < n {
+      String::byte_at(row, at = i)
+    } else {
+      0
+    }
+    if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == ':') {
+      if i > start {
+        Array::push(out, value = row[start: i])
+      }
+      start = i + 1
+    }
+    i = i + 1
   }
 }
 
@@ -1084,48 +1114,289 @@ export fn contract_types_item_names(_ tds: Array[Stmt]) -> Array[String] {
   out
 }
 
-/// #2968: the in-band carrier naming the effects and effectsets a contract
-/// declares, for its sibling implementation files. Those declarations stay in
-/// the facade, which a sibling cannot import (facade -> impl is already an
-/// edge), so without this a sibling's `with Ask` over the contract's
-/// `effect Ask` read as an unknown effect. Same shape as the #2125 deferred
-/// type-name sentinel: a `let` the checker reads, carried in the text so the
-/// isolated worker lane sees it too.
-export let vpkg_contract_effects_prefix: String = "__vpkg_contract_effects_"
+/// #4300: the comment line that opens a contract's effect declarations in its
+/// directory-shared prefix. The declared names follow it, so a file that holds
+/// none of them is recognised without parsing the declarations.
+let ctm_effects_marker: String = "// vibe: contract effects "
 
-/// Placeholder the loader replaces with a per-sibling suffix, so two siblings
-/// of one contract never declare the same private name in a merged program.
-export let vpkg_contract_effects_sibling_slot: String = "SIBLING"
+let ctm_effects_end_marker: String = "// vibe: end contract effects\n"
 
-/// The carrier line for `type_defs` (a contract's classified declarations), or
-/// "" when it declares no effect or effectset. Items are space-separated: an
-/// effect as `Name=Op1,Op2`, an effectset as its bare name.
-export fn contract_effect_names_line(_ type_defs: Array[Stmt]) -> String {
-  let names = array_empty()
-  let mut i = 0
-  while i < Array::length(type_defs) {
-    match Array::get(type_defs, at = i) {
-      // `Name=Op1,Op2`: the operations travel too, so a sibling's row naming
-      // an operation the contract does not declare is still refused.
-      SEffectDef(_, name, _, ops, _) => {
-        let op_names = array_empty()
-        let mut oi = 0
-        while oi < Array::length(ops) {
-          let (op_name, _, _) = Array::get(ops, at = oi)
-          Array::push(op_names, value = op_name)
-          oi = oi + 1
+/// Replaced with a per-file suffix, so two implementation files of one
+/// contract never declare the same private name in a merged program. No
+/// declared name can contain it.
+let ctm_sibling_slot: String = "<file>"
+
+/// #4300: the effects and effectsets among `type_defs` (a contract's
+/// classified declarations) as source text for its implementation files, or
+/// "" when it declares none.
+///
+/// The declarations stay in the facade, which an implementation file cannot
+/// import (facade -> implementation is already an edge). The text is the
+/// declarations themselves, so the file's `perform`s and handlers are checked
+/// against the operations' types. An effect is identified by its name in a
+/// linked program, so the copies and the facade's declaration are one effect.
+///
+/// An operation may name a type the file cannot see, such as an `opaque type`
+/// another file of the package defines. Those names are deferred the way a
+/// types module defers them (#2125); an unknown one is reported once, on the
+/// contract.
+export fn contract_effects_prefix_text(_ type_defs: Array[Stmt]) -> String {
+  let names: Array[String] = []
+  let heads: Array[String] = []
+  let decls: Array[String] = []
+  for td in type_defs {
+    match td {
+      SEffectDef(_, name, tparams, ops, owner) => {
+        Array::push(names, value = name)
+        Array::push(decls, value = print_stmt(SEffectDef(false, name, tparams, ops, owner)))
+        let binders = for param in tparams {
+          type_param_name(param)
         }
-        Array::push(names, value = String::concat(name, String::concat("=", String::join(op_names, sep = ","))))
+        let used: Array[String] = []
+        for op in ops {
+          let (_, params, ret) = op
+          for param in params {
+            ctm_collect_type_expr_heads(te = param, out = used)
+          }
+          ctm_collect_type_expr_heads(te = ret, out = used)
+        }
+        for head in used {
+          if !is_builtin_type_name(head) && !ctm_str_list_has(items = binders, wanted = head) && !ctm_str_list_has(items = heads, wanted = head) {
+            Array::push(heads, value = head)
+          }
+        }
       },
-      SEffectSet(_, name, _) => Array::push(names, value = name),
+      SEffectSet(_, name, members) => {
+        Array::push(names, value = name)
+        Array::push(decls, value = print_stmt(SEffectSet(false, name, members)))
+      },
       _ => ()
     }
-    i = i + 1
   }
   if Array::length(names) == 0 {
     ""
   } else {
-    "let \{vpkg_contract_effects_prefix}\{vpkg_contract_effects_sibling_slot}__: String = \"\{String::join(names, sep = " ")}\"\n"
+    let name_list = String::join(names, sep = " ")
+    let deferred = if Array::length(heads) == 0 {
+      ""
+    } else {
+      "let \{vpkg_deferred_type_names_prefix}\{ctm_sibling_slot}__: String = \"\{name_list} : \{String::join(heads, sep = " ")}\"\n"
+    }
+    "\{ctm_effects_marker}\{name_list}\n\{deferred}\{String::join(decls, sep = "\n")}\n\{ctm_effects_end_marker}"
+  }
+}
+
+/// The names `stmts` declares as an `effect` or `effectset`, and every name its
+/// imports bind.
+fn ctm_own_effect_names(_ stmts: Array[Stmt]) -> Array[String] {
+  let names: Array[String] = []
+  for stmt in stmts {
+    match stmt {
+      SEffectDef(_, name, _, _, _) => Array::push(names, value = name),
+      SEffectSet(_, name, _) => Array::push(names, value = name),
+      SImport(_, items) => for item in items {
+        Array::push(names, value = match item.alias {
+          Some(alias) => alias,
+          None => item.name
+        })
+      },
+      _ => ()
+    }
+  }
+  names
+}
+
+/// #4300: `prefix` (a contract's directory-shared prefix) with its effect
+/// declarations fitted to the implementation file `sibling`: left out when the
+/// file's text holds none of the names, and without those it declares or imports
+/// itself, whose own declaration `check_contract` compares. A declaration that
+/// `cfg_flags` turns off is not one. `ident` is the file's own suffix for a
+/// private name.
+export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: String, cfg_flags: Array[String]) -> String with Exception {
+  if !String::starts_with(prefix, prefix = ctm_effects_marker) {
+    return prefix
+  }
+  let len = String::length(prefix)
+  let end = String::index_of(prefix, needle = ctm_effects_end_marker) + String::length(ctm_effects_end_marker)
+  let block = String::join(String::split(prefix[0: end], sep = ctm_sibling_slot), sep = ident)
+  let rest = prefix[end: len]
+  let names = String::split(prefix[String::length(ctm_effects_marker): String::index_of(prefix, needle = "\n")], sep = " ")
+  let mut mentioned = false
+  for name in names {
+    mentioned = mentioned || String::contains(sibling, needle = name)
+  }
+  if !mentioned {
+    return rest
+  }
+  // A file that does not parse is reported by its own parse, with a position.
+  let own = handle {
+    ctm_own_effect_names(parse_program_with_cfg(lex(sibling), cfg_flags = cfg_flags))
+  } with { Exception::Throw(_) => [] }
+  let mut kept = 0
+  for name in names {
+    if !ctm_str_list_has(items = own, wanted = name) {
+      kept = kept + 1
+    }
+  }
+  let fitted = if kept == 0 {
+    ""
+  } else if kept == Array::length(names) {
+    block
+  } else {
+    let lines: Array[String] = []
+    for stmt in parse_program(lex(block)) {
+      let declared = match stmt {
+        SEffectDef(_, name, _, _, _) => name,
+        SEffectSet(_, name, _) => name,
+        _ => ""
+      }
+      if !ctm_str_list_has(items = own, wanted = declared) {
+        Array::push(lines, value = print_stmt(stmt))
+      }
+    }
+    String::concat(String::join(lines, sep = "\n"), "\n")
+  }
+  String::concat(fitted, rest)
+}
+
+/// The type parameters `from` renamed to `to`, position by position. A name in
+/// `to` that `from` does not bind is a type of the implementation's own, not
+/// the contract's parameter, and is marked as one.
+fn ctm_type_param_renames(from: Array[String], to: Array[String]) -> Array[(String, String)] {
+  let renames: Array[(String, String)] = []
+  for param in to {
+    let name = type_param_name(param)
+    Array::push(renames, value = (name, "type \{name}"))
+  }
+  let mut i = 0
+  while i < Array::length(from) && i < Array::length(to) {
+    Array::push(renames, value = (type_param_name(Array::get(from, at = i)), type_param_name(Array::get(to, at = i))))
+    i = i + 1
+  }
+  renames
+}
+
+/// `te` with its names replaced by `renames`, the last row for a name first,
+/// the labels of each effect row in one order, and `()` as `Unit`, its other
+/// spelling.
+fn ctm_rename_type_params(te: TypeExpr, renames: Array[(String, String)]) -> TypeExpr {
+  let renamed = (name: String) -> {
+    let mut out = name
+    for row in renames {
+      if row.0 == name {
+        out = row.1
+      }
+    }
+    out
+  }
+  match te {
+    TyUnit => TyName("Unit"),
+    TyName(name) => TyName(renamed(name)),
+    TyApp(name, args) => TyApp(renamed(name), for arg in args {
+      ctm_rename_type_params(te = arg, renames = renames)
+    }),
+    TyTuple(items) => TyTuple(for item in items {
+      ctm_rename_type_params(te = item, renames = renames)
+    }),
+    TyFn(params, ret, row) => TyFn(for param in params {
+      ctm_rename_type_params(te = param, renames = renames)
+    }, ctm_rename_type_params(te = ret, renames = renames), match row {
+      Some(_) => Some(String::join(sorted_names_of(row_labels_renamed(row = row, renames = renames)), sep = ", ")),
+      None => None
+    })
+  }
+}
+
+fn ctm_effect_op_text(op: (String, Array[TypeExpr], TypeExpr), renames: Array[(String, String)]) -> String {
+  let (name, params, ret) = op
+  let shown = for param in params {
+    print_type_expr(ctm_rename_type_params(te = param, renames = renames))
+  }
+  let list = if Array::length(shown) == 0 {
+    ""
+  } else {
+    "(\{String::join(shown, sep = ", ")})"
+  }
+  "\{name}\{list} -> \{print_type_expr(ctm_rename_type_params(te = ret, renames = renames))}"
+}
+
+/// The first item of `left` that `right` does not hold, or "".
+fn ctm_first_missing(left: Array[String], right: Array[String]) -> String {
+  let mut missing = ""
+  for item in left {
+    if missing == "" && !ctm_str_list_has(items = right, wanted = item) {
+      missing = item
+    }
+  }
+  missing
+}
+
+/// #4300: an effect or effectset the contract declares and an implementation
+/// file declares again must be the same one. A linked program has one effect
+/// per name, so with two declarations an importer is checked against one and
+/// the implementation against the other. Order does not matter, nor does the
+/// spelling of a type parameter.
+fn contract_effect_errors(contract_type_defs: Array[Stmt], impl_stmts: Array[Stmt]) -> Array[String] {
+  let errors: Array[String] = []
+  for declared in contract_type_defs {
+    let (name, contract_head, contract_items) = match declared {
+      SEffectDef(_, name, tparams, ops, owner) => (name, ctm_effect_head(name = name, tparams = tparams, owner = owner), for op in ops {
+        ctm_effect_op_text(op = op, renames = [])
+      }),
+      SEffectSet(_, name, members) => (name, "effectset \{name}", members),
+      _ => ("", "", [])
+    }
+    for stmt in impl_stmts {
+      let (impl_name, impl_head, impl_items) = match stmt {
+        SEffectDef(_, impl_name, tparams, ops, owner) => {
+          let to = match declared {
+            SEffectDef(_, _, contract_params, _, _) => contract_params,
+            _ => []
+          }
+          let renames = ctm_type_param_renames(from = tparams, to = to)
+          (impl_name, ctm_effect_head(name = impl_name, tparams = if same_type_param_kinds(left = tparams, right = to) {
+            to
+          } else {
+            tparams
+          }, owner = owner), for op in ops {
+            ctm_effect_op_text(op = op, renames = renames)
+          })
+        },
+        SEffectSet(_, impl_name, members) => (impl_name, "effectset \{impl_name}", members),
+        _ => ("", "", [])
+      }
+      if name != "" && impl_name == name {
+        let missing = ctm_first_missing(left = contract_items, right = impl_items)
+        let extra = ctm_first_missing(left = impl_items, right = contract_items)
+        let difference = if contract_head != impl_head {
+          "the contract declares `\{contract_head}` and the implementation `\{impl_head}`"
+        } else if missing != "" && extra != "" {
+          "the contract has `\{missing}` and the implementation `\{extra}`"
+        } else if missing != "" {
+          "the contract has `\{missing}` and the implementation does not"
+        } else if extra != "" {
+          "the implementation has `\{extra}` and the contract does not"
+        } else {
+          ""
+        }
+        if difference != "" {
+          Array::push(errors, value = "`\{name}` is declared differently in an implementation file: \{difference} -- delete the implementation's declaration (the package's files use the contract's) or make the two the same")
+        }
+      }
+    }
+  }
+  errors
+}
+
+fn ctm_effect_head(name: String, tparams: Array[String], owner: EffectOwner) -> String {
+  let keyword = match owner {
+    HostProvided => "extern effect",
+    ProgramHandled => "effect"
+  }
+  if Array::length(tparams) == 0 {
+    "\{keyword} \{name}"
+  } else {
+    "\{keyword} \{name}\{render_type_params(tparams)}"
   }
 }
 

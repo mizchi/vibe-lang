@@ -98,6 +98,15 @@ signature matching expands effectsets on both sides before comparing, so a
 contract written `with AskAll` and an implementation written `with Ask::Get`
 agree when the sets agree (`fixtures/contract_effectset_signature_alias_main.vibe`).
 
+The loader puts the contract's `effect`, `extern effect` and `effectset`
+declarations in the text of each implementation file that names one
+(`contract_effects_prefix_text`, `contract_effects_for_sibling`), so a row
+written with the contract's `effectset` covers its members there, and an
+operation has its types (`fixtures/contract_effect_test.vibe`). A name the file
+declares or imports itself is left out. A declaration in an implementation file
+must equal the contract's, apart from the order of its operations or members
+and the names of its type parameters.
+
 WIT generation expands every exported signature's row and resolves each
 operation to its effect before choosing imports, so an effectset alias or a
 lone qualified operation reaches the effect's interface instead of falling

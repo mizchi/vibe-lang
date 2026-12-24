@@ -67,8 +67,9 @@ import @vibe/compiler/contract {
   collect_impl_type_defs,
   contract_directory_shared_import_prefix_text,
   contract_duplicate_decl_index,
-  contract_effect_names_line,
   contract_effective_decls,
+  contract_effects_for_sibling,
+  contract_effects_prefix_text,
   contract_explicit_sealed_names,
   contract_facade_marker,
   contract_facade_source,
@@ -83,8 +84,6 @@ import @vibe/compiler/contract {
   parse_contract_program,
   parse_contract_program_spans,
   parse_contract_program_spans_opaque_at,
-  vpkg_contract_effects_prefix,
-  vpkg_contract_effects_sibling_slot,
   vpkg_shared_import_marker,
   vpkg_types_contract_of_source,
   vpkg_types_decl_marker
@@ -1698,14 +1697,12 @@ fn vpkg_shared_prefix_of_contract(vpkg_path: String, vpkg_raw: String) -> (Strin
   // a line:col computed here is the line:col in the real contract too.
   let vpkg_decl_pos = contract_type_family_decl_positions(source = vpkg_pin_blanked, stmts = vpkg_extra, stmt_at = vpkg_stmt_at, starts = vpkg_starts)
   let (types_path, types_text) = vpkg_types_module(vpkg_path = vpkg_path, extra = vpkg_extra, opaque_names = vpkg_opaques, decl_pos = vpkg_decl_pos)
-  // #2968: the contract's effect and effectset names, for the unknown-
-  // effect check in this sibling (v5 of this cache carries it, with ops).
-  let (_, vpkg_effect_defs) = classify_contract_stmts(vpkg_extra)
-  let effects_line = contract_effect_names_line(vpkg_effect_defs)
-  let prefix_text = String::concat(effects_line, if types_path == "" {
+  // #4300: the contract's effects come first (v6 of this cache carries the
+  // declarations); `apply_shared_import_prefix` fits them to each sibling.
+  let (_, vpkg_type_defs) = classify_contract_stmts(vpkg_extra)
+  let prefix_text = String::concat(contract_effects_prefix_text(vpkg_type_defs), if types_path == "" {
     shared_text
   } else {
-    let (_, vpkg_type_defs) = classify_contract_stmts(vpkg_extra)
     let types_rel = relative_spelling_from_dir(dir = dir_of_path(vpkg_path), canonical = types_path)
     String::concat(contract_types_module_line(keyword = "import", types_path = types_rel, tds = contract_type_family_defs(vpkg_type_defs)), shared_text)
   })
@@ -1742,7 +1739,7 @@ fn vpkg_directory_shared_import_prefix_fs(_ path: String, cfg: TargetCfg) -> Str
       // types module live under different roots when VIBE_BUILD_CACHE_DIR
       // rebases the caches, so one can survive a clean of the other. A
       // missing file falls through to full regeneration (idempotent write).
-      let cached_hit = if String::starts_with(cached_prefix, prefix = "v5\n") {
+      let cached_hit = if String::starts_with(cached_prefix, prefix = "v6\n") {
         let rest = cached_prefix[3: String::length(cached_prefix)]
         let nl = String::index_of(rest, needle = "\n")
         if nl < 0 {
@@ -1791,14 +1788,14 @@ fn vpkg_directory_shared_import_prefix_fs(_ path: String, cfg: TargetCfg) -> Str
       } else {
         ""
       }
-      if cached_hit != "" || String::starts_with(cached_prefix, prefix = "v5\n\n") {
+      if cached_hit != "" || String::starts_with(cached_prefix, prefix = "v6\n\n") {
         cached_hit
       } else {
         let vpkg_raw = cache_read_source_fs(vpkg_path)
         let (computed_prefix, computed_types_path, computed_types_text) = vpkg_shared_prefix_of_contract(vpkg_path = vpkg_path, vpkg_raw = vpkg_raw)
         let types_path = publish_vpkg_types_module_fs(vpkg_path = vpkg_path, types_path = computed_types_path, text = computed_types_text, cfg = cfg)
         let prefix_text = computed_prefix
-        Fs::write_file(prefix_cache_path, contents = String::concat("v5\n", String::concat(types_path, String::concat("\n", prefix_text))))
+        Fs::write_file(prefix_cache_path, contents = String::concat("v6\n", String::concat(types_path, String::concat("\n", prefix_text))))
         prefix_text
       }
     }
@@ -1981,8 +1978,9 @@ fn sibling_top_level_value_names(_ text: String) -> Array[String] with Exception
 /// was dead. A line whose items are all dropped stays as `import @p {  }`,
 /// keeping the package in the sibling's dependency closure exactly as the
 /// manifest scan (`manifest_directory_shared_import_deps`) reports it.
-/// Only the `import @..` lines are touched; the effects carrier and the
-/// types-module line are not import items a sibling can shadow by value.
+/// Only the `import @..` lines are touched; the types-module line is not an
+/// import item a sibling can shadow by value, and the contract's effects are
+/// fitted before this (`contract_effects_for_sibling`).
 /// A pure function of (prefix, sibling text), so the per-vpkg prefix cache
 /// stays per-vpkg and the downstream caches keyed on the ingested text stay
 /// correct.
@@ -2062,11 +2060,10 @@ fn apply_shared_import_prefix(path: String, pin_blanked: String, prefix: String,
     if prefix == "" {
       pin_blanked
     } else {
-      // #2968: the effect-names carrier is a private `let`; give it this
-      // sibling's own suffix so two siblings never collide in a merge.
-      let slot = String::concat(vpkg_contract_effects_prefix, String::concat(vpkg_contract_effects_sibling_slot, "__"))
-      let sib = String::concat(vpkg_contract_effects_prefix, String::concat(vpkg_sibling_ident(path), "__"))
-      let own_prefix = shared_import_prefix_unshadowed(prefix = String::join(String::split(prefix, sep = slot), sep = sib), sibling = pin_blanked, cfg = cfg)
+      let own_prefix = shared_import_prefix_unshadowed(prefix = contract_effects_for_sibling(prefix = prefix, sibling = pin_blanked, ident = vpkg_sibling_ident(path), cfg_flags = target_cfg_flags(cfg)), sibling = pin_blanked, cfg = cfg)
+      if own_prefix == "" {
+        return pin_blanked
+      }
       // The short head is joined first, so the member's source is copied once.
       // #3656: the block closes with its end marker, so a position counted in
       // the ingested text can be moved back to the file on disk
