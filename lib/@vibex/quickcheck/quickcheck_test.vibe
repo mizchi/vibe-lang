@@ -2,15 +2,14 @@
 
 import .{
   QcResult,
-  Rng,
   check_bool,
   check_int,
   check_int2,
   check_int_array,
   check_nat,
+  check_prop,
   check_string,
   fail_msg,
-  gen_bool,
   gen_int,
   gen_int_array,
   gen_int_range,
@@ -56,80 +55,33 @@ test "rng chained calls" {
 }
 
 test "gen_int_range stays in bounds" {
-  let mut r = rng_new(42)
-  let mut i = 0
-  while i < 100 {
-    let (v, r2) = gen_int_range(rng = r, lo = 10, hi = 20)
-    assert(v >= 10)
-    assert(v <= 20)
-    r = r2
-    i = i + 1
-  }
+  let result = check_prop(name = "range", seed = 42, count = 100, gen = () -> gen_int_range(lo = 10, hi = 20), show = show_int, prop = (v: Int) -> v >= 10 && v <= 20)
+  assert_eq(fail_msg(result), "")
 }
 
 test "gen_int produces values in range" {
-  let mut r = rng_new(99)
-  let mut i = 0
-  while i < 50 {
-    let (v, r2) = gen_int(r)
-    assert(v >= -1000)
-    assert(v <= 1000)
-    r = r2
-    i = i + 1
-  }
+  let result = check_prop(name = "int", seed = 99, count = 20000, gen = gen_int, show = show_int, prop = (v: Int) -> v >= -1000 && v <= 1000)
+  assert_eq(fail_msg(result), "")
 }
 
 test "gen_nat produces non-negative" {
-  let mut r = rng_new(77)
-  let mut i = 0
-  while i < 50 {
-    let (v, r2) = gen_nat(r)
-    assert(v >= 0)
-    assert(v <= 1000)
-    r = r2
-    i = i + 1
-  }
+  let result = check_prop(name = "nat", seed = 77, count = 20000, gen = gen_nat, show = show_int, prop = (v: Int) -> v >= 0 && v <= 1000)
+  assert_eq(fail_msg(result), "")
 }
 
 test "gen_bool produces both values" {
-  let mut r = rng_new(42)
-  let mut got_true = false
-  let mut got_false = false
-  let mut i = 0
-  while i < 50 {
-    let (v, r2) = gen_bool(r)
-    if v {
-      got_true = true
-    } else {
-      got_false = true
-    }
-    r = r2
-    i = i + 1
-  }
-  assert(got_true)
-  assert(got_false)
+  assert(!is_ok(check_bool(name = "true", seed = 42, count = 50, prop = (b) -> b)))
+  assert(!is_ok(check_bool(name = "false", seed = 42, count = 50, prop = (b) -> !b)))
 }
 
 test "gen_string length in bounds" {
-  let mut r = rng_new(42)
-  let mut i = 0
-  while i < 20 {
-    let (s, r2) = gen_string(rng = r, max_len = 10)
-    assert(String::length(s) <= 10)
-    r = r2
-    i = i + 1
-  }
+  let result = check_prop(name = "string", seed = 42, count = 20, gen = () -> gen_string(10), show = (s: String) -> s, prop = (s: String) -> String::length(s) <= 10)
+  assert_eq(fail_msg(result), "")
 }
 
 test "gen_int_array length in bounds" {
-  let mut r = rng_new(42)
-  let mut i = 0
-  while i < 20 {
-    let (arr, r2) = gen_int_array(rng = r, max_len = 8)
-    assert(Array::length(arr) <= 8)
-    r = r2
-    i = i + 1
-  }
+  let result = check_prop(name = "array", seed = 42, count = 20, gen = () -> gen_int_array(8), show = show_int_array, prop = (xs: Array[Int]) -> Array::length(xs) <= 8)
+  assert_eq(fail_msg(result), "")
 }
 
 test "show_int positive" {
@@ -142,6 +94,7 @@ test "show_int zero" {
 
 test "show_int negative" {
   assert(show_int(-7) == "-7")
+  assert(show_int(-4611686018427387903 - 1) == "-4611686018427387904")
 }
 
 test "show_bool" {
