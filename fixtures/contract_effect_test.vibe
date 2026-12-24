@@ -1,0 +1,33 @@
+// #4300: an effect a contract declares has its operations' types in the
+// package's implementation files. Before, a file knew the names alone: a wrong
+// `perform` ran, a labeled call inside a handler arm did not build, and a row
+// written with the contract's `effectset` was refused. The refusals are in
+// lib/@vibe/compiler/tests/contract_effects_test.vibe.
+
+import ./contract_effect_pkg {
+  Draw, Item, Src, Store, bump, draw_twice, find_and_draw, token_id, with_tape
+}
+
+test "a labeled call inside an arm of a contract effect" {
+  let tape: Array[Int] = []
+  inspect(with_tape(tape = tape, body = draw_twice), "23")
+  inspect(tape, "[3, 4]")
+}
+
+test "a generic contract effect" {
+  let mut now = 4
+  let seen = handle {
+    bump()
+  } with { Store::Get => resume(now); Store::Put(v) => {
+    now = v
+    resume(())
+  } }
+  inspect(seen, "5")
+}
+
+test "an effectset, and an operation over another file's opaque type" {
+  let found = handle {
+    find_and_draw()
+  } with { Src::Find(t) => resume(Some(Item::{ n: token_id(t) * 100 })); Draw::Next(hi) => resume(hi) }
+  inspect(found, "701")
+}

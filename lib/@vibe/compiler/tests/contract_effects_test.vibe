@@ -1,0 +1,240 @@
+//# Effects declared in a package contract (#4300)
+//
+// An implementation file knew a contract's effect by name alone, so its
+// `perform`s and handlers were not type-checked: `perform Draw::Next("two")`
+// over `Next(Int) -> Int` passed `vibe check` and returned a string from a
+// function of type `Int`. The loader now gives the file the declarations.
+// What runs is in fixtures/contract_effect_test.vibe.
+
+//# Imports
+
+import @vibe/cli/support {
+  check_linked_file
+}
+
+import @vibe/compiler/contract {
+  contract_effects_for_sibling, contract_effects_prefix_text
+}
+
+import @vibe/compiler/entry/source_compile/wasi_only {
+  compile_file_wasi_only
+}
+
+import @vibe/compiler/syntax {
+  lex, parse_program
+}
+
+//# Functions
+
+let draw_contract: String = "effect Draw {\n  Next(Int) -> Int\n}\n\nfn gen() -> Int with Draw\nfn on(_ body: () -> Int with Draw) -> Int\n"
+
+let on_source: String = "export fn on(_ body: () -> Int with Draw) -> Int {\n  handle { body() } with { Draw::Next(hi) => resume(hi) }\n}\n"
+
+let gen_source: String = "export fn gen() -> Int with Draw {\n  perform Draw::Next(2)\n}\n"
+
+/// Writes `files` to `dir` and answers what `vibe check` reports for the last
+/// one, with `dir` left out, or "" when it is clean.
+fn check_files(dir: String, files: Array[(String, String)]) -> String with Env + Fs {
+  let root = "/tmp/vibe_contract_effects_4300/\{dir}/"
+  Fs::mkdir_p(root)
+  let mut entry = ""
+  for file in files {
+    let (name, text) = file
+    entry = String::concat(root, name)
+    Fs::write_file(entry, contents = text)
+  }
+  let report = handle {
+    let _ = check_linked_file(entry, checked_error_row = false)
+    ""
+  } with { Exception::Throw(m) => m }
+  String::join(String::split(report, sep = root), sep = "")
+}
+
+/// The report for a package whose contract is `contract` and whose one
+/// implementation file is `source`, asked of a file that imports the package.
+fn check_package(dir: String, contract: String, source: String) -> String with Env + Fs {
+  check_files(dir = dir, files = [
+    ("index.vpkg", contract),
+    ("impl.vibe", source),
+    ("use_test.vibe", "import . { gen, on }\n\ntest \"t\" {\n  assert_eq(on(gen), 5)\n}\n")
+  ])
+}
+
+/// The contract violation for a contract that declares `contract_effect` over
+/// an implementation file that declares `impl_effect`.
+fn violation(dir: String, contract_effect: String, impl_effect: String) -> String with Env + Fs {
+  let report = check_files(dir = dir, files = [
+    ("impl.vibe", "export \{impl_effect}\n\nexport fn one() -> Int {\n  1\n}\n"),
+    ("index.vpkg", "\{contract_effect}\n\nfn one() -> Int\n")
+  ])
+  String::join(String::split(report, sep = "index.vpkg: contract violation: `E` is declared differently in an implementation file: "), sep = "")
+}
+
+fn effects_text(_ contract: String) -> String with Exception {
+  contract_effects_prefix_text(parse_program(lex(contract)))
+}
+
+fn fitted(contract: String, sibling: String) -> String with Exception {
+  contract_effects_for_sibling(prefix = String::concat(effects_text(contract), "import @a/b { c }\n"), sibling = sibling, ident = "me")
+}
+
+//# Refused in an implementation file
+
+let edit: String = " -- delete the implementation's declaration (the package's files use the contract's) or make the two the same"
+
+test "the argument of `perform`" {
+  let source = String::concat("export fn gen() -> Int with Draw {\n  perform Draw::Next(\"two\")\n}\n", on_source)
+  let message = "impl.vibe: line 2:11: perform argument type mismatch for Draw::Next: expected Int, got String"
+  assert_eq(check_package(dir = "arg", contract = draw_contract, source = source), message)
+}
+
+test "the result of `perform`" {
+  let source = String::concat("export fn gen() -> Int with Draw {\n  let s: String = perform Draw::Next(2)\n  1\n}\n", on_source)
+  assert_eq(check_package(dir = "result", contract = draw_contract, source = source), "impl.vibe: line 2:19: binding type mismatch for a local let: expected String, got Int")
+}
+
+test "the value a handler arm resumes with" {
+  let source = String::concat(gen_source, "export fn on(_ body: () -> Int with Draw) -> Int {\n  handle { body() } with { Draw::Next(hi) => resume(\"str\") }\n}\n")
+  assert_eq(check_package(dir = "resume", contract = draw_contract, source = source), "impl.vibe: line 5:53-58: resume value type mismatch: expected Int, got String")
+}
+
+test "a binding inside a handler arm" {
+  let source = String::concat(gen_source, "export fn on(_ body: () -> Int with Draw) -> Int {\n  handle { body() } with { Draw::Next(hi) => {\n    let z: Int = \"str\"\n    resume(z)\n  } }\n}\n")
+  assert_eq(check_package(dir = "arm", contract = draw_contract, source = source), "impl.vibe: line 6:18-23: binding type mismatch for a local let: expected Int, got String")
+}
+
+test "a test file beside the contract is held to the same types" {
+  let report = check_files(dir = "companion", files = [
+    ("index.vpkg", draw_contract),
+    ("impl.vibe", String::concat(gen_source, on_source)),
+    ("impl_test.vibe", "import . { gen }\n\ntest \"t\" {\n  assert_eq(handle { gen() } with { Draw::Next(_) => resume(\"str\") }, 5)\n}\n")
+  ])
+  assert_eq(report, "impl_test.vibe: line 4:61-66: resume value type mismatch: expected Int, got String")
+}
+
+test "the host function of an `extern effect`" {
+  let report = check_files(dir = "extern", files = [
+    ("index.vpkg", "extern effect Kv {\n  get(String) -> String\n}\n\nfn read() -> String with Kv\n"),
+    ("impl.vibe", "export fn read() -> String with Kv {\n  Kv::get(1)\n}\n")
+  ])
+  assert_eq(report, "impl.vibe: line 2:11-12: argument type mismatch for Kv::get: expected String, got Int")
+}
+
+//# Accepted
+
+test "an implementation file may use, declare again, or import a contract's effect" {
+  let declared = "export effect Draw {\n  Next(Int) -> Int\n}\n"
+  let source = String::concat(gen_source, on_source)
+  assert_eq(check_package(dir = "plain", contract = draw_contract, source = source), "")
+  assert_eq(check_package(dir = "again", contract = draw_contract, source = String::concat(declared, source)), "")
+  let imports = [
+    "import ./eff.vibe { Draw }\n",
+    "import ./eff.vibe { effect Draw }\n"
+  ]
+  for line in imports {
+    let report = check_files(dir = "imported", files = [
+      ("index.vpkg", draw_contract),
+      ("eff.vibe", declared),
+      ("impl.vibe", String::concat(line, source))
+    ])
+    assert_eq(report, "")
+  }
+}
+
+test "the whole-program compile takes a contract's effect" {
+  let root = "/tmp/vibe_contract_effects_4300/merge"
+  Fs::mkdir_p(root)
+  Fs::write_file("\{root}/index.vpkg", contents = String::concat(draw_contract, "fn entry() -> Int\n"))
+  Fs::write_file("\{root}/gen.vibe", contents = gen_source)
+  Fs::write_file("\{root}/impl.vibe", contents = String::concat("import ./gen.vibe { gen }\n\n", String::concat(on_source, "export fn entry() -> Int {\n  on(gen)\n}\n")))
+  assert(Bytes::length(compile_file_wasi_only(entry_path = "\{root}/index.vpkg", entry_name = "entry", checked_error_row = false)) > 0)
+}
+
+//# A declaration that differs from the contract's
+
+test "an operation with another type" {
+  assert_eq(violation(dir = "v_type", contract_effect = "effect E {\n  Next(Int) -> String\n}", impl_effect = "effect E {\n  Next(Int) -> Int\n}"), "the contract has `Next(Int) -> String` and the implementation `Next(Int) -> Int`\{edit}")
+}
+
+test "an operation only one of the two has" {
+  let one = "effect E {\n  A -> Int\n}"
+  let two = "effect E {\n  A -> Int;\n  B(Int, String) -> Unit\n}"
+  assert_eq(violation(dir = "v_missing", contract_effect = two, impl_effect = one), "the contract has `B(Int, String) -> Unit` and the implementation does not\{edit}")
+  assert_eq(violation(dir = "v_extra", contract_effect = one, impl_effect = two), "the implementation has `B(Int, String) -> Unit` and the contract does not\{edit}")
+  assert_eq(violation(dir = "v_none", contract_effect = one, impl_effect = "effect E {\n  C -> Int\n}"), "the contract has `A -> Int` and the implementation `C -> Int`\{edit}")
+}
+
+test "another kind of effect" {
+  assert_eq(violation(dir = "v_params", contract_effect = "effect E[S] {\n  A -> Int\n}", impl_effect = "effect E {\n  A -> Int\n}"), "the contract declares `effect E[S]` and the implementation `effect E`\{edit}")
+  assert_eq(violation(dir = "v_extern", contract_effect = "extern effect E {\n  a(Int) -> Int\n}", impl_effect = "effect E {\n  a(Int) -> Int\n}"), "the contract declares `extern effect E` and the implementation `effect E`\{edit}")
+}
+
+test "an effectset with other members" {
+  let ops = "effect Ask {\n  Get -> Int;\n  Put(Int) -> Unit\n}\n"
+  let report = check_files(dir = "v_set", files = [
+    ("impl.vibe", "effectset E = { Ask::Get }\n\nexport fn one() -> Int {\n  1\n}\n"),
+    ("index.vpkg", String::concat(ops, "effectset E = { Ask::Get, Ask::Put }\n\nfn one() -> Int\n"))
+  ])
+  assert_eq(report, "index.vpkg: contract violation: `E` is declared differently in an implementation file: the contract has `Ask::Put` and the implementation does not\{edit}")
+}
+
+test "order and the name of a type parameter make no difference" {
+  let contract_effect = "effect E[S] {\n  Get -> S;\n  Put(Array[S], (S) -> Int) -> Unit\n}"
+  let impl_effect = "effect E[T] {\n  Put(Array[T], (T) -> Int) -> Unit;\n  Get -> T\n}"
+  assert_eq(violation(dir = "v_same", contract_effect = contract_effect, impl_effect = impl_effect), "")
+}
+
+//# The text an implementation file gets
+
+let two_effects: String = "effect Ask {\n  Get -> Token\n}\neffect Log {\n  Emit(String) -> Unit\n}\neffectset Both = { Ask::Get, Log::Emit }\n"
+
+test "the contract's effects as source text" {
+  inspect(effects_text("fn f() -> Int { 1 }"), "")
+  let text = "// vibe: contract effects Ask Log Both\nlet __vpkg_deferred_type_names_SIBLING__: String = \"Ask Log Both : Token\"\neffect Ask {\n  Get -> Token\n}\neffect Log {\n  Emit(String) -> Unit\n}\neffectset Both = { Ask::Get, Log::Emit }\n// vibe: end contract effects\n"
+  assert_eq(effects_text(two_effects), text)
+  // A type parameter is not a name to defer.
+  assert(!String::contains(effects_text("effect S[A] {\n  Get -> Array[A]\n}\n"), needle = "deferred"))
+}
+
+test "a file that names no contract effect gets none" {
+  let imports = "import @a/b { c }\n"
+  assert_eq(fitted(contract = two_effects, sibling = "fn f() -> Int { 1 }"), imports)
+  let no_effects = "import ./types.vibe { struct Item }\nimport @a/b { c }\n"
+  assert_eq(contract_effects_for_sibling(prefix = no_effects, sibling = "Ask", ident = "me"), no_effects)
+}
+
+test "a file gets every contract effect but its own" {
+  let all = String::concat(String::join(String::split(effects_text(two_effects), sep = "SIBLING"), sep = "me"), "import @a/b { c }\n")
+  let whole = [
+    "fn f() -> Int with Ask { 1 }",
+    // Neither a comment nor a string nor a nested block declares an effect.
+    "// effect Ask {}\nlet s = \"effect Ask {}\"\nfn f() -> Int { effect Ask }",
+    // These imports bind `m.Ask`, `E::Ask`, `Other` and `@ask`.
+    "import ./x.vibe as m only { Ask }\nimport ./y.vibe { E::Ask }\nimport ./z.vibe { Ask as Other }\nimport ./w @ask\nfn f() -> Int { Ask }",
+    // Does not lex; its own parse reports it.
+    "effect Ask { \""
+  ]
+  for sibling in whole {
+    assert_eq(fitted(contract = two_effects, sibling = sibling), all)
+  }
+  let without_ask = "let __vpkg_deferred_type_names_me__: String = \"Ask Log Both : Token\"\neffect Log {\n  Emit(String) -> Unit\n}\neffectset Both = { Ask::Get, Log::Emit }\nimport @a/b { c }\n"
+  let own = [
+    "effect Ask {\n  Get -> Token\n}",
+    "export effect Ask {\n  Get -> Token\n}",
+    "extern effect Ask {\n  get() -> Token\n}",
+    "effectset Ask = { Log }",
+    "fn f() -> Int { 1 }\neffect Ask {\n  Get -> Token\n}",
+    "import ./x.vibe { Ask }",
+    "import ./x.vibe { Ask }\nfn f() -> Int { 1 }",
+    "import ./x.vibe { E::Log, Ask, }",
+    "import ./x.vibe { a }\neffect Ask {\n  Get -> Token\n}",
+    "import ./x.vibe @x\nimport ./y.vibe { Ask }",
+    "import ./x.vibe { a, effect Ask, b }",
+    "import ./x.vibe { Other as Ask }",
+    "import @p/q { E::f as Ask }"
+  ]
+  for sibling in own {
+    assert_eq(fitted(contract = two_effects, sibling = sibling), without_ask)
+  }
+  assert_eq(fitted(contract = two_effects, sibling = "import ./x.vibe { Ask, Log, Both }"), "import @a/b { c }\n")
+}
