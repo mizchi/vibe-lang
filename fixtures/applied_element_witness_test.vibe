@@ -1,0 +1,133 @@
+// The witness of a `[T: Eq]` for a value of an applied generic type, read off
+// an array, a field, a tuple or a call. The type arguments decide how the
+// field is compared: without them two equal `Cell[Array[Int]]` differ, because
+// their arrays are two objects.
+struct Item {
+  n: Int
+} derive (Eq)
+
+struct Cell[A] {
+  v: A
+} derive (Eq)
+
+type IntsCell = Cell[Array[Int]]
+
+type ItemCell = Cell[Item]
+
+struct Holder {
+  one: IntsCell;
+  other: Cell[Array[Int]];
+  item: ItemCell;
+  float: Cell[Float64]
+}
+
+trait Same {
+  same_as(Self, Self) -> Bool
+}
+
+impl [A: Eq] Same for Cell[A] {
+  same_as(a: Cell[A], b: Cell[A]) -> Bool {
+    a.v == b.v
+  }
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn first_two[T: Eq](_ xs: Array[T]) -> Bool {
+  xs[0] == xs[1]
+}
+
+fn alike[T: Same](_ xs: Array[T]) -> Bool {
+  T::same_as(xs[0], xs[1])
+}
+
+fn ints(_ n: Int) -> IntsCell {
+  Cell::{ v: [1, n] }
+}
+
+fn items(_ n: Int) -> ItemCell {
+  Cell::{ v: Item::{ n: n } }
+}
+
+fn floats(_ n: Int) -> Cell[Float64] {
+  if n == 5 {
+    Cell::{ v: 5.5 }
+  } else {
+    Cell::{ v: 6.5 }
+  }
+}
+
+fn aliased(_ xs: Array[IntsCell]) -> Array[Bool] {
+  [first_two(xs), same(xs[0], xs[1])]
+}
+
+fn written(_ xs: Array[Cell[Array[Int]]]) -> Array[Bool] {
+  [first_two(xs), same(xs[0], xs[1])]
+}
+
+fn of_items(_ xs: Array[ItemCell]) -> Array[Bool] {
+  [first_two(xs), same(xs[0], xs[1]), alike(xs)]
+}
+
+fn of_fields(_ h: Holder, _ n: Int) -> Array[Bool] {
+  [
+    same(h.one, h.other),
+    first_two([h.one, h.other]),
+    same(h.item, items(n)),
+    same(h.float, floats(n))
+  ]
+}
+
+fn of_floats(_ a: Int, _ b: Int) -> Array[Bool] {
+  let xs = [floats(a), floats(b)]
+  [first_two(xs), same(xs[0], xs[1]), same(xs[0], floats(b))]
+}
+
+fn of_tuple(_ t: (IntsCell, Cell[Array[Int]])) -> Array[Bool] {
+  let (x, y) = t
+  [same(t.0, t.1), same(x, y), first_two([x, y])]
+}
+
+fn of_calls(_ a: Int, _ b: Int) -> Array[Bool] {
+  let xs = [ints(a), ints(b)]
+  [first_two(xs), first_two([ints(a), ints(b)]), same(xs[0], ints(b))]
+}
+
+fn in_a_loop(_ xs: Array[IntsCell], _ y: IntsCell) -> Array[Bool] {
+  for x in xs {
+    same(x, y)
+  }
+}
+
+test "elements of an array" {
+  inspect(aliased([ints(5), ints(5)]), content = "[true, true]")
+  inspect(aliased([ints(5), ints(6)]), content = "[false, false]")
+  inspect(written([ints(5), ints(5)]), content = "[true, true]")
+  inspect(written([ints(5), ints(6)]), content = "[false, false]")
+  inspect(of_items([items(5), items(5)]), content = "[true, true, true]")
+  inspect(of_items([items(5), items(6)]), content = "[false, false, false]")
+  inspect(of_floats(5, 5), content = "[true, true, true]")
+  inspect(of_floats(5, 6), content = "[false, false, false]")
+  inspect(in_a_loop([ints(5), ints(6)], ints(5)), content = "[true, false]")
+}
+
+test "fields, parts of a tuple and results of a call" {
+  inspect(of_fields(Holder::{
+    one: ints(5),
+    other: ints(5),
+    item: items(5),
+    float: floats(5)
+  }, 5), content = "[true, true, true, true]")
+  inspect(of_fields(Holder::{
+    one: ints(5),
+    other: ints(6),
+    item: items(5),
+    float: floats(5)
+  }, 6), content = "[false, false, false, false]")
+  inspect(of_tuple((ints(5), ints(5))), content = "[true, true, true]")
+  inspect(of_tuple((ints(5), ints(6))), content = "[false, false, false]")
+  inspect(of_calls(5, 5), content = "[true, true, true]")
+  inspect(of_calls(5, 6), content = "[false, false, false]")
+}

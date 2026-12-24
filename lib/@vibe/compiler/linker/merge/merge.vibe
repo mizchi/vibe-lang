@@ -46,6 +46,7 @@ import @vibe/compiler/core {
   merged_trait_origin_marker,
   namespace_entry_import_shadows,
   namespace_private_value_stmts_after_renames,
+  namespace_rename_original,
   namespace_rename_originals_reset,
   refuse_linked_impl_overlaps,
   rename_exported_type_alias_stmts,
@@ -587,7 +588,47 @@ fn merge_grouped_stmts(source_groups: Array[(String, Array[(String, String)])], 
   }
   refuse_linked_impl_overlaps(merged = merged, units = units)
   refuse_shared_extern_effect_names(merged = merged, units = units, sources = flat_sources)
+  if Array::length(units) > 0 {
+    restore_entry_companion_names(merged = merged, entry = Array::get(units, at = Array::length(units) - 1))
+  } else {
+    ()
+  }
   merged
+}
+
+/// A function that the entry declares on an imported alias (`fn Row::api`) is
+/// looked up and exported by the name it is written with, so the entry takes
+/// back the names that the alias's rename changed.
+fn restore_entry_companion_names(merged: Array[Stmt], entry: LinkedUnit) -> Unit {
+  let renames: Array[(String, String)] = []
+  let stmts: Array[Stmt] = []
+  let mut k = entry.start
+  while k < entry.end {
+    let stmt = Array::get(merged, at = k)
+    Array::push(stmts, value = stmt)
+    let name = match stmt {
+      SLet(_, _, n, _, _) => n,
+      SFnDecl(_, n, _, _, _) => n,
+      _ => ""
+    }
+    let written = namespace_rename_original(name)
+    if written != name {
+      Array::push(renames, value = (name, written))
+    } else {
+      ()
+    }
+    k = k + 1
+  }
+  if Array::length(renames) > 0 {
+    let restored = apply_export_renames_stmts(stmts = stmts, renames = renames)
+    let mut i = 0
+    while i < Array::length(restored) {
+      Array::set(merged, at = entry.start + i, value = Array::get(restored, at = i))
+      i = i + 1
+    }
+  } else {
+    ()
+  }
 }
 
 /// ADR-0124 (#4082): a program binds one host provider per `extern effect`

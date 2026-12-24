@@ -25,7 +25,7 @@ import @vibe/core {
 }
 
 import ./argument_types.vibe {
-  infer_arg_type_name
+  infer_arg_witness_type
 }
 
 import ./binding_shape_inference.vibe {
@@ -49,7 +49,7 @@ import ./callable_names.vibe {
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_expand_alias_ty, ty_name_is_ambiguous
+  declared_type_name, eq_expand_alias_ty, expand_recorded_type, ty_name_is_ambiguous
 }
 
 import ./equality_shape_queries.vibe {
@@ -208,10 +208,7 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
       },
       EIdent(name, _) => match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = name) {
         Some(key) => impl_target_from_key(key),
-        None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(head) => Some(TyName(head)),
-          None => None
-        }
+        None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       },
       ECall(EIdent("Some", _), args, _, _) => if Array::length(args) == 1 {
         match infer_impl_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
@@ -229,18 +226,12 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
             Some(key) => impl_target_from_key(key),
             None => match read_element_target(name = name, args = args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
               Some(target) => Some(target),
-              None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-                Some(head) => Some(TyName(head)),
-                None => None
-              }
+              None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
             }
           }
         }
       },
-      _ => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-        Some(head) => Some(TyName(head)),
-        None => None
-      }
+      _ => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     }
   }
 }
@@ -250,16 +241,26 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
 /// `items` returns an array of a declared type that a type parameter hides here.
 fn read_element_target(name: String, args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   if (name == "Array::get" || name == "__index") && Array::length(args) == 2 {
-    match infer_impl_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(TyApp("Array", elems)) => if Array::length(elems) == 1 && !ty_name_is_ambiguous(Array::get(elems, at = 0)) {
+    array_element_target(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  } else {
+    None
+  }
+}
+
+/// The type of the elements of the array `arg`, with its arguments: a witness
+/// built for the bare `Cell` of a `Cell[Array[Int]]` compares its field by
+/// identity.
+export fn array_element_target(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match infer_impl_target_expr(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(target) => match expand_recorded_type(target) {
+      TyApp("Array", elems) => if Array::length(elems) == 1 && !ty_name_is_ambiguous(Array::get(elems, at = 0)) {
         Some(Array::get(elems, at = 0))
       } else {
         None
       },
       _ => None
-    }
-  } else {
-    None
+    },
+    None => None
   }
 }
 

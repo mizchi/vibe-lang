@@ -414,11 +414,17 @@ operand is asked. Neither prefix can be written in a program: a type
 declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
 An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
+Its witness is chosen by the type with its arguments (`array_element_target`,
+`infer_arg_witness_type`): the `Eq` witness of a bare `Cell` compares the field
+of two equal `Cell[Array[Int]]` by identity.
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
 (`colliding_exported_type_alias_names`). A function declared on it
 (`fn Row::tag`) is renamed with it, in whichever file declares it
 (`alias_companions`), so a file that imports `Row::tag` and not `Row` follows.
+The entry's own ones take back the names they are written with
+(`restore_entry_companion_names`): `--entry Row::tag` and the module's exports
+look them up by those.
 A struct or enum outranks an alias of its name, as in the checker. An element
 of a tuple records what a `let` of the same value records, its type name for a
 witness and its shape for `==` and interpolation.
@@ -441,10 +447,13 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/alias_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_reads_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
 `fixtures/async_for_alias_beside_formal_test.vibe`,
 `fixtures/applied_element_type_test.vibe`,
+`fixtures/applied_element_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,
 `fixtures/type_alias_collision_companion_test.vibe`,
+`lib/@vibe/compiler/tests/entry_alias_companion_test.vibe`,
 `fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/declared_type_outranks_alias_test.vibe`,
 `fixtures/tuple_element_type_test.vibe`,

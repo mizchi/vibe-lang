@@ -799,19 +799,29 @@ fn applied_payload_rows_into(rows: Array[(String, String)], name: String, ctor: 
     0
   }
   if at < Array::length(payloads) {
-    let payload = Array::get(payloads, at = at)
-    let recorded = declared_row_type(payload)
-    match recorded {
-      TyApp(head, _) => if String::starts_with(ty_to_eq_shape(payload), prefix = "{g:") && !ty_contains_eq_unknown(payload) && !ty_name_is_ambiguous(recorded) {
+    match applied_generic_type(Array::get(payloads, at = at)) {
+      Some((head, target)) => {
         Array::push(rows, value = (name, head))
-        Array::push(rows, value = (impl_target_var_key(name), impl_target_key(recorded)))
-      } else {
-        ()
+        Array::push(rows, value = (impl_target_var_key(name), target))
       },
-      _ => ()
+      None => ()
     }
   } else {
     ()
+  }
+}
+
+/// The type name and the witness target of `t`, read off a recorded shape, where
+/// it is a complete application of a declared generic type.
+fn applied_generic_type(_ t: TypeExpr) -> Option[(String, String)] {
+  let recorded = declared_row_type(t)
+  match recorded {
+    TyApp(head, _) => if String::starts_with(ty_to_eq_shape(t), prefix = "{g:") && !ty_contains_eq_unknown(t) && !ty_name_is_ambiguous(recorded) {
+      Some((head, impl_target_key(recorded)))
+    } else {
+      None
+    },
+    _ => None
   }
 }
 
@@ -891,6 +901,10 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
                     None => ()
                   }
                   Array::push(rows, value = (shape_key(ev), ety))
+                  match applied_generic_type(shape_to_eq_ty(ety)) {
+                    Some((_, target)) => Array::push(rows, value = (impl_target_var_key(ev), target)),
+                    None => ()
+                  }
                 } else {
                   Array::push(rows, value = (ev, ety))
                 }

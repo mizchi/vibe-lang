@@ -56,7 +56,7 @@ import ./method_witnesses.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty
+  eq_expand_alias_ty, mark_declared_names
 }
 
 import ./formal_scope.vibe {
@@ -120,6 +120,7 @@ import ./utilities.vibe {
 }
 
 import ./witness_targets.vibe {
+  array_element_target,
   dtd_builtin_witness,
   dtd_eq_was_injected,
   dtd_scalar_eq_witness,
@@ -230,7 +231,10 @@ fn method_witness_slot_closure(slots: Array[(String, String)], arity: Int, field
 }
 
 fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], arg_expr: Option[Expr]) -> Option[Expr] with Exception {
-  let actual_target = if eq_ty_has_formal(raw_target) {
+  // The expansion drops the marks that tell a declared type from a type
+  // parameter of its name, so the parameters are looked for in `raw_target`.
+  let names_formal = eq_ty_has_formal(raw_target)
+  let actual_target = if names_formal {
     raw_target
   } else {
     eq_expand_alias_ty(raw_target)
@@ -298,7 +302,7 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
         }
         let injected_eq_scalar = dtd_eq_was_injected() && trait_ref_name(trait_name) == dtd_eq_witness_trait() && (dtd_scalar_eq_witness(cname = cname, m = m) is Some)
         let specialized_generic_eq = match actual_target {
-          TyApp(ghead, gargs) => if trait_ref_name(trait_name) == dtd_eq_witness_trait() && m == "equals" && Array::length(gargs) > 0 && str_array_contains(arr = dtd_eq_derived_generic, val = ghead) && !eq_ty_has_formal(actual_target) {
+          TyApp(ghead, gargs) => if trait_ref_name(trait_name) == dtd_eq_witness_trait() && m == "equals" && Array::length(gargs) > 0 && str_array_contains(arr = dtd_eq_derived_generic, val = ghead) && !names_formal {
             // #3008: see `dtd_eq_derived_generic`. The closure body is exactly
             // what a direct `a == b` at this type lowers to.
             let gparams: Array[(String, Option[TypeExpr])] = [
@@ -408,7 +412,11 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
                       }
                     }
                     match nested_target {
-                      Some(target) => match build_concrete_dict_for_target(raw_target = target, trait_name = btrait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = None) {
+                      Some(target) => match build_concrete_dict_for_target(raw_target = if names_formal {
+                        target
+                      } else {
+                        mark_declared_names(target)
+                      }, trait_name = btrait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = None) {
                         Some(sd) => Array::push(callargs, value = sd),
                         None => {
                           subok = false
@@ -872,8 +880,10 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
       } else {
         infer_arg_type_name(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
-      let actual = if is_constructor_recv || is_elem_recv {
+      let actual = if is_constructor_recv {
         None
+      } else if is_elem_recv {
+        array_element_target(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       } else {
         infer_impl_target_expr(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
@@ -903,16 +913,21 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
           } else {
             trait_name
           }
-          let target = if is_elem_recv || is_constructor_recv {
-            // The receiver carries `Array[T]`, but this witness is for T.
-            // A constructor receiver similarly carries `F[A]`, while its
-            // witness target is the constructor F rather than F[A].
+          let target = if is_constructor_recv {
+            // The receiver carries `F[A]`, while its witness target is the
+            // constructor F rather than F[A].
             TyName(nm)
           } else match actual {
             Some(inferred) => inferred,
             None => TyName(nm)
           }
-          match dict_for_call_target(target = target, nm = nm, trait_name = resolved_trait, callee_type_params = callee_type_params, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens, arg_expr = Some(recv_arg)) {
+          // The value the witness is for: an element of an `Array[T]` receiver.
+          let witnessed_value = if is_elem_recv {
+            first_array_elem(recv_arg)
+          } else {
+            Some(recv_arg)
+          }
+          match dict_for_call_target(target = target, nm = nm, trait_name = resolved_trait, callee_type_params = callee_type_params, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens, arg_expr = witnessed_value) {
             Some(dict) => Array::push(dicts, value = dict),
             None => {
               ok = false

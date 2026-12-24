@@ -1684,26 +1684,32 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
               // types only, and only when no top-level fn of the bare name exists
               // — a lexically visible `length` keeps normal call semantics). The
               // checker applies the same rule, so typing and codegen agree.
-              let name = if String::index_of(name_ctor, needle = "::") < 0 && !fn_exists(fn_returns = fn_returns, fname = name_ctor) && Array::length(args) >= 1 {
+              let as_recv_method = if String::index_of(name_ctor, needle = "::") < 0 && !fn_exists(fn_returns = fn_returns, fname = name_ctor) && Array::length(args) >= 1 {
                 match infer_arg_type_name(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
                   Some(recorded) => {
                     let tn = declared_type_name(recorded)
                     let qual = dtd_program_fn_name(fn_returns = fn_returns, qual = String::concat(tn, String::concat("::", name_ctor)))
                     if struct_set_has(struct_sets = struct_sets, name = tn) && fn_exists(fn_returns = fn_returns, fname = qual) {
-                      qual
+                      Some((recorded, qual))
                     } else {
-                      name_ctor
+                      None
                     }
                   },
-                  None => name_ctor
+                  None => None
                 }
               } else {
-                name_ctor
+                None
               }
-              let name_parts = if name == name0 {
-                name0_parts
-              } else {
-                split_qualified(name)
+              // The head that a dictionary is looked up by keeps the mark of a
+              // declared type: `weigh(c)` on a `Counter` is not the `Counter`
+              // of `[Counter: Weigh]`.
+              let (name, name_parts) = match as_recv_method {
+                Some((recorded, qual)) => (qual, Some((recorded, name_ctor))),
+                None => (name_ctor, if name_ctor == name0 {
+                  name0_parts
+                } else {
+                  split_qualified(name_ctor)
+                })
               }
               // `T::method(args)` inside a transformed body -> `(dict.method)(args)`.
               let as_method = match name_parts {

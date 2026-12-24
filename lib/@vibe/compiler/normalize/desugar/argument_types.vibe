@@ -33,6 +33,10 @@ import ./equality_aliases.vibe {
   declared_type_here, declared_type_name, eq_subst_ty, expand_recorded_type, mark_declared_names, ty_name_is_ambiguous, written_type
 }
 
+import ./generic_equality.vibe {
+  eq_ty_has_formal
+}
+
 import ./equality_shape_queries.vibe {
   eq_fn_result_of_name, eq_formal_shape_of_name, eq_shape_key, shape_to_eq_ty, shape_type_head, ty_contains_eq_unknown
 }
@@ -286,7 +290,15 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
     },
     EDot(inner, f, _, _) => match dtd_field_projection(obj = inner, field = f, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
       FieldTyped(t) => Some(t),
-      _ => None
+      FieldUnreadable(_) => None,
+      FieldUndeclared => match tuple_elem_shape(obj = inner, field = f, var_types = var_types) {
+        Some(elem) => if shape_is_composite(elem) {
+          Some(mark_declared_names(shape_to_eq_ty(elem)))
+        } else {
+          None
+        },
+        None => None
+      }
     },
     ECall(EIdent(f, _), cargs, _, _) => match eq_fn_result_of_name(var_types = var_types, n = f) {
       Some(t) => Some(t),
@@ -318,6 +330,27 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
         None => None
       }
     }
+  }
+}
+
+/// The type a witness is chosen by, of a value known only by the name of its
+/// type. Where a record of the value holds the arguments too (a field, a tuple
+/// element), they are kept: the witness of a bare `Cell` compares the field of a
+/// `Cell[Array[Int]]` by identity.
+export fn infer_arg_witness_type(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(head) => match projection_receiver_type(obj = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(TyApp(n, args)) => {
+        let full = TyApp(head, args)
+        if declared_type_name(n) == declared_type_name(head) && !ty_contains_eq_unknown(full) && !eq_ty_has_formal(full) {
+          Some(full)
+        } else {
+          Some(TyName(head))
+        }
+      },
+      _ => Some(TyName(head))
+    },
+    None => None
   }
 }
 
