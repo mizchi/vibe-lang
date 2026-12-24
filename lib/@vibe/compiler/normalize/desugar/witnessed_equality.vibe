@@ -23,6 +23,10 @@ import ./binding_shape_queries.vibe {
   shape_is_composite
 }
 
+import ./equality_aliases.vibe {
+  mentions_declared_mark
+}
+
 import ./equality_inference.vibe {
   infer_eq_shape
 }
@@ -127,6 +131,16 @@ fn operand_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types:
   }
 }
 
+/// Whether the operand's type is complete and marks a declared type that a type
+/// parameter hides here. The other operand has the same type, and its shape may
+/// spell that declared type like the parameter, so this operand decides.
+fn operand_marks_declared(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+  match operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => mentions_declared_mark(t) && !ty_contains_eq_unknown(t),
+    None => false
+  }
+}
+
 /// The operand type and the witness of every formal it mentions, or None when
 /// the operand mentions no formal, which keeps the existing ladder.
 ///
@@ -192,9 +206,23 @@ export fn dtd_eq_witnessed_compare(l: Expr, r: Expr, rl: Expr, rr: Expr, struct_
   if Array::length(dtd_scope_formals) == 0 {
     None
   } else {
-    let found = match witnessed_operand(e = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits) {
+    let marked = (e: Expr) -> Bool {
+      operand_marks_declared(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    }
+    let marked_l = marked(l)
+    let marked_r = !marked_l && marked(r)
+    let (first, second) = if marked_r {
+      (r, l)
+    } else {
+      (l, r)
+    }
+    let found = match witnessed_operand(e = first, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits) {
       Some(w) => Some(w),
-      None => witnessed_operand(e = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits)
+      None => if marked_l || marked_r {
+        None
+      } else {
+        witnessed_operand(e = second, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits)
+      }
     }
     match found {
       Some(w) => {

@@ -30,7 +30,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  declared_type_here, declared_type_name, eq_expand_alias_ty, eq_subst_ty, written_type
+  declared_type_here, declared_type_name, eq_subst_ty, expand_recorded_type, mark_declared_names, ty_name_is_ambiguous, written_type
 }
 
 import ./equality_shape_queries.vibe {
@@ -265,14 +265,14 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
       if String::length(fsh) > 0 {
         // This row already belongs to the current binding. Its expanded
         // alias head need not equal the annotation's original spelling.
-        Some(shape_to_eq_ty(fsh))
+        Some(mark_declared_names(shape_to_eq_ty(fsh)))
       } else {
         let esh = match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n) {
           Some(sh) => sh,
           None => ""
         }
         if String::length(esh) > 0 {
-          recorded_type_of_name(var_types = var_types, n = n, t = shape_to_eq_ty(esh))
+          recorded_type_of_name(var_types = var_types, n = n, t = mark_declared_names(shape_to_eq_ty(esh)))
         } else {
           match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = n) {
             Some(key) => match impl_target_from_key(key) {
@@ -295,7 +295,7 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
         // `xs[i]`: the argument of the array's own type.
         None => if (f == "Array::get" || f == "__index") && Array::length(cargs) == 2 {
           match projection_receiver_type(obj = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-            Some(TyApp("Array", elems)) => if Array::length(elems) == 1 {
+            Some(TyApp("Array", elems)) => if Array::length(elems) == 1 && !ty_name_is_ambiguous(Array::get(elems, at = 0)) {
               Some(Array::get(elems, at = 0))
             } else {
               None
@@ -326,9 +326,9 @@ export fn dtd_field_projection(obj: Expr, field: String, struct_sets: Array[(Str
   match projection_receiver_type(obj = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     None => FieldUndeclared,
     Some(rt) => {
-      let (head, args) = match eq_expand_alias_ty(rt) {
-        TyApp(n, xs) => (n, xs),
-        TyName(n) => (n, []),
+      let (head, args) = match expand_recorded_type(rt) {
+        TyApp(n, xs) => (declared_type_name(n), xs),
+        TyName(n) => (declared_type_name(n), []),
         _ => ("", [])
       }
       let mut result = FieldUndeclared

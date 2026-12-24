@@ -1,0 +1,52 @@
+// `next` returns an alias of `Future[..]`, and the loop is in a function whose
+// type parameter is named `Future`. The alias names the builtin type, so the
+// loop is still an await loop.
+struct Steps {
+  n: Int
+}
+
+type Step = Future[Option[(Int, Steps)]]
+
+fn Steps::next(_ s: Steps) -> Step {
+  if s.n <= 0 {
+    Future::ready(None)
+  } else {
+    Future::ready(Some((s.n * 10, Steps::{ n: s.n - 1 })))
+  }
+}
+
+fn sum_beside[Future](_ x: Future, _ n: Int) -> Int with Async {
+  let mut acc = 0
+  for step in Steps::{ n: n } {
+    acc = acc + step
+  }
+  acc
+}
+
+struct Walk[T] {
+  left: Int;
+  value: T
+}
+
+type WalkStep[T] = Future[Option[(T, Walk[T])]]
+
+fn Walk::next[T](_ w: Walk[T]) -> WalkStep[T] {
+  if w.left <= 0 {
+    Future::ready(None)
+  } else {
+    Future::ready(Some((w.value, Walk::{ left: w.left - 1, value: w.value })))
+  }
+}
+
+fn total_beside[Future](_ x: Future, _ w: Walk[Int]) -> Int with Async {
+  let mut acc = 0
+  for value in w {
+    acc = acc + value
+  }
+  acc
+}
+
+test "a for loop beside a type parameter named Future" allows Async {
+  inspect(sum_beside("a", 3), content = "60")
+  inspect(total_beside(1, Walk::{ left: 3, value: 4 }), content = "12")
+}

@@ -56,14 +56,17 @@ import ./import_alias_rewrite_pat_binds_shadowing_name.vibe {
 }
 
 import ./import_alias_rewrite_reexport_edges_into.vibe {
+  AliasCompanion,
   ExportRenamePlan,
   KnownPaths,
+  alias_companions,
   collect_export_def_value_names,
   collect_reexport_edges_into,
   colliding_exported_type_alias_names,
   colliding_type_alias_renames_enabled,
   enum_alias_target_is_formal,
   exported_type_alias_names,
+  is_renamed_alias,
   known_paths_index,
   namespace_exported_def_name,
   namespace_exported_name,
@@ -1342,10 +1345,6 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
     collect_reexport_edges_into(path = Array::get(paths, at = ei), stmts = Array::get(stmts_list, at = ei), known_paths = paths, edge_from = edge_from, edge_pub = edge_pub, edge_tpath = edge_tpath, edge_tname = edge_tname, builtin_iterator_paths = builtin_iterator_paths)
     ei = ei + 1
   }
-  // The origins of the entry file's re-export surface are program ABI (wasm
-  // export names of a linked library / component entry) and stay bare.
-  let excluded_paths = empty_strings()
-  let excluded_names = empty_strings()
   // #2479: the three lookups below used to scan their parallel arrays per
   // edge (`file_idx_of` over `paths`, `plan_triple_lookup` over the edge
   // arrays and over the exclusions) -- 150 ms of a warm compiler-closure
@@ -1517,6 +1516,18 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
     }
     eai = eai + 1
   }
+  // `fn Alias::tag(..)` is renamed with `Alias`, in whichever file declares it.
+  let companions = if Array::length(colliding_aliases) > 0 {
+    alias_companions(paths = paths, stmts_list = stmts_list, import_paths = enum_import_paths, import_names = enum_import_names)
+  } else {
+    array_empty()
+  }
+  let companion_idx: MutMap[String, AliasCompanion] = MutMap::new_string()
+  for companion in companions {
+    MutMap::set(companion_idx, k = plan_rename_key(path = companion.path, name = companion.name), v = companion)
+  }
+  // The origins of the entry file's re-export surface are program ABI (wasm
+  // export names of a linked library / component entry) and stay bare.
   let excluded_idx: MutMap[String, Bool] = MutMap::new_string()
   let file_idx_of: (String) -> Int = (path) -> {
     match MutMap::get(path_idx, k = path) {
@@ -1538,10 +1549,13 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
           import_alias_rewrite_string_array_contains(items = Array::get(def_names_list, at = idx), target = cur_name)
         }
         if is_def {
-          Array::push(excluded_paths, value = cur_path)
-          Array::push(excluded_names, value = cur_name)
           MutMap::set(excluded_idx, k = plan_rename_key(path = cur_path, name = cur_name), v = true)
           depth = 16
+        } else if MutMap::get(companion_idx, k = plan_rename_key(path = cur_path, name = cur_name)) is Some(companion) {
+          // The function keeps its name, so the alias it is declared on does.
+          cur_path = companion.alias_path
+          cur_name = companion.alias_name
+          depth = depth + 1
         } else {
           match MutMap::get(edge_idx, k = plan_rename_key(path = cur_path, name = cur_name)) {
             Some(eidx) => {
@@ -1644,6 +1658,17 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
   let mut changed = true
   while changed {
     changed = false
+    for companion in companions {
+      let key = plan_rename_key(path = companion.path, name = companion.name)
+      match MutMap::get(rename_idx, k = plan_rename_key(path = companion.alias_path, name = companion.alias_name)) {
+        Some(mangled) => if companion.path != entry_path && !MutMap::has(rename_idx, k = key) && is_renamed_alias(mangled, aliases = colliding_aliases) {
+          add_rename(companion.path, companion.name, mangled + "::" + companion.operation)
+          MutMap::set(rename_idx, k = key, v = mangled + "::" + companion.operation)
+          changed = true
+        },
+        None => ()
+      }
+    }
     let mut ci = 0
     while ci < Array::length(edge_from) {
       let from = Array::get(edge_from, at = ci)

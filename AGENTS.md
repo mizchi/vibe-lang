@@ -408,11 +408,17 @@ parameters in scope and the ones a nested lambda binds. A table every body reads
 the program, and a read outside the binder drops the mark (`declared_names_here`,
 `declared_type_here`). A reader that looks a declaration up by a recorded name (a
 `for` protocol, a method, a field) drops it with `declared_type_name`; one that
-looks up a witness keeps it. An element or payload of an applied type
+looks up a witness keeps it. The shapes `==` reads keep it too: an operand whose
+shape is marked is typed whole by `eq_marked_operand_type`, before the other
+operand is asked. Neither prefix can be written in a program: a type
+declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
+An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
-(`colliding_exported_type_alias_names`).
+(`colliding_exported_type_alias_names`). A function declared on it
+(`fn Row::tag`) is renamed with it, in whichever file declares it
+(`alias_companions`), so a file that imports `Row::tag` and not `Row` follows.
 A struct or enum outranks an alias of its name, as in the checker. An element
 of a tuple records what a `let` of the same value records, its type name for a
 witness and its shape for `==` and interpolation.
@@ -434,8 +440,11 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/formal_beside_imported_type_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_reads_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
+`fixtures/async_for_alias_beside_formal_test.vibe`,
 `fixtures/applied_element_type_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,
+`fixtures/type_alias_collision_companion_test.vibe`,
 `fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/declared_type_outranks_alias_test.vibe`,
 `fixtures/tuple_element_type_test.vibe`,

@@ -82,7 +82,7 @@ import ./empty_array_inference.vibe {
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_subst_ty
+  declared_type_name, eq_expand_alias_ty, eq_subst_ty
 }
 
 import ./equality_content_types.vibe {
@@ -90,7 +90,7 @@ import ./equality_content_types.vibe {
 }
 
 import ./equality_inference.vibe {
-  eq_var_shape_dispatch
+  eq_marked_operand_type, eq_var_shape_dispatch
 }
 
 import ./equality_registry.vibe {
@@ -2072,7 +2072,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
             None => eq_var_array_elem(l = l, r = r, var_types = var_types)
           }
         }) {
-          Some(t) => Some(subst_scope_formals_ty(t)),
+          Some(t) => Some(eq_expand_alias_ty(subst_scope_formals_ty(t))),
           None => None
         }
         // #3287: an operand whose type mentions an `Eq`-bounded formal compares
@@ -2210,7 +2210,10 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
               // shape, whose leaf inference now names such an expression too.
               let sty = match dtd_typed_eq_admitted_ty(boff) {
                 Some(te) => Some(te),
-                None => infer_static_eq_type_binop(l = l, r = r)
+                None => match eq_marked_operand_type(l = l, r = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+                  Some(te) => Some(te),
+                  None => infer_static_eq_type_binop(l = l, r = r)
+                }
               }
               let dty = match sty {
                 Some(t) => if static_eq_dispatchable(t) {

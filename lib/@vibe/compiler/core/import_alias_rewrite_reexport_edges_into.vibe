@@ -205,6 +205,87 @@ export fn exported_type_alias_names(_ stmts: Array[Stmt]) -> Array[String] {
   out
 }
 
+/// A function or value declared on a name that may be a type alias
+/// (`fn Alias::tag(..)`), and where its file gets that name: from its own
+/// declaration, or from the import of it.
+export struct AliasCompanion {
+  path: String;
+  name: String;
+  operation: String;
+  alias_path: String;
+  alias_name: String
+}
+
+/// The qualified functions and values of every file. A rename of an alias
+/// renames its companions, and a file that imports `Alias::tag` and not `Alias`
+/// has to be told of it. `import_paths` and `import_names` give the file and the
+/// name behind an imported name, by `plan_rename_key`.
+export fn alias_companions(paths: Array[String], stmts_list: Array[Array[Stmt]], import_paths: MutMap[String, String], import_names: MutMap[String, String]) -> Array[AliasCompanion] {
+  let out: Array[AliasCompanion] = []
+  let mut i = 0
+  while i < Array::length(paths) {
+    let path = Array::get(paths, at = i)
+    let stmts = Array::get(stmts_list, at = i)
+    let declared = declared_nominal_type_names(stmts)
+    for stmt in stmts {
+      match stmt {
+        STypeAlias(_, name, _, _) => Array::push(declared, value = name),
+        _ => ()
+      }
+    }
+    for stmt in stmts {
+      let name = match stmt {
+        SLet(_, _, name, _, _) => name,
+        SFnDecl(_, name, _, _, _) => name,
+        _ => ""
+      }
+      let sep = String::index_of(name, needle = "::")
+      if sep > 0 {
+        let head = String::substring(name, start = 0, end = sep)
+        let operation = String::substring(name, start = sep + 2, end = String::length(name))
+        let key = plan_rename_key(path = path, name = head)
+        if import_alias_rewrite_string_array_contains(items = declared, target = head) {
+          Array::push(out, value = AliasCompanion::{
+            path: path,
+            name: name,
+            operation: operation,
+            alias_path: path,
+            alias_name: head
+          })
+        } else {
+          match (MutMap::get(import_paths, k = key), MutMap::get(import_names, k = key)) {
+            (Some(alias_path), Some(alias_name)) => Array::push(out, value = AliasCompanion::{
+              path: path,
+              name: name,
+              operation: operation,
+              alias_path: alias_path,
+              alias_name: alias_name
+            }),
+            _ => ()
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+/// Whether `target` is the per-provider name of one of `aliases`
+/// (`<Alias>_exp_<path>`), and not that of a companion of it.
+export fn is_renamed_alias(_ target: String, aliases: Array[String]) -> Bool {
+  if String::index_of(target, needle = "::") >= 0 {
+    false
+  } else {
+    for name in aliases {
+      if String::starts_with(target, prefix = String::concat(name, "_exp_")) {
+        return true
+      }
+    }
+    false
+  }
+}
+
 /// The nominal types `stmts` declares: struct, enum and suberror names.
 export fn declared_nominal_type_names(_ stmts: Array[Stmt]) -> Array[String] {
   let out = empty_strings()
