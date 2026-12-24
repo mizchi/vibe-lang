@@ -4,6 +4,10 @@ import @vibe/compiler/core {
   Expr, Stmt, TypeExpr, __to_string, collect_top_level_fn_alias_renames, sort_perm_by_names
 }
 
+import @vibe/ast {
+  impl_target_key
+}
+
 import @vibe/core {
   array_empty, struct MutMap
 }
@@ -17,7 +21,7 @@ import ./binding_shape_queries.vibe {
 }
 
 import ./callable_names.vibe {
-  receiver_alias_key
+  generic_signature_key, receiver_alias_key
 }
 
 import ./typed_row_queries.vibe {
@@ -37,7 +41,7 @@ import ./equality_type_shapes.vibe {
 }
 
 import ./formal_scope.vibe {
-  mark_formal_name
+  mark_formal_name, mark_formal_names
 }
 
 import ./type_name_occurrences.vibe {
@@ -72,6 +76,32 @@ fn collect_fn_eq_return_shape(out: Array[(String, String)], fname: String, tpara
   }
 }
 
+/// The signature of a function whose result mentions its own type parameters:
+/// a call of it reads them from its arguments (`-> Cell[A]` for `made(1)`).
+fn collect_fn_generic_signature(out: Array[(String, String)], fname: String, tparams: Array[String], fparams: Array[(String, Option[TypeExpr])], ret: Option[TypeExpr], read_aliases: Bool) -> Unit {
+  match ret {
+    Some(result) => {
+      let marked = mark_formal_names(t = result, formals = tparams)
+      if impl_target_key(marked) != impl_target_key(result) {
+        let params = for param in fparams {
+          match param.1 {
+            Some(t) => mark_formal_names(t = if read_aliases {
+              expand_aliases_beside(t = t, formals = tparams)
+            } else {
+              t
+            }, formals = tparams),
+            None => TyUnit
+          }
+        }
+        Array::push(out, value = (generic_signature_key(fname), impl_target_key(TyFn(params, marked, None))))
+      } else {
+        ()
+      }
+    },
+    None => ()
+  }
+}
+
 /// What a top-level function's signature says about a call of it.
 ///
 /// The result is read at the top level: with `type T = Int` in the file, the
@@ -100,6 +130,7 @@ fn collect_fn_return_rows(out: Array[(String, String)], fname: String, tparams: 
   Array::push(out, value = (fname, head2))
   collect_fn_return_marker(out = out, fname = fname, tparams = tparams, fparams = fparams, ret = ret, fbody = fbody)
   collect_fn_impl_return_key(out = out, fname = fname, tparams = tparams, ret = ret)
+  collect_fn_generic_signature(out = out, fname = fname, tparams = tparams, fparams = fparams, ret = ret, read_aliases = read_aliases)
   collect_fn_eq_return_shape(out = out, fname = fname, tparams = tparams, ret = ret, fbody = fbody)
 }
 

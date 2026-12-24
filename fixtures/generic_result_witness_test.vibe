@@ -1,0 +1,131 @@
+// The witness of a bounded call for a value whose type is the result of a
+// generic function. The type arguments of that result are read off the call's
+// own arguments; `Eq` needs them, and a trait whose impl covers every
+// `Cell[A]` is chosen by the name of the type where they cannot be read.
+struct Cell[A] {
+  v: A
+} derive (Eq)
+
+struct Source {
+  count: Int
+}
+
+trait Tag {
+  tag(Self) -> String
+}
+
+impl [A] Tag for Cell[A] {
+  tag(_ self: Cell[A]) -> String {
+    "cell"
+  }
+}
+
+fn made[A](_ a: A) -> Cell[A] {
+  Cell::{ v: a }
+}
+
+fn made_from[A](_ f: () -> A) -> Cell[A] {
+  Cell::{ v: f() }
+}
+
+fn second[A](_ t: (Int, A)) -> Cell[A] {
+  Cell::{ v: t.1 }
+}
+
+fn Cell::again[A](self: Cell[A]) -> Cell[A] {
+  Cell::{ v: self.v }
+}
+
+fn Source::cell[A](self: Source, a: A) -> Cell[A] {
+  Cell::{ v: a }
+}
+
+fn ints(_ n: Int) -> Array[Int] {
+  [1, n]
+}
+
+fn tag_of[T: Tag](_ o: Option[T]) -> String {
+  match o {
+    Some(x) => x.tag(),
+    None => "none"
+  }
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn same_some[T: Eq](_ x: Option[T], _ y: Option[T]) -> Bool {
+  x == y
+}
+
+fn by_name(_ xs: Array[Int]) -> Array[String] {
+  let a = made(1)
+  let b = made(Array::length(xs))
+  let c = made(Array::slice(xs, start = 0, end = 1))
+  let d = made({
+    let k = 1
+    k
+  })
+  [tag_of(Some(a)), tag_of(Some(b)), tag_of(Some(c)), tag_of(Some(d))]
+}
+
+fn of_scalars(_ n: Int, _ xs: Array[Int]) -> Array[Bool] {
+  let a = made(2)
+  let b = made(n)
+  let c = made(Array::length(xs))
+  let d = made(if n > 0 {
+    n
+  } else {
+    0
+  })
+  [same(a, b), same(a, c), same(a, d), same_some(Some(a), Some(b))]
+}
+
+fn of_arrays(_ n: Int) -> Array[Bool] {
+  let a = made(ints(2))
+  let b = made([1, n])
+  [
+    same(a, b),
+    same_some(Some(a), Some(b)),
+    same(made_from(() -> ints(2)), made_from(() -> [1, n])),
+    same(second((0, ints(2))), second((0, ints(n))))
+  ]
+}
+
+fn of_methods(_ n: Int) -> Array[Bool] {
+  let source = Source::{ count: 0 }
+  let a = made(ints(2)).again()
+  let b = made(ints(n)).again()
+  let c = source.cell(a = ints(2))
+  let d = source.cell(a = ints(n))
+  [same(a, b), same(c, d)]
+}
+
+fn of_binders(_ n: Int) -> Array[Bool] {
+  let (a, b) = (made(ints(2)), made(ints(n)))
+  let held = Some(made(ints(2)))
+  let in_payload = match held {
+    Some(p) => same(p, b),
+    None => false
+  }
+  [same(a, b), in_payload]
+}
+
+test "a trait chosen by the name of the type" {
+  inspect(by_name([1, 2]), content = "[cell, cell, cell, cell]")
+}
+
+test "the arguments of a generic function's result" {
+  inspect(of_scalars(2, [1, 2]), content = "[true, true, true, true]")
+  inspect(of_scalars(3, [1, 2, 3]), content = "[false, false, false, false]")
+  inspect(of_arrays(2), content = "[true, true, true, true]")
+  inspect(of_arrays(3), content = "[false, false, false, false]")
+}
+
+test "the result of a method, a part of a tuple and a payload" {
+  inspect(of_methods(2), content = "[true, true]")
+  inspect(of_methods(3), content = "[false, false]")
+  inspect(of_binders(2), content = "[true, true]")
+  inspect(of_binders(3), content = "[false, false]")
+}

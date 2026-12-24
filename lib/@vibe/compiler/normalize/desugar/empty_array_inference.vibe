@@ -5,7 +5,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  impl_target_key
+  impl_target_from_key, impl_target_key
 }
 
 import @vibe/core {
@@ -41,7 +41,7 @@ import ./constructor_annotations.vibe {
 }
 
 import ./env_keys.vibe {
-  eq_shape_key_prefix, lookup_var_type_keyed, shape_key_prefix, tuple_shape_key_prefix
+  eq_shape_key_prefix, impl_target_var_key_prefix, lookup_var_type_keyed, shape_key_prefix, tuple_shape_key_prefix
 }
 
 import ./equality_aliases.vibe {
@@ -93,7 +93,7 @@ import ./type_names.vibe {
 }
 
 import ./witness_targets.vibe {
-  infer_impl_target_expr
+  impl_target_rows_into, infer_impl_target_expr
 }
 
 import ./utilities.vibe {
@@ -768,13 +768,46 @@ fn tuple_item_rows_into(rows: Array[(String, String)], scrut: Expr, idx: Int, p:
 }
 
 /// The witness target of `name` bound to the part `idx` of a tuple, where no
-/// recorded shape spells that part (a function).
+/// recorded shape spells that part (a function, `made(1)`).
 fn tuple_part_row_into(rows: Array[(String, String)], name: String, scrut: Expr, idx: Int, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
   match infer_impl_target_expr(arg = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(TyTuple(parts)) => if idx < Array::length(parts) {
       Array::push(rows, value = (impl_target_var_key(name), impl_target_key(Array::get(parts, at = idx))))
     } else {
       ()
+    },
+    _ => match scrut {
+      ETuple(items) => if idx < Array::length(items) {
+        impl_target_rows_into(rows = rows, name = name, value = Array::get(items, at = idx), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      } else {
+        ()
+      },
+      _ => ()
+    }
+  }
+}
+
+/// The witness target of `name` in `Some(name) => ..`, `Ok(name)` or
+/// `Err(name)`, read off the target of the binding `scrut`.
+fn payload_target_row_into(rows: Array[(String, String)], name: String, ctor: String, scrut: String, var_types: Array[(String, String)]) -> Unit {
+  let target = match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = scrut) {
+    Some(key) => impl_target_from_key(key),
+    None => None
+  }
+  match target {
+    Some(TyApp(head, args)) => {
+      let at = if head == "Option" && ctor == "Some" || head == "Result" && ctor == "Ok" {
+        0
+      } else if head == "Result" && ctor == "Err" {
+        1
+      } else {
+        Array::length(args)
+      }
+      if at < Array::length(args) {
+        Array::push(rows, value = (impl_target_var_key(name), impl_target_key(Array::get(args, at = at))))
+      } else {
+        ()
+      }
     },
     _ => ()
   }
@@ -939,6 +972,7 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
                   }
                 } else {
                   Array::push(rows, value = (ev, ety))
+                  tuple_part_row_into(rows = rows, name = ev, scrut = scrut, idx = epi, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
                 }
               },
               other => tuple_item_rows_into(rows = rows, scrut = scrut, idx = epi, p = other, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
@@ -999,6 +1033,11 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
                   Array::push(rows, value = (shape_key(v), sh))
                 } else {
                   Array::push(rows, value = (v, sh))
+                  if n == 1 {
+                    payload_target_row_into(rows = rows, name = v, ctor = cn, scrut = sname, var_types = var_types)
+                  } else {
+                    ()
+                  }
                 },
                 None => if n == 1 {
                   applied_payload_rows_into(rows = rows, name = v, ctor = cn, scrut = sname, var_types = var_types)

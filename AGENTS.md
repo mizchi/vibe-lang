@@ -429,9 +429,11 @@ Its witness is chosen by the type with its arguments (`array_element_target`,
 of two equal `Cell[Array[Int]]` by identity. A field that applies a constructor
 parameter (`Cell[F[Int]]`) has no such witness, and the call is refused
 (`fixtures/err_eq_erased_constructor_witness_refused.vibe`).
-So is a value known by the name `Cell` alone, where the comparison reads the
-argument (`fixtures/err_eq_unknown_witness_arguments_refused.vibe`): a reader
-that finds only the name answers with no type (`infer_arg_witness_type`).
+The arguments of the result of `fn made[A](a: A) -> Cell[A]` are read off the
+arguments of the call (`formal_at_call`). Where they cannot be read
+(`made(Array::slice(xs, ..))`), the type says so (`has_unread_arguments`): a
+trait that does not compare is chosen by the name `Cell`, and `Eq` is refused
+(`fixtures/err_eq_unknown_witness_arguments_refused.vibe`).
 The aliases are read by name from the merged program, so an exported alias whose
 name another file also declares is renamed per provider in the grouped merge
 (`colliding_exported_type_alias_names`), to a name that no file writes
@@ -472,6 +474,7 @@ of an open one has no type to file. Pinned by
 `lib/@vibe/compiler/tests/builtin_alias_beside_formal_no_rows_test.vibe`,
 `fixtures/applied_element_type_test.vibe`,
 `fixtures/applied_element_witness_test.vibe`,
+`fixtures/generic_result_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,
 `fixtures/type_alias_collision_companion_test.vibe`,
 `lib/@vibe/compiler/tests/entry_alias_companion_test.vibe`,

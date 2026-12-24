@@ -9,6 +9,9 @@ import @vibe/compiler/core {
   Stmt,
   TypeExpr,
   builtin_callee_resolution,
+  builtin_returns_bool,
+  builtin_returns_int,
+  builtin_returns_string,
   builtin_value_form_arity,
   expr_child_at,
   expr_children_pop,
@@ -25,7 +28,7 @@ import @vibe/core {
 }
 
 import ./argument_types.vibe {
-  infer_arg_witness_type
+  infer_arg_type_name, infer_arg_witness_type
 }
 
 import ./binding_shape_inference.vibe {
@@ -33,7 +36,7 @@ import ./binding_shape_inference.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  called_fn_fact, dtd_ascribed_type
+  called_fn_fact, constructor_binding_is_masked, dtd_ascribed_type
 }
 
 import ./env_keys.vibe {
@@ -45,15 +48,31 @@ import ./lambda_return_shapes.vibe {
 }
 
 import ./callable_names.vibe {
-  impl_target_fn_key, impl_target_var_key
+  generic_signature_key, impl_target_fn_key, impl_target_var_key
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_expand_alias_ty, expand_recorded_type, readable_array_element
+  declared_type_name, eq_expand_alias_ty, eq_subst_ty, expand_recorded_type, readable_array_element, written_type
 }
 
 import ./equality_shape_queries.vibe {
-  eq_fn_result_of_name
+  eq_fn_result_of_name, fn_eq_shape_key, shape_to_eq_ty, ty_contains_eq_unknown
+}
+
+import ./formal_positions.vibe {
+  collect_formal_positions, has_unread_arguments, ty_mentions_name
+}
+
+import ./formal_scope.vibe {
+  is_marked_formal_name, is_scalar_type_name, rename_type_names
+}
+
+import ./generic_equality.vibe {
+  eq_ty_has_formal
+}
+
+import ./renderer_scope.vibe {
+  collect_pat_binders
 }
 
 import ./state.vibe {
@@ -65,7 +84,11 @@ import ./trait_bounds.vibe {
 }
 
 import ./type_names.vibe {
-  fn_return_type
+  fn_exists, fn_return_type
+}
+
+import ./utilities.vibe {
+  str_array_contains
 }
 
 export fn collect_constructor_recvs(tparams: Array[String], params: Array[(String, Option[TypeExpr])], stmts: Array[Stmt]) -> Array[(String, Int)] {
@@ -149,7 +172,21 @@ export fn first_array_elem(_ e: Expr) -> Option[Expr] {
   }
 }
 
+/// The type of `arg`, where all of it is known.
 export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match infer_partial_target_expr(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => if has_unread_arguments(t) {
+      None
+    } else {
+      Some(t)
+    },
+    None => None
+  }
+}
+
+/// The type of `arg`, in which a declared type can stand without its arguments
+/// (`has_unread_arguments`).
+export fn infer_partial_target_expr(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   match dtd_ascribed_type(arg) {
     Some(ascribed) => Some(ascribed),
     None => match arg {
@@ -160,12 +197,12 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
       EArray(items) => if Array::length(items) == 0 {
         None
       } else {
-        match infer_impl_target_expr(arg = Array::get(items, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+        match infer_partial_target_expr(arg = Array::get(items, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
           Some(elem_type) => {
             let mut i = 1
             let mut same = true
             while i < Array::length(items) && same {
-              same = match infer_impl_target_expr(arg = Array::get(items, at = i), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+              same = match infer_partial_target_expr(arg = Array::get(items, at = i), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
                 Some(next) => impl_target_key(next) == impl_target_key(elem_type),
                 None => false
               }
@@ -215,7 +252,7 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
       },
       ETuple(items) => function_tuple_target(items = items, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
       ECall(EIdent("Some", _), args, _, _) => if Array::length(args) == 1 {
-        match infer_impl_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+        match infer_partial_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
           Some(payload) => Some(TyApp("Option", [payload])),
           None => None
         }
@@ -234,6 +271,10 @@ export fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[St
             }
           }
         }
+      },
+      ECall(EDot(receiver, method, _, _), args, _, _) => match method_call_target(receiver = receiver, method = method, args = args, structs = struct_sets, vars = var_types, returns = fn_returns) {
+        Some(target) => Some(target),
+        None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       },
       _ => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     }
@@ -377,7 +418,7 @@ fn record_formal_impl_target(formal: String, dfields: Array[(String, TypeExpr)],
 }
 
 fn infer_impl_target_key(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
-  match infer_impl_target_expr(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+  match infer_partial_target_expr(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(target) => Some(impl_target_key(target)),
     None => None
   }
@@ -783,10 +824,182 @@ export fn dtd_scalar_float_show_witness(cname: String, m: String, sigs: Array[(S
   }
 }
 
+/// The type of a call of `name`, whose declared result mentions its own type
+/// parameters: each is read from the arguments the signature puts it in. None
+/// where one of them is not readable there, or is a type parameter here.
+fn signature_call_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  let signature = match called_fn_fact(name = name, key_of = generic_signature_key, var_types = vars, fn_returns = returns) {
+    Some(key) => impl_target_from_key(key),
+    None => None
+  }
+  match signature {
+    Some(TyFn(params, result, _)) => {
+      let formals = marked_formals_of(result)
+      let found: Array[TypeExpr] = []
+      for formal in formals {
+        match formal_at_call(formal = formal, params = params, args = args, structs = structs, vars = vars, returns = returns) {
+          Some(t) => Array::push(found, value = t),
+          None => ()
+        }
+      }
+      if Array::length(found) == Array::length(formals) {
+        Some(eq_subst_ty(ty = result, params = formals, args = found))
+      } else {
+        None
+      }
+    },
+    _ => None
+  }
+}
+
+/// The marked type parameters in `t`, each once.
+fn marked_formals_of(_ t: TypeExpr) -> Array[String] {
+  let out: Array[String] = []
+  let _ = rename_type_names(t = t, rename = (n) -> {
+    if is_marked_formal_name(n) && !str_array_contains(arr = out, val = n) {
+      Array::push(out, value = n)
+    }
+    n
+  })
+  out
+}
+
+fn formal_at_call(formal: String, params: Array[TypeExpr], args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  let mut out: Option[TypeExpr] = None
+  let mut i = 0
+  while (out is None) && i < Array::length(params) && i < Array::length(args) {
+    let param = Array::get(params, at = i)
+    if ty_mentions_name(t = param, name = formal) {
+      match call_argument_type(arg = Array::get(args, at = i), structs = structs, vars = vars, returns = returns) {
+        Some(actual) => {
+          let positions: Array[TypeExpr] = []
+          collect_formal_positions(ann = param, actual = actual, formal = formal, constructors = marked_formals_of(param), out = positions)
+          for t in positions {
+            if (out is None) && !ty_contains_eq_unknown(t) && !eq_ty_has_formal(t) {
+              out = Some(t)
+            } else {
+              ()
+            }
+          }
+        },
+        None => ()
+      }
+    } else {
+      ()
+    }
+    i = i + 1
+  }
+  out
+}
+
+/// The type of an argument of a call: `infer_impl_target_expr`, a tuple, a lambda
+/// or the name of a function by its parts, a conditional by a branch, and a
+/// builtin's scalar result.
+fn call_argument_type(arg: Expr, structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match infer_impl_target_expr(arg = arg, struct_sets = structs, var_types = vars, fn_returns = returns) {
+    Some(t) => Some(t),
+    None => match arg {
+      ETuple(items) => {
+        let parts: Array[TypeExpr] = []
+        for item in items {
+          match call_argument_type(arg = item, structs = structs, vars = vars, returns = returns) {
+            Some(t) => Array::push(parts, value = t),
+            None => ()
+          }
+        }
+        if Array::length(parts) == Array::length(items) {
+          Some(TyTuple(parts))
+        } else {
+          None
+        }
+      },
+      EFn(formals, _, _, Some(result), _, _) => if Array::length(formals) == 0 {
+        Some(TyFn([], written_type(t = result, formals = []), None))
+      } else {
+        None
+      },
+      EFn(_, _, params, None, _, body) => if Array::length(params) == 0 {
+        match call_argument_type(arg = body, structs = structs, vars = vars, returns = returns) {
+          Some(result) => Some(TyFn([], result, None)),
+          None => None
+        }
+      } else {
+        None
+      },
+      EIf(_, yes, no) => first_argument_type(values = [yes, no], structs = structs, vars = vars, returns = returns),
+      EMatch(_, arms) => {
+        // The body of an arm that binds nothing is read in this environment.
+        let values: Array[Expr] = []
+        for arm in arms {
+          let bound: Array[String] = []
+          collect_pat_binders(p = arm.0, out = bound)
+          if Array::length(bound) == 0 {
+            Array::push(values, value = arm.1)
+          } else {
+            ()
+          }
+        }
+        first_argument_type(values = values, structs = structs, vars = vars, returns = returns)
+      },
+      ECall(EIdent(name, _), _, _, _) => builtin_scalar_result(name = name, vars = vars, returns = returns),
+      _ => function_arg_type(arg = arg, var_types = vars, fn_returns = returns)
+    }
+  }
+}
+
+/// The type of the first of `values`, all of one type, that is readable.
+fn first_argument_type(values: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  let mut out: Option[TypeExpr] = None
+  for value in values {
+    if out is None {
+      out = call_argument_type(arg = value, structs = structs, vars = vars, returns = returns)
+    } else {
+      ()
+    }
+  }
+  out
+}
+
+/// The scalar result of a call of the builtin `name`, unless the program has a
+/// binding or a function of that name.
+fn builtin_scalar_result(name: String, vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  if constructor_binding_is_masked(var_types = vars, name = name) || fn_exists(fn_returns = returns, fname = name) {
+    None
+  } else if builtin_returns_int(name) {
+    Some(TyName("Int"))
+  } else if builtin_returns_bool(name) {
+    Some(TyName("Bool"))
+  } else if builtin_returns_string(name) {
+    Some(TyName("String"))
+  } else {
+    None
+  }
+}
+
+/// The type of `receiver.method(args)`, where the method is a function of the
+/// receiver's type whose result mentions its own type parameters.
+fn method_call_target(receiver: Expr, method: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match infer_arg_type_name(arg = receiver, struct_sets = structs, var_types = vars, fn_returns = returns) {
+    Some(head) => signature_call_target(name = String::concat(declared_type_name(head), String::concat("::", method)), args = Array::concat([
+      receiver
+    ], args), structs = structs, vars = vars, returns = returns),
+    None => None
+  }
+}
+
+/// The type of a call whose result is one of the callee's own type parameters,
+/// or mentions them.
+fn generic_call_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match signature_call_target(name = name, args = args, structs = structs, vars = vars, returns = returns) {
+    Some(target) => Some(target),
+    None => bare_result_target(name = name, args = args, structs = structs, vars = vars, returns = returns)
+  }
+}
+
 // Instantiate a bare generic result from the parameter that fixes it, using
 // the existing checked return/parameter correspondence. The callee's T alone
 // is not evidence of the caller's identically spelled T.
-fn generic_call_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
+fn bare_result_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
   let marker = match lookup_var_type_keyed(var_types = vars, prefix = lamret_key_prefix(), name = name) {
     Some(local) => local,
     None => match called_fn_fact(name = name, key_of = dtd_interp_fn_lamret_key, var_types = vars, fn_returns = returns) {
@@ -823,5 +1036,59 @@ fn generic_call_target(name: String, args: Array[Expr], structs: Array[(String, 
     } else {
       None
     }
+  }
+}
+
+/// The type of a FUNCTION-valued argument, for a parameter that carries the
+/// formal in its result (`make: () -> T`): only the result is read, so the
+/// parameter list is left empty. Read from a lambda's declared result, from
+/// a caller's own function-typed parameter, or from a top-level function's
+/// declared result. Anything else is unknown, and the call is refused with
+/// the edit rather than guessed.
+export fn function_arg_type(arg: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match arg {
+    EFn(_, _, _, Some(ret), _, _) => Some(TyFn([], ret, None)),
+    EIdent(n, _) => match eq_fn_result_of_name(var_types = var_types, n = n) {
+      Some(ret) => Some(TyFn([], ret, None)),
+      None => if constructor_binding_is_masked(var_types = var_types, name = n) {
+        None
+      } else {
+        // The declared return type, kept whole (`-> Pt`, `-> Option[Double]`)
+        // whenever it does not mention the function's own formals (Codex on
+        // #3302: a nominal result was refused although it says what `T` is).
+        match declared_return_type(n = n, fn_returns = fn_returns) {
+          Some(t) => Some(TyFn([], t, None)),
+          None => match fn_return_type(fn_returns = fn_returns, fname = fn_eq_shape_key(n)) {
+            Some(sh) => {
+              let t = shape_to_eq_ty(sh)
+              if ty_contains_eq_unknown(t) {
+                None
+              } else {
+                Some(TyFn([], t, None))
+              }
+            },
+            None => match fn_return_type(fn_returns = fn_returns, fname = n) {
+              // Only a scalar head is a complete type: a declared name here
+              // may be a generic head whose arguments `fn_returns` does not
+              // keep.
+              Some(head) => if is_scalar_type_name(head) {
+                Some(TyFn([], TyName(head), None))
+              } else {
+                None
+              },
+              None => None
+            }
+          }
+        }
+      }
+    },
+    _ => None
+  }
+}
+
+fn declared_return_type(n: String, fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match fn_return_type(fn_returns = fn_returns, fname = impl_target_fn_key(n)) {
+    Some(key) => impl_target_from_key(key),
+    None => None
   }
 }

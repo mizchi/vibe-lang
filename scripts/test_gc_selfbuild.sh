@@ -341,6 +341,7 @@ if VIBE_TEST_CLI_WASM="$CLI_WASM" VIBE_TEST_BACKEND=gc \
     fixtures/type_alias_collision_values_test.vibe \
     fixtures/type_alias_collision_companion_test.vibe \
     fixtures/applied_element_witness_test.vibe \
+    fixtures/generic_result_witness_test.vibe \
     fixtures/builtin_alias_beside_formal_test.vibe \
     fixtures/function_alias_witness_test.vibe \
     fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe \
