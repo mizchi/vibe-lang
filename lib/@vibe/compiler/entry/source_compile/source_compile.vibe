@@ -5,8 +5,7 @@ import @vibe/compiler/syntax {
 }
 import @vibe/compiler/checker {
   check_program,
-  check_program_double_call_result_located_observation,
-  checked_int_bool_and_unrenderable_render_offsets,
+  check_program_double_call_and_render_located_observation,
   merge_unrenderable_render_offsets,
   validate_user_source_exports,
   validate_user_source_stmts
@@ -62,14 +61,13 @@ export fn compile_source(_ source: String, checked_error_row: Bool) -> Bytes wit
 /// the fail-closed answer: they classify nothing, leaving the syntactic answer
 /// in codegen exactly as it was.
 fn module_typed_offsets(_ stmts: Array[Stmt], checked_error_row: Bool) -> (Array[Int], Array[Int], Array[Int], Option[TypeEnv]) with Exception {
-  match check_program_double_call_result_located_observation(stmts, checked_error_row = checked_error_row) {
+  match check_program_double_call_and_render_located_observation(stmts, checked_error_row = checked_error_row) {
     // #2441: the observation also returns the typed-`==` rows, but the
     // compile_module path this lane feeds has no typed-eq threading yet --
     // dropping them keeps today's behavior (the syntactic classifiers),
     // never a wrong comparator.
-    Some((checked, offsets, _, _)) => {
+    Some((checked, offsets, _, _, (int_only, bool_renders, unrenderable))) => {
       // #2987: tag 6 folds into the Int array under a negative key.
-      let (int_only, bool_renders, unrenderable) = checked_int_bool_and_unrenderable_render_offsets(checked)
       let int_renders = merge_unrenderable_render_offsets(ints = int_only, unrenderable = unrenderable)
       (offsets, int_renders, bool_renders, Some(checked.final_env))
     },

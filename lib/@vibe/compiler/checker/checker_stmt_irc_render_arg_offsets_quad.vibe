@@ -782,7 +782,7 @@ export fn typed_lowering_enc_tag(_ enc: Int) -> Int {
 /// unlocated (#2427), and `tests/offset_key_collision_test.vibe` scans for the
 /// next one. The rule here still closes the hole whether or not an instance is
 /// live -- a desugar is one edit away from making one.
-fn check_program_double_call_result_observation_impl(_ stmts: Array[Stmt], checked_error_row: Bool) -> Option[(CheckedProgram, Array[Int], Int, Int, Array[Int], Array[String])] with Exception {
+fn check_program_double_call_result_observation_impl(_ stmts: Array[Stmt], checked_error_row: Bool) -> Option[(CheckedProgram, Array[Int], Int, Int, Array[Int], Array[String], (Array[Int], Array[Int], Array[Int]))] with Exception {
   resolved_callee_capture_reset()
   let capture = reset_double_call_capture()
   let checked = check_program_type_defs_observation_impl(stmts = stmts, capture = None, role_lane_capture = Some(capture), checked_error_row = checked_error_row).checked_program
@@ -796,12 +796,12 @@ fn check_program_double_call_result_observation_impl(_ stmts: Array[Stmt], check
       // (the record site's `anchor_off >= 0` guard), and an offset claimed
       // by two binops with different types is poisoned at extraction --
       // with the SAME type, rewriting both is correct.
-      let (row_offs, row_keys) = checked_render_rows(checked)
+      let (ints, bools, unrenderable, row_offs, row_keys) = checked_render_offsets_and_rows(checked)
       let (eq_offs, eq_keys) = typed_eq_render_receiver_rows(checked = checked, capture = capture, row_offs = row_offs, row_keys = row_keys)
       // #2424: the Double table is the union of the call results above and
       // the render/`eq` ARGUMENTS the checker typed Double (tag 4 on the
       // modular channel) -- see union_double_render_arg_offsets.
-      Some((checked, union_double_render_arg_offsets(checked = checked, call_results = out), primary_calls, located_primary_calls, eq_offs, eq_keys))
+      Some((checked, union_double_render_arg_offsets(checked = checked, call_results = out), primary_calls, located_primary_calls, eq_offs, eq_keys, (ints, bools, unrenderable)))
     }
   }
 }
@@ -849,31 +849,15 @@ fn typed_eq_render_receiver_rows(checked: CheckedProgram, capture: TypedOccurren
 /// float channel stayed inert on the module lane for three releases (#2437).
 fn union_double_render_arg_offsets(checked: CheckedProgram, call_results: Array[Int]) -> Array[Int] {
   let out: Array[Int] = []
-  let mut i = 0
-  while i < Array::length(call_results) {
-    Array::push(out, value = Array::get(call_results, at = i))
-    i = i + 1
+  let seen: MutMap[Int, Int] = MutMap::new_int()
+  for off in call_results {
+    Array::push(out, value = off)
+    MutMap::set(seen, k = off, v = 1)
   }
-  let args = checked_double_render_offsets(checked)
-  let mut j = 0
-  while j < Array::length(args) {
-    let off = Array::get(args, at = j)
-    let mut seen = false
-    let mut k = 0
-    while k < Array::length(out) {
-      if Array::get(out, at = k) == off {
-        seen = true
-        k = Array::length(out)
-      } else {
-        k = k + 1
-      }
-    }
-    if seen {
-      ()
-    } else {
+  for off in checked_double_render_offsets(checked) {
+    if MutMap::insert_if_absent(seen, k = off, v = 1) {
       Array::push(out, value = off)
     }
-    j = j + 1
   }
   out
 }
@@ -1013,7 +997,7 @@ fn typed_lowering_located_observation_impl(repair_capture: Option[TypedOccurrenc
 export fn check_program_double_call_result_observation(_ stmts: Array[Stmt], checked_error_row: Bool) -> Option[(CheckedProgram, Array[Int], Array[Int], Array[String])] with Exception {
   match check_program_double_call_result_observation_impl(stmts, checked_error_row = checked_error_row) {
     None => None,
-    Some((checked, out, _, _, eq_offs, eq_keys)) => Some((checked, out, eq_offs, eq_keys))
+    Some((checked, out, _, _, eq_offs, eq_keys, _)) => Some((checked, out, eq_offs, eq_keys))
   }
 }
 
@@ -1048,12 +1032,22 @@ export fn check_program_scalar_lowering_observation(_ stmts: Array[Stmt], checke
 /// all is located-vacuously and answers `Some((checked, []))` too; an empty set
 /// classifies nothing either way, so that direction cannot be wrong.
 export fn check_program_double_call_result_located_observation(_ stmts: Array[Stmt], checked_error_row: Bool) -> Option[(CheckedProgram, Array[Int], Array[Int], Array[String])] with Exception {
+  match check_program_double_call_and_render_located_observation(stmts, checked_error_row = checked_error_row) {
+    Some((checked, out, eq_offs, eq_keys, _)) => Some((checked, out, eq_offs, eq_keys)),
+    None => None
+  }
+}
+
+/// The same observation with what `checked_int_bool_and_unrenderable_render_offsets`
+/// answers for the checked program, from the walk that already finds the render
+/// rows.
+export fn check_program_double_call_and_render_located_observation(_ stmts: Array[Stmt], checked_error_row: Bool) -> Option[(CheckedProgram, Array[Int], Array[Int], Array[String], (Array[Int], Array[Int], Array[Int]))] with Exception {
   match check_program_double_call_result_observation_impl(stmts, checked_error_row = checked_error_row) {
     None => None,
-    Some((checked, out, primary_calls, located_primary_calls, eq_offs, eq_keys)) => if primary_calls > 0 && located_primary_calls == 0 {
+    Some((checked, out, primary_calls, located_primary_calls, eq_offs, eq_keys, renders)) => if primary_calls > 0 && located_primary_calls == 0 {
       None
     } else {
-      Some((checked, out, eq_offs, eq_keys))
+      Some((checked, out, eq_offs, eq_keys, renders))
     }
   }
 }
