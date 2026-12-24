@@ -511,6 +511,10 @@ ur_refused fixtures/err_eq_shadowed_witness_target_refused.vibe 'the type `T` st
 # witness compares that field.
 ur_refused fixtures/err_eq_erased_constructor_witness_refused.vibe 'the type parameter `F` is erased here, so there is no `Eq` witness that compares a `Cell[F[Int]]` by content' 'compare at a concrete type, or take the comparison as a parameter' linear 'fixtures/err_eq_erased_constructor_witness_refused.vibe: line 12:3'
 ur_refused fixtures/err_eq_erased_constructor_witness_refused.vibe 'the type parameter `F` is erased here, so there is no `Eq` witness that compares a `Cell[F[Int]]` by content' 'compare at a concrete type, or take the comparison as a parameter' gc 'fixtures/err_eq_erased_constructor_witness_refused.vibe: line 12:3'
+# #4284: the value is known by the name of its type only, without the arguments
+# that its witness reads.
+ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 19:6'
+ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 19:6'
 # #4265: and for a call through a local of unknown type that hides a top-level function, which
 # that function's result used to type.
 ur_refused fixtures/err_shadowed_function_witness_refused.vibe 'the type `F` stands for is needed for its `Tag` witness and is not available here' 'annotate the argument this call reads `F` from' linear 'fixtures/err_shadowed_function_witness_refused.vibe: line 33:3'

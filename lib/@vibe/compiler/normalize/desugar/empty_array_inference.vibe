@@ -29,7 +29,7 @@ import ./binding_shape_inference.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  ctor_payload_idx_key, ctor_payload_key, shape_inner, shape_is_composite, tuple_shape_parts
+  ctor_payload_idx_key, ctor_payload_key, dtd_tuple_elem_names_of_ann, shape_inner, shape_is_composite, tuple_shape_parts
 }
 
 import ./callable_names.vibe {
@@ -37,7 +37,7 @@ import ./callable_names.vibe {
 }
 
 import ./constructor_annotations.vibe {
-  dtd_tuple_parts_of_shape
+  dtd_tuple_parts_of_shape, texpr_shape
 }
 
 import ./env_keys.vibe {
@@ -65,7 +65,7 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_eq_shape, ty_to_row_shape
 }
 
 import ./formal_scope.vibe {
@@ -799,10 +799,28 @@ fn applied_payload_rows_into(rows: Array[(String, String)], name: String, ctor: 
     0
   }
   if at < Array::length(payloads) {
-    match applied_generic_type(Array::get(payloads, at = at)) {
+    let payload = Array::get(payloads, at = at)
+    match applied_generic_type(payload) {
       Some((head, target)) => {
         Array::push(rows, value = (name, head))
         Array::push(rows, value = (impl_target_var_key(name), target))
+      },
+      None => tuple_payload_rows_into(rows = rows, name = name, payload = payload)
+    }
+  } else {
+    ()
+  }
+}
+
+/// The rows of `name` bound to a payload that is a tuple of applied types
+/// (`Option[(Cell[Int], Int)]`), as a `let` annotated with that tuple has them.
+fn tuple_payload_rows_into(rows: Array[(String, String)], name: String, payload: TypeExpr) -> Unit {
+  let recorded = declared_row_type(payload)
+  if texpr_shape(payload) == "" && !ty_contains_eq_unknown(payload) && !ty_name_is_ambiguous(recorded) {
+    match dtd_tuple_elem_names_of_ann(Some(recorded)) {
+      Some(names) => {
+        Array::push(rows, value = (tuple_shape_key(name), names))
+        Array::push(rows, value = (eq_shape_key(name), ty_to_row_shape(payload)))
       },
       None => ()
     }

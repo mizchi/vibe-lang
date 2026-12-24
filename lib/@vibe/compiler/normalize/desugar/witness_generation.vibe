@@ -64,7 +64,7 @@ import ./formal_scope.vibe {
 }
 
 import ./generic_equality.vibe {
-  eq_ty_has_formal
+  eq_derived_comparator_reads_formal, eq_ty_has_formal
 }
 
 import ./hash_key_generation.vibe {
@@ -436,6 +436,9 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
                 // which the wasm VALIDATOR rejected -- after `vibe check`
                 // certified the program. Refuse here instead, naming the edit
                 // (#2475's shape: a build error, not a bare trap).
+                if is_marked_formal_name(cname) {
+                  throw(unknown_witness_type_msg(trait_name))
+                }
                 throw(String::concat("add a body for `", String::concat(m, String::concat("` to `impl ", String::concat(trait_ref_name(trait_name), String::concat(" for ", String::concat(cname, String::concat("`: a method-bearing trait's impl must implement every method, and there is no `", String::concat(qm, "` to fall back to")))))))))
               }
             }
@@ -622,6 +625,12 @@ fn dict_for_trait_in_scope(dict_binds: Array[(String, String, String, Array[Stri
       }
     }
   }
+}
+
+/// The refusal of a call on a value whose type is not known here, or is known
+/// without its arguments where the `Eq` witness reads them.
+fn unknown_witness_type_msg(_ trait_name: String) -> String {
+  "add an explicit type annotation to the argument binding before this trait call: the type needed for `" + trait_ref_name(trait_name) + "` is not available here" + witness_call_marker()
 }
 
 /// The refusal of a call whose arguments do not say what `type_param` stands
@@ -985,7 +994,11 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
             TyName(nm)
           } else match actual {
             Some(inferred) => inferred,
-            None => TyName(nm)
+            None => if trait_ref_name(trait_name) == dtd_eq_witness_trait() && !formal_in_scope(nm) && eq_derived_comparator_reads_formal(declared_type_name(nm)) {
+              throw(unknown_witness_type_msg(trait_name))
+            } else {
+              TyName(nm)
+            }
           }
           // The value the witness is for: an element of an `Array[T]` receiver.
           let witnessed_value = if is_elem_recv {
@@ -1011,7 +1024,7 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
         } else {
           // An ordinary receiver needs a dictionary here. Omitting it emits
           // an invalid call, including for unresolved builtin value aliases.
-          throw("add an explicit type annotation to the argument binding before this trait call: the type needed for `" + trait_ref_name(trait_name) + "` is not available here")
+          throw(unknown_witness_type_msg(trait_name))
         }
       }
     } else {
