@@ -1,6 +1,10 @@
 // lib/@vibe/compiler/checker/checker_region_retention.vibe — the parts an
 // expression's value can come from, for the retention and provenance checks.
 
+import @vibe/core {
+  struct MutMap
+}
+
 import @vibe/compiler/core {
   Expr, Pat, Type, TypeEnv, expr_children
 }
@@ -9,6 +13,32 @@ import @vibe/compiler/core {
 /// name, so a call can find the body of a function it names wherever the
 /// declaration sits in the file. Filled by `retention_begin_module`.
 export let retention_decls: Array[(String, Expr)] = []
+
+/// The first row of each name among the leading `retention_decl_indexed` rows.
+let retention_decl_rows: Array[MutMap[String, Int]] = [MutMap::new_string()]
+let retention_decl_indexed: Array[Int] = [0]
+
+/// Empty `retention_decls`: the only way it shrinks, so the index holds.
+export fn retention_decls_clear() -> Unit {
+  Array::truncate(retention_decls, length = 0)
+  Array::set(retention_decl_rows, at = 0, value = MutMap::new_string())
+  Array::set(retention_decl_indexed, at = 0, value = 0)
+}
+
+/// The first row of `retention_decls` named `name`, or -1.
+export fn retention_decl_index(_ name: String) -> Int {
+  let rows = Array::get(retention_decl_rows, at = 0)
+  let mut i = Array::get(retention_decl_indexed, at = 0)
+  while i < Array::length(retention_decls) {
+    let _first = MutMap::insert_if_absent(rows, k = Array::get(retention_decls, at = i).0, v = i)
+    i = i + 1
+  }
+  Array::set(retention_decl_indexed, at = 0, value = i)
+  match MutMap::get(rows, k = name) {
+    Some(row) => row,
+    None => -1
+  }
+}
 
 /// The environment of the top-level statement being checked: the scope a
 /// top-level function's body is re-checked in, which binds what the module
@@ -22,16 +52,12 @@ export let hce_decl_facts: Array[(String, Bool)] = []
 
 /// The value a top-level declaration of the module being checked binds.
 export fn retention_decl_value(_ name: String) -> Option[Expr] {
-  let mut out: Option[Expr] = None
-  for d in retention_decls {
-    match out {
-      None => if d.0 == name {
-        out = Some(d.1)
-      },
-      Some(_) => ()
-    }
+  let row = retention_decl_index(name)
+  if row < 0 {
+    None
+  } else {
+    Some(Array::get(retention_decls, at = row).1)
   }
-  out
 }
 
 /// #3488: the subexpressions `e`'s value may be, or hold: a literal's fields

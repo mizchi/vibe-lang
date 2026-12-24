@@ -37,6 +37,7 @@ import @vibe/compiler/core {
   split_top_level_commas,
   subst_apply,
   subst_bounds_for,
+  subst_vars_bound_to_vars,
   trait_defined,
   trait_method_sig_deep,
   trait_supers,
@@ -2127,6 +2128,9 @@ export fn record_local_let_rec_type(value: Expr, body: Expr, ty: Type, lane: Str
 /// the counter, so a stale row would alias a fresh variable.
 export let eq_formal_vars: Array[(Int, String)] = []
 
+/// Every spelling a binder has been recorded under in this check.
+let eq_formal_spellings: Array[MutMap[String, Int]] = [MutMap::new_string()]
+
 /// Parallel to `eq_formal_vars`: the binder's arity (`F[_]` records 1, a
 /// plain `T` records 0), so the suggested bound keeps the binder's kind --
 /// `[F[_]: Eq]`, not `[F: Eq]`, which would re-declare `F` at kind `Type`
@@ -2272,6 +2276,7 @@ export fn reset_eq_formal_vars() -> Unit {
   Array::truncate(scheme_constrained_formals, length = 0)
   Array::truncate(efn_substituted_formals, length = 0)
   Array::truncate(eq_formal_vars, length = 0)
+  Array::set(eq_formal_spellings, at = 0, value = MutMap::new_string())
   Array::truncate(eq_formal_arity, length = 0)
   Array::truncate(eq_formal_group, length = 0)
   Array::truncate(eq_formal_rigid, length = 0)
@@ -2392,6 +2397,7 @@ export fn eq_group_is_open(_ gid: Int) -> Bool {
 /// because the parser refuses a user-written `__Vfp_` type parameter
 /// (parse_type_param_kind) -- only AST the compiler built can carry it.
 export fn record_eq_formal_var(vid: Int, name: String, arity: Int, gid: Int, rigid: Bool) -> Unit {
+  MutMap::set(Array::get(eq_formal_spellings, at = 0), k = name, v = 1)
   if String::starts_with(name, prefix = "__Vfp_") {
     ()
   } else {
@@ -2603,24 +2609,23 @@ fn bounds_entail_eq(env: TypeEnv, bounds: Array[String]) -> Bool {
 /// spelling stay two entries (the message tells them apart).
 export fn eq_formal_names_for_var(id: Int, s: Subst, env: TypeEnv, out: Array[(Int, String)]) -> Unit {
   let rep_bounded = bounds_entail_eq(env = env, bounds = subst_bounds_for(s = s, id = id))
-  let mut i = 0
-  while i < Array::length(eq_formal_vars) {
-    let (vid, name) = Array::get(eq_formal_vars, at = i)
-    let stands_for = if vid == id {
-      true
-    } else {
-      match subst_apply(s = s, ty = CtVar(vid)) {
-        CtVar(rid) => rid == id,
-        _ => false
-      }
-    }
-    if stands_for && !rep_bounded && !bounds_entail_eq(env = env, bounds = subst_bounds_for(s = s, id = vid)) && !eq_formals_has_vid(items = out, vid = vid) {
-      Array::push(out, value = (vid, name))
-    } else {
-      ()
-    }
-    i = i + 1
+  let rows = if rep_bounded {
+    []
+  } else {
+    eq_formal_vars
   }
+  let linked = subst_vars_bound_to_vars(s = s, rows = rows)
+  for row in rows {
+    let (vid, name) = row
+    let stands_for = vid == id || (MutMap::has(linked, k = vid) && match subst_apply(s = s, ty = CtVar(vid)) {
+      CtVar(rid) => rid == id,
+      _ => false
+    })
+    if stands_for && !bounds_entail_eq(env = env, bounds = subst_bounds_for(s = s, id = vid)) && !eq_formals_has_vid(items = out, vid = vid) {
+      Array::push(out, value = (vid, name))
+    }
+  }
+  ()
 }
 
 /// #2066: the variables that stand for a type parameter of an open generic
@@ -2687,16 +2692,9 @@ fn bounds_name_send(_ bounds: Array[String]) -> Bool {
 }
 
 fn eq_formals_has_vid(items: Array[(Int, String)], vid: Int) -> Bool {
-  let mut i = 0
   let mut found = false
-  while i < Array::length(items) {
-    let (v, _) = Array::get(items, at = i)
-    if v == vid {
-      found = true
-      i = Array::length(items)
-    } else {
-      i = i + 1
-    }
+  for item in items {
+    found = found || item.0 == vid
   }
   found
 }
@@ -2854,7 +2852,7 @@ export fn exception_kind_formals_in_env(te: TypeExpr, env: TypeEnv, acc: Array[S
     // A CtVar is a TYPE formal only when a binder recorded it under this
     // name; an unannotated VALUE parameter is a CtVar too, and treating it as
     // a formal let `let y: T = 1` shadow a real `type T` (#3022 review).
-    let is_formal = match env_lookup(env = env, name = name) {
+    let is_formal = MutMap::has(Array::get(eq_formal_spellings, at = 0), k = name) && match env_lookup(env = env, name = name) {
       Some(t) => match t {
         CtVar(vid) => {
           let row = eq_formal_row_of(vid)

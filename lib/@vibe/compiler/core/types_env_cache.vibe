@@ -1953,8 +1953,87 @@ fn subst_read_snapshot_push(key: String, ty: Type, seen: MutMap[String, Int], ro
   }
 }
 
+/// The chain without its value bindings, which the read snapshot in front of
+/// it already answers: a variable nothing binds is then settled without
+/// walking every binding.
+fn subst_without_value_binds(_ s: Subst) -> Subst {
+  let kept: Array[Subst] = []
+  let mut cur = s
+  let mut done = false
+  while !done {
+    match cur {
+      SubstEmpty => done = true,
+      SubstBind(_, _, rest) => cur = rest,
+      SubstValueRange(_, rest) => cur = rest,
+      SubstBound(_, _, rest) => {
+        Array::push(kept, value = cur)
+        cur = rest
+      },
+      SubstEffBind(_, _, rest) => {
+        Array::push(kept, value = cur)
+        cur = rest
+      },
+      SubstCached(_, _, rest) => {
+        Array::push(kept, value = cur)
+        cur = rest
+      }
+    }
+  }
+  let mut out = SubstEmpty
+  let mut i = Array::length(kept) - 1
+  while i >= 0 {
+    out = match Array::get(kept, at = i) {
+      SubstBound(id, bounds, _) => SubstBound(id, bounds, out),
+      SubstEffBind(name, row, _) => SubstEffBind(name, row, out),
+      SubstCached(values, bounds, _) => SubstCached(values, bounds, out),
+      _ => out
+    }
+    i = i - 1
+  }
+  out
+}
+
+/// Which of the variables in `rows` are bound to another variable, from one
+/// walk of the chain. A lookup per variable walks it once each.
+export fn subst_vars_bound_to_vars(s: Subst, rows: Array[(Int, String)]) -> MutMap[Int, Int] {
+  let pending: MutMap[Int, Int] = MutMap::new_int()
+  for row in rows {
+    MutMap::set(pending, k = row.0, v = 1)
+  }
+  let out: MutMap[Int, Int] = MutMap::new_int()
+  let note = (id: Int, ty: Type) -> Unit {
+    if MutMap::delete(pending, k = id) && ty is CtVar(_) {
+      MutMap::set(out, k = id, v = 1)
+    }
+  }
+  let mut cur = s
+  let mut done = false
+  while !done && MutMap::size(pending) > 0 {
+    match cur {
+      SubstEmpty => done = true,
+      SubstBind(id, ty, rest) => {
+        note(id, ty)
+        cur = rest
+      },
+      SubstBound(_, _, rest) => cur = rest,
+      SubstEffBind(_, _, rest) => cur = rest,
+      SubstValueRange(_, rest) => cur = rest,
+      SubstCached(cache, _, rest) => {
+        for id in MutMap::keys(pending) {
+          let key = __to_string(id)
+          if Map::has_key(cache, key = key) {
+            note(id, Map::get(cache, key = key))
+          }
+        }
+        cur = rest
+      }
+    }
+  }
+  out
+}
+
 /// Index current value lookup answers for a completed substitution's read
-/// phase. Keep the original chain for bounds, effects and missing values.
+/// phase. Keep the original chain's bounds and effects.
 /// Bounded map chunks avoid quadratic builder work on a large substitution.
 export fn subst_cache_read_snapshot(_ s: Subst) -> Subst {
   let seen: MutMap[String, Int] = MutMap::new_string()
@@ -1996,7 +2075,7 @@ export fn subst_cache_read_snapshot(_ s: Subst) -> Subst {
     Array::push(caches, value = MapBuilder::freeze(builder))
   }
   let empty_bounds: Map[String, Array[String]] = Map::new()
-  let mut out = s
+  let mut out = subst_without_value_binds(s)
   let mut j = Array::length(caches)
   while j > 0 {
     j = j - 1
