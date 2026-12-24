@@ -1993,8 +1993,10 @@ fn subst_without_value_binds(_ s: Subst) -> Subst {
   out
 }
 
-/// Which of the variables in `rows` are bound to another variable, from one
-/// walk of the chain. A lookup per variable walks it once each.
+/// Which of the variables in `rows` are bound to a type `subst_apply` can
+/// resolve to a variable, from one walk of the chain: another variable, or an
+/// application, which an identity alias constructor reduces to its argument.
+/// A lookup per variable walks the chain once each.
 export fn subst_vars_bound_to_vars(s: Subst, rows: Array[(Int, String)]) -> MutMap[Int, Int] {
   let pending: MutMap[Int, Int] = MutMap::new_int()
   for row in rows {
@@ -2002,7 +2004,13 @@ export fn subst_vars_bound_to_vars(s: Subst, rows: Array[(Int, String)]) -> MutM
   }
   let out: MutMap[Int, Int] = MutMap::new_int()
   let note = (id: Int, ty: Type) -> Unit {
-    if MutMap::delete(pending, k = id) && ty is CtVar(_) {
+    let may_be_var = match ty {
+      CtVar(_) => true,
+      CtApplied(_, _) => true,
+      CtNamed(name, _) => name == hkt_app_name(),
+      _ => false
+    }
+    if MutMap::delete(pending, k = id) && may_be_var {
       MutMap::set(out, k = id, v = 1)
     }
   }

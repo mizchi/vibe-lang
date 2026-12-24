@@ -952,6 +952,26 @@ test "an annotated lambda compares by content" {
 }
 ```
 
+**And for a type parameter the body fixes to a type that is still open**
+(#4290). Passing `x: T` to a function that takes `Array[E]` makes `T` an
+`Array[_]` whose element every caller picks. The checker rejects an `==` on
+it; write the type out in the signature instead:
+
+```vibe skip
+// rejected: write the type out in the signature in place of the type
+// parameter `T`, with a concrete type or an `Eq`-bounded type parameter
+// (`[E: Eq]`) for each `_` of `Array[_]`; ...
+fn size[E](_ a: Array[E]) -> Int { Array::length(a) }
+fn same_sized[T](x: T, y: T) -> Bool { size(x) == size(y) && x == y }
+```
+
+```vibe
+fn size[E](_ a: Array[E]) -> Int { Array::length(a) }
+fn same_sized[E: Eq](x: Array[E], y: Array[E]) -> Bool {
+  size(x) == size(y) && x == y
+}
+```
+
 **The builtin `Eq` dispatches** (#2523). `builtin_traits.vibe` still spells
 `export trait Eq` with no methods, but the checker registers that trait as
 method-bearing and the lowering injects `equals(Self, Self) -> Bool` when a
