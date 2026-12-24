@@ -363,13 +363,13 @@ fn for_iterand_is_scalar(_ t: Type) -> Bool {
 
 /// What a `for` over a closure binds: the `T` of the `Option[T]` the closure
 /// answers, with a result still open made an `Option`. None when the loop
-/// cannot drive it: it takes parameters, or answers anything else.
+/// cannot drive it: it takes parameters, or answers anything else, a value of
+/// unknown type included (`for_not_pull_message`).
 fn for_pull_element(params: Array[Type], result: Type, s: Subst, c: Int) -> Option[(Type, Subst, Int)] {
   if Array::length(params) > 0 {
     None
   } else match subst_apply(s = s, ty = result) {
     CtOption(elem) => Some((elem, s, c)),
-    CtUnknown => Some((CtUnknown, s, c)),
     CtVar(id) => {
       let (elem, nc) = fresh_var(c)
       match unify(a = CtVar(id), b = CtOption(elem), s = s) {
@@ -378,6 +378,20 @@ fn for_pull_element(params: Array[Type], result: Type, s: Subst, c: Int) -> Opti
       }
     },
     _ => None
+  }
+}
+
+/// Why `for_pull_element` has no answer, with the edit. A result nobody typed
+/// may well be an `Option`, so its message asks for the annotation.
+fn for_not_pull_message(params: Array[Type], result: Type, s: Subst) -> String {
+  let unknown = match subst_apply(s = s, ty = result) {
+    CtUnknown => Array::length(params) == 0,
+    _ => false
+  }
+  if unknown {
+    "for loop requires an iterable (Array or iterator), and the type of what this function returns is not known here: annotate it (`let next: () -> Option[Int] = ..`), or call the function to loop over what it returns"
+  } else {
+    "for loop requires an iterable (Array or iterator): call the function to loop over what it returns, or use one of type `() -> Option[T]`"
   }
 }
 
@@ -2211,7 +2225,7 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
             // The loop would call it, and read a value that is not an
             // `Option` as one.
             None => {
-              Array::push(errors, value = String::concat("for loop requires an iterable (Array or iterator): call the function to loop over what it returns, or use one of type `() -> Option[T]`", off_marker(railway_expr_off(iterable))))
+              Array::push(errors, value = String::concat(for_not_pull_message(params = params, result = result, s = s1), off_marker(railway_expr_off(iterable))))
               (CtUnknown, s1, c1)
             }
           }
