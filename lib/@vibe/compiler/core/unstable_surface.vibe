@@ -38,36 +38,50 @@ export fn unstable_package_note(_ name: String) -> String {
 /// Whether a module's text could possibly carry such an import. Cheap and
 /// deliberately loose -- the caller confirms with a token scan.
 ///
-/// A mention on a line whose first non-blank characters are `//` does not
-/// count: such a line is a comment or the inside of a multi-line string, and
-/// neither can hold an import. That is still an over-match everywhere else,
-/// so the token scan keeps the verdict. It matters because the compiler's own
-/// sources mention the package in comments -- about 2.4 MB of them -- and
-/// every candidate is lexed in full by the closure scan (~37 MB of the
-/// self-compile heap before this).
+/// An import spells the package right after the word `import`, so a mention
+/// counts when only blanks separate it from that word, or from the start of
+/// its line (the word may end an earlier line). One on a line that begins with
+/// `//` does not: such a line is a comment or the inside of a multi-line
+/// string. It matters because the compiler's own sources mention the package
+/// in comments and messages, and every candidate is lexed in full: the whole
+/// flattened compiler, on the lane that compiles it from one text.
 export fn text_mentions_unstable_package(_ text: String) -> Bool {
-  if String::index_of(text, needle = unstable_package_name) < 0 {
+  let first = String::index_of(text, needle = unstable_package_name)
+  if first < 0 {
     false
   } else {
     let n = String::length(text)
-    let mut i = 0
+    let mut i = first
     let mut found = false
     while !found && i < n {
-      // `i` is at a line start: skip its indentation, then the whole line if
-      // it is a `//` line, else look for the name up to the line's end.
-      while i < n && (String::byte_at(text, at = i) == ' ' || String::byte_at(text, at = i) == '\t') {
-        i = i + 1
-      }
-      let comment = i + 1 < n && String::byte_at(text, at = i) == '/' && String::byte_at(text, at = i + 1) == '/'
-      while i < n && String::byte_at(text, at = i) != '\n' {
-        if !comment && !found && unstable_name_at(text = text, at = i) {
-          found = true
-        }
-        i = i + 1
+      if String::byte_at(text, at = i) == '@' && unstable_name_at(text = text, at = i) && unstable_mention_may_import(text = text, at = i) {
+        found = true
       }
       i = i + 1
     }
     found
+  }
+}
+
+fn unstable_mention_may_import(text: String, at: Int) -> Bool {
+  // The last non-blank byte before the mention on its own line, if any.
+  let mut before = at - 1
+  while before >= 0 && String::byte_at(text, at = before) != '\n' && String::byte_at(text, at = before) <= ' ' {
+    before = before - 1
+  }
+  if before < 0 || String::byte_at(text, at = before) == '\n' {
+    true
+  } else if before < 5 || String::substring(text, start = before - 5, end = before + 1) != "import" {
+    false
+  } else {
+    let mut line = before
+    while line > 0 && String::byte_at(text, at = line - 1) != '\n' {
+      line = line - 1
+    }
+    while String::byte_at(text, at = line) == ' ' || String::byte_at(text, at = line) == '\t' {
+      line = line + 1
+    }
+    !(String::byte_at(text, at = line) == '/' && String::byte_at(text, at = line + 1) == '/')
   }
 }
 

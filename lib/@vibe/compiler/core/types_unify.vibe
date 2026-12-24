@@ -9,7 +9,7 @@ import ./ast.vibe {
 }
 
 import ./expr_children.vibe {
-  expr_child_at, expr_children_pop, expr_children_push, expr_children_top
+  expr_any_node
 }
 
 import @vibe/ast {
@@ -2617,23 +2617,33 @@ export fn stmts_use_prelude_ordering(_ stmts: Array[Stmt]) -> Bool {
   let mut found = false
   let mut i = 0
   while !found && i < Array::length(stmts) {
-    found = match Array::get(stmts, at = i) {
-      SStruct(_, _, _, derives, _, _) => strings_contain_ord(derives),
-      SEnum(_, _, _, _, derives) => strings_contain_ord(derives),
+    let stmt = Array::get(stmts, at = i)
+    found = stmt_declares_prelude_ordering_use(stmt) || match stmt {
       SLet(_, _, _, _, body) => expr_uses_prelude_ordering(body),
       SLetMut(_, _, body) => expr_uses_prelude_ordering(body),
-      SLetPat(pat, body) => pat_names_prelude_ordering(pat) || expr_uses_prelude_ordering(body),
+      SLetPat(_, body) => expr_uses_prelude_ordering(body),
       STest(_, body) => expr_uses_prelude_ordering(body),
       SBench(_, body) => expr_uses_prelude_ordering(body),
       SExample(_, body) => expr_uses_prelude_ordering(body),
       SExpr(body) => expr_uses_prelude_ordering(body),
       SModule(_, _, body) => stmts_use_prelude_ordering(body),
-      SQualifiedPatternRefs(refs) => qualified_refs_name_ordering(refs),
       _ => false
     }
     i = i + 1
   }
   found
+}
+
+/// The part of `stmts_use_prelude_ordering` a statement answers without its
+/// expressions: a `derive (Ord)`, a top-level pattern, a qualified pattern.
+export fn stmt_declares_prelude_ordering_use(_ stmt: Stmt) -> Bool {
+  match stmt {
+    SStruct(_, _, _, derives, _, _) => strings_contain_ord(derives),
+    SEnum(_, _, _, _, derives) => strings_contain_ord(derives),
+    SLetPat(pat, _) => pat_names_prelude_ordering(pat),
+    SQualifiedPatternRefs(refs) => qualified_refs_name_ordering(refs),
+    _ => false
+  }
 }
 
 fn strings_contain_ord(_ names: Array[String]) -> Bool {
@@ -2658,34 +2668,39 @@ fn qualified_refs_name_ordering(_ refs: Array[(String, String)]) -> Bool {
 }
 
 fn name_is_prelude_ordering_ctor(_ name: String) -> Bool {
-  is_prelude_ordering_variant(name) || String::starts_with(name, prefix = "Ordering::")
+  // The first byte (`L`, `E`, `G`, `O`) rules out almost every identifier.
+  if String::length(name) == 0 {
+    false
+  } else {
+    match String::char_code_at(name, at = 0) {
+      76 => name == "Less",
+      69 => name == "Equal",
+      71 => name == "Greater",
+      79 => String::starts_with(name, prefix = "Ordering::"),
+      _ => false
+    }
+  }
 }
 
 fn expr_uses_prelude_ordering(_ e: Expr) -> Bool {
+  expr_any_node(expr = e, pred = node_names_prelude_ordering)
+}
+
+/// Whether this node alone names a constructor of the prelude `Ordering`: an
+/// identifier, or a pattern of its own match arms.
+export fn node_names_prelude_ordering(_ e: Expr) -> Bool {
   match e {
     EIdent(name, _) => name_is_prelude_ordering_ctor(name),
-    EMatch(scrutinee, arms) => {
-      let mut found = expr_uses_prelude_ordering(scrutinee)
+    EMatch(_, arms) => {
+      let mut found = false
       let mut i = 0
       while !found && i < Array::length(arms) {
-        let (pat, body) = Array::get(arms, at = i)
-        found = pat_names_prelude_ordering(pat) || expr_uses_prelude_ordering(body)
+        found = pat_names_prelude_ordering(Array::get(arms, at = i).0)
         i = i + 1
       }
       found
     },
-    _ => {
-      let mark = expr_children_push(e)
-      let top = expr_children_top()
-      let mut i = mark
-      let mut found = false
-      while !found && i < top {
-        found = expr_uses_prelude_ordering(expr_child_at(i))
-        i = i + 1
-      }
-      expr_children_pop(mark)
-      found
-    }
+    _ => false
   }
 }
 

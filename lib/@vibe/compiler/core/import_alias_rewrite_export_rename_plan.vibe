@@ -39,6 +39,7 @@ import ./import_alias_rewrite_pat_binds_shadowing_name.vibe {
   alias_map_without_names,
   aliasidx_build,
   aliasidx_build_mode,
+  boundary_payload_is_valid,
   builtin_iterator_origin_marker_prefix,
   builtin_iterator_serialized_boundary_path,
   builtin_iterator_serialized_boundary_payload_prefix,
@@ -447,6 +448,19 @@ export fn builtin_iterator_serialized_boundary_from_markers(_ markers: Array[Str
 }
 
 /// Recover marker payload from the reserved source-text cache carrier.
+/// Whether `builtin_iterator_serialized_boundary_markers` answers `Some`, for a
+/// caller that does not read the markers.
+export fn is_serialized_source_boundary(_ stmt: Stmt) -> Bool {
+  match stmt {
+    SImport(path, items) => if String::starts_with(path, prefix = builtin_iterator_serialized_boundary_payload_prefix()) && Array::length(items) == 0 {
+      boundary_payload_is_valid(String::substring(path, start = String::length(builtin_iterator_serialized_boundary_payload_prefix()), end = String::length(path)))
+    } else {
+      path == builtin_iterator_serialized_boundary_path()
+    },
+    _ => false
+  }
+}
+
 export fn builtin_iterator_serialized_boundary_markers(_ stmt: Stmt) -> Option[Array[String]] {
   match stmt {
     SImport(path, items) => if String::starts_with(path, prefix = builtin_iterator_serialized_boundary_payload_prefix()) && Array::length(items) == 0 {
@@ -2714,10 +2728,7 @@ fn rewrite_builtin_shadow_refs(stmts: Array[Stmt], rename_defs: Bool) -> Unit {
 fn is_source_unit_boundary(_ stmt: Stmt) -> Bool {
   match stmt {
     SReExportSourceBoundary(_, _) => true,
-    SImport(_, _) => match builtin_iterator_serialized_boundary_markers(stmt) {
-      Some(_) => true,
-      None => false
-    },
+    SImport(_, _) => is_serialized_source_boundary(stmt),
     _ => false
   }
 }

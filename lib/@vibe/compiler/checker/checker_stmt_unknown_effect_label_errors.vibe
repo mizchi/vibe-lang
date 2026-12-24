@@ -1072,13 +1072,16 @@ export fn canonicalize_stdin_provider_type_import_heads_reporting_change(_ stmts
 /// qualified variant (`Res::Ok`), a lowercase name, and a constructor that is
 /// only USED are untouched.
 export fn collect_constructor_binder_errors(stmts: Array[Stmt], env: TypeEnv, errors: Array[String]) -> Unit {
-  let names: Array[String] = ["Some", "None"]
-  let owners: Array[String] = ["", ""]
+  // Constructor name -> the enum it belongs to; the first declaration of a
+  // name keeps it. Every binder of the module is looked up here.
+  let ctors: MutMap[String, String] = MutMap::new_string()
+  cb_add_ctor(ctors = ctors, name = "Some", owner = "")
+  cb_add_ctor(ctors = ctors, name = "None", owner = "")
   let mut i = 0
   while i < Array::length(stmts) {
     match Array::get(stmts, at = i) {
-      SEnum(_, ename, _, variants, _) => cb_push_variants(names = names, owners = owners, ename = ename, variants = variants),
-      SSuberror(_, ename, variants) => cb_push_variants(names = names, owners = owners, ename = ename, variants = variants),
+      SEnum(_, ename, _, variants, _) => cb_push_variants(ctors = ctors, ename = ename, variants = variants),
+      SSuberror(_, ename, variants) => cb_push_variants(ctors = ctors, ename = ename, variants = variants),
       _ => ()
     }
     i = i + 1
@@ -1087,14 +1090,8 @@ export fn collect_constructor_binder_errors(stmts: Array[Stmt], env: TypeEnv, er
   let mut d = 0
   while d < Array::length(imported) {
     match Array::get(imported, at = d) {
-      TDEnum(ename, _, variants) => {
-        let mut v = 0
-        while v < Array::length(variants) {
-          let (vname, _) = Array::get(variants, at = v)
-          Array::push(names, value = vname)
-          Array::push(owners, value = ename)
-          v = v + 1
-        }
+      TDEnum(ename, _, variants) => for variant in variants {
+        cb_add_ctor(ctors = ctors, name = variant.0, owner = ename)
       },
       _ => ()
     }
@@ -1104,16 +1101,16 @@ export fn collect_constructor_binder_errors(stmts: Array[Stmt], env: TypeEnv, er
   while s < Array::length(stmts) {
     match Array::get(stmts, at = s) {
       SLet(_, _, name, _, value) => {
-        cb_check(name = name, kind = "declaration", off = 0 - 1, owner = name, names = names, owners = owners, errors = errors)
-        cb_walk(e = value, owner = name, names = names, owners = owners, errors = errors)
+        cb_check(name = name, kind = "declaration", off = 0 - 1, owner = name, ctors = ctors, errors = errors)
+        cb_walk(e = value, owner = name, ctors = ctors, errors = errors)
       },
       SLetMut(name, _, value) => {
-        cb_check(name = name, kind = "declaration", off = 0 - 1, owner = name, names = names, owners = owners, errors = errors)
-        cb_walk(e = value, owner = name, names = names, owners = owners, errors = errors)
+        cb_check(name = name, kind = "declaration", off = 0 - 1, owner = name, ctors = ctors, errors = errors)
+        cb_walk(e = value, owner = name, ctors = ctors, errors = errors)
       },
       SFnDecl(_, name, value, _, _) => {
-        cb_check(name = name, kind = "declaration", off = 0 - 1, owner = name, names = names, owners = owners, errors = errors)
-        cb_walk(e = value, owner = name, names = names, owners = owners, errors = errors)
+        cb_check(name = name, kind = "declaration", off = 0 - 1, owner = name, ctors = ctors, errors = errors)
+        cb_walk(e = value, owner = name, ctors = ctors, errors = errors)
       },
       SImport(_, items) => {
         let mut k = 0
@@ -1123,16 +1120,16 @@ export fn collect_constructor_binder_errors(stmts: Array[Stmt], env: TypeEnv, er
             // Anchored at the IMPORTED name: the alias is used throughout
             // the file, so it cannot locate the import, while an aliased
             // name normally appears once -- on this import line.
-            Some(alias) => cb_check(name = alias, kind = "import alias", off = 0 - 1, owner = item.name, names = names, owners = owners, errors = errors),
+            Some(alias) => cb_check(name = alias, kind = "import alias", off = 0 - 1, owner = item.name, ctors = ctors, errors = errors),
             None => ()
           }
           k = k + 1
         }
       },
-      STest(tname, body) => cb_walk(e = body, owner = tname, names = names, owners = owners, errors = errors),
-      SBench(bname, body) => cb_walk(e = body, owner = bname, names = names, owners = owners, errors = errors),
-      SExpr(body) => cb_walk(e = body, owner = "", names = names, owners = owners, errors = errors),
-      SStruct(_, sname, _, _, _, _) => cb_struct_check(sname = sname, names = names, owners = owners, errors = errors),
+      STest(tname, body) => cb_walk(e = body, owner = tname, ctors = ctors, errors = errors),
+      SBench(bname, body) => cb_walk(e = body, owner = bname, ctors = ctors, errors = errors),
+      SExpr(body) => cb_walk(e = body, owner = "", ctors = ctors, errors = errors),
+      SStruct(_, sname, _, _, _, _) => cb_struct_check(sname = sname, ctors = ctors, errors = errors),
       _ => ()
     }
     s = s + 1
@@ -1145,19 +1142,8 @@ export fn collect_constructor_binder_errors(stmts: Array[Stmt], env: TypeEnv, er
 /// constructors and silently built the one declared LATER in the file --
 /// measured on main at db57c1401, swapping the two declarations turned
 /// `B(3)` from an `E` into a `B`. Refused at the struct, with the rename.
-fn cb_struct_check(sname: String, names: Array[String], owners: Array[String], errors: Array[String]) -> Unit {
-  let mut idx = 0 - 1
-  let mut i = 0
-  while i < Array::length(names) && idx < 0 {
-    if Array::get(names, at = i) == sname {
-      idx = i
-    } else {
-      ()
-    }
-    i = i + 1
-  }
-  if idx >= 0 {
-    let enum_name = Array::get(owners, at = idx)
+fn cb_struct_check(sname: String, ctors: MutMap[String, String], errors: Array[String]) -> Unit {
+  if MutMap::get(ctors, k = sname) is Some(enum_name) {
     let what = if String::length(enum_name) == 0 {
       "the built-in `Option` constructor of that name"
     } else {
@@ -1174,26 +1160,31 @@ fn cb_struct_check(sname: String, names: Array[String], owners: Array[String], e
   }
 }
 
-fn cb_push_variants(names: Array[String], owners: Array[String], ename: String, variants: Array[(String, Array[TypeExpr])]) -> Unit {
+fn cb_push_variants(ctors: MutMap[String, String], ename: String, variants: Array[(String, Array[TypeExpr])]) -> Unit {
   let mut v = 0
   while v < Array::length(variants) {
     let (vname, _) = Array::get(variants, at = v)
-    Array::push(names, value = vname)
-    Array::push(owners, value = ename)
+    cb_add_ctor(ctors = ctors, name = vname, owner = ename)
     v = v + 1
   }
 }
 
+fn cb_add_ctor(ctors: MutMap[String, String], name: String, owner: String) -> Unit {
+  if !MutMap::has(ctors, k = name) {
+    MutMap::set(ctors, k = name, v = owner)
+  }
+}
+
 /// The binders an expression introduces, then its children.
-fn cb_walk(e: Expr, owner: String, names: Array[String], owners: Array[String], errors: Array[String]) -> Unit {
+fn cb_walk(e: Expr, owner: String, ctors: MutMap[String, String], errors: Array[String]) -> Unit {
   match e {
-    ELet(n, _, _, off) => cb_check(name = n, kind = "binding", off = off, owner = owner, names = names, owners = owners, errors = errors),
-    ELetMut(n, _, _, off) => cb_check(name = n, kind = "binding", off = off, owner = owner, names = names, owners = owners, errors = errors),
-    ELetRec(n, _, _) => cb_check(name = n, kind = "binding", off = 0 - 1, owner = owner, names = names, owners = owners, errors = errors),
+    ELet(n, _, _, off) => cb_check(name = n, kind = "binding", off = off, owner = owner, ctors = ctors, errors = errors),
+    ELetMut(n, _, _, off) => cb_check(name = n, kind = "binding", off = off, owner = owner, ctors = ctors, errors = errors),
+    ELetRec(n, _, _) => cb_check(name = n, kind = "binding", off = 0 - 1, owner = owner, ctors = ctors, errors = errors),
     EForIn(v, k, _, _, _) => {
-      cb_check(name = v, kind = "loop variable", off = 0 - 1, owner = owner, names = names, owners = owners, errors = errors)
+      cb_check(name = v, kind = "loop variable", off = 0 - 1, owner = owner, ctors = ctors, errors = errors)
       match k {
-        Some(kn) => cb_check(name = kn, kind = "loop variable", off = 0 - 1, owner = owner, names = names, owners = owners, errors = errors),
+        Some(kn) => cb_check(name = kn, kind = "loop variable", off = 0 - 1, owner = owner, ctors = ctors, errors = errors),
         None => ()
       }
     },
@@ -1201,7 +1192,7 @@ fn cb_walk(e: Expr, owner: String, names: Array[String], owners: Array[String], 
       let mut p = 0
       while p < Array::length(params) {
         let (pname, _) = Array::get(params, at = p)
-        cb_check(name = cb_param_base(pname), kind = "parameter", off = 0 - 1, owner = owner, names = names, owners = owners, errors = errors)
+        cb_check(name = cb_param_base(pname), kind = "parameter", off = 0 - 1, owner = owner, ctors = ctors, errors = errors)
         p = p + 1
       }
     },
@@ -1211,7 +1202,7 @@ fn cb_walk(e: Expr, owner: String, names: Array[String], owners: Array[String], 
   let end = expr_children_top()
   let mut i = mark
   while i < end {
-    cb_walk(e = expr_child_at(i), owner = owner, names = names, owners = owners, errors = errors)
+    cb_walk(e = expr_child_at(i), owner = owner, ctors = ctors, errors = errors)
     i = i + 1
   }
   expr_children_pop(mark)
@@ -1227,19 +1218,8 @@ fn cb_param_base(_ name: String) -> String {
   }
 }
 
-fn cb_check(name: String, kind: String, off: Int, owner: String, names: Array[String], owners: Array[String], errors: Array[String]) -> Unit {
-  let mut idx = 0 - 1
-  let mut i = 0
-  while i < Array::length(names) && idx < 0 {
-    if Array::get(names, at = i) == name {
-      idx = i
-    } else {
-      ()
-    }
-    i = i + 1
-  }
-  if idx >= 0 {
-    let enum_name = Array::get(owners, at = idx)
+fn cb_check(name: String, kind: String, off: Int, owner: String, ctors: MutMap[String, String], errors: Array[String]) -> Unit {
+  if MutMap::get(ctors, k = name) is Some(enum_name) {
     let what = if name == "Some" && String::length(enum_name) == 0 {
       "the built-in `Option` constructor"
     } else if String::length(enum_name) == 0 {

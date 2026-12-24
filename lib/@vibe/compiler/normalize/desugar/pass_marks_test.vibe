@@ -1,0 +1,82 @@
+//# Pass marks: a clear mark must be proof that the pass's own scan finds
+// nothing, so every shape a pass rewrites is written here and must set it.
+
+import @vibe/compiler/core {
+  stmts_use_prelude_ordering
+}
+
+import @vibe/compiler/syntax {
+  lex, parse_program
+}
+
+import ./int32.vibe {
+  program_mentions_int32
+}
+
+import ./pass_marks.vibe {
+  desugar_pass_marks, pass_mark_call_placement, pass_mark_int32, pass_mark_ordering, pass_mark_spread
+}
+
+fn marks_of(_ src: String) -> Int with Exception {
+  desugar_pass_marks(parse_program(lex(src)))
+}
+
+/// Both answers for one program: the shared walk's, then the pass's own scan's.
+fn int32_answers(_ src: String) -> (Bool, Bool) with Exception {
+  let stmts = parse_program(lex(src))
+  ((desugar_pass_marks(stmts)&pass_mark_int32()) != 0, program_mentions_int32(stmts))
+}
+
+fn ordering_answers(_ src: String) -> (Bool, Bool) with Exception {
+  let stmts = parse_program(lex(src))
+  ((desugar_pass_marks(stmts)&pass_mark_ordering()) != 0, stmts_use_prelude_ordering(stmts))
+}
+
+test "a program without any of them has no mark" {
+  assert_eq(marks_of("struct P { x: Int }\nenum E { A(Int); B }\nfn f(x: Int) -> Int { match x { 0 => 1, n => n + 1 } }\nlet y = f(3)"), 0)
+}
+
+test "a labeled argument marks the placement pass, nested or not" {
+  assert((marks_of("let y = f(x = 3)")&pass_mark_call_placement()) != 0)
+  assert((marks_of("fn g() -> Int { if true { [f(1), f(x = 3)][0] } else { 0 } }")&pass_mark_call_placement()) != 0)
+}
+
+test "a spread marks the spread pass, nested or not" {
+  assert((marks_of("let y = [1, ...xs]")&pass_mark_spread()) != 0)
+  assert((marks_of("test \"t\" { let z = (0, [...xs]); () }")&pass_mark_spread()) != 0)
+}
+
+test "every spelling of a 32-bit type sets the mark its own scan finds" {
+  for src in [
+    "let y: Int32 = z",
+    "let y: Option[UInt32] = z",
+    "struct S { x: Array[Int32] }",
+    "enum E { A(UInt32); B }",
+    "type T = (Int, Int32)",
+    "trait Tr { m(Self, Int32) -> Int }",
+    "fn f(x: Int32) -> Int { 0 }",
+    "fn f(x: Int) -> UInt32 { g(x) }",
+    "fn f() -> Int { let h = (q: Int32) -> 1; 0 }",
+    "let y = Int::wrap_int32(3)",
+    "let y = Int32::to_int(z)",
+    "let y = Box[Int32]::{ v: z }"
+  ] {
+    assert_eq(int32_answers(src), (true, true))
+  }
+  assert_eq(int32_answers("let y: Int = Int::abs(z)"), (false, false))
+}
+
+test "every use of the prelude Ordering sets the mark its own scan finds" {
+  for src in [
+    "let y = Less",
+    "let y = f(1, Ordering::Greater)",
+    "let y = match z { Equal => 1, _ => 0 }",
+    "let y = match z { (Some(Less), _) => 1, _ => 0 }",
+    "let y = match z { Less | Greater => 1, _ => 0 }",
+    "struct S { x: Int } derive (Ord)",
+    "enum E { A; B } derive (Eq, Ord)"
+  ] {
+    assert_eq(ordering_answers(src), (true, true))
+  }
+  assert_eq(ordering_answers("struct S { x: Int } derive (Eq)\nlet y = Lesser"), (false, false))
+}
