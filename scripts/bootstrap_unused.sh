@@ -31,7 +31,7 @@ compile() { # <output> <compiler> <entry> <input> <program entry> [VAR=VALUE..]
   shift 5
   env -u VIBE_COVERAGE -u VIBE_COV_OUT -u VIBE_BACKEND -u VIBE_CFG -u VIBE_EMIT_MERGED_SOURCE -u VIBE_EMIT_MODULE_SOURCE \
     VIBE_RC=0 VIBE_INTERNAL_TRUSTED_SOURCE=1 VIBE_IMPORT_ABI=raw VIBE_PREOPEN_DIR="$ROOT_DIR" \
-    VIBE_NODE_WASM_FLAGS="--experimental-wasm-exnref --stack-size=131072" "$@" \
+    VIBE_NODE_WASM_FLAGS="--experimental-wasm-exnref --experimental-wasm-inlining --stack-size=131072" "$@" \
     bash scripts/run_wasm_vibe_host_runner.sh --invoke "$entry" "$compiler" "$input" "$out" "$main" >"$out.log" 2>&1 || true
   [ -s "$out" ] || [ "$MAY_FAIL" = 1 ] || { echo "bootstrap-unused: FAIL: no $out" >&2; cat "$out.diag" "$out.log" >&2 2>/dev/null || true; exit 1; }
 }

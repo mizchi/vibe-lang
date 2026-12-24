@@ -86,6 +86,11 @@ import @vibe/compiler/core {
   expr_children_push,
   expr_children_top,
   handler_or_arm_groups,
+  handler_or_arm_groups_clear,
+  mark_handler_or_arm,
+  mark_inspect,
+  mark_stdin_provider,
+  program_marks,
   sort_perm_by_names,
   split_handler_or_arms,
   subst_apply,
@@ -110,7 +115,8 @@ import @vibe/compiler/core {
   typed_lowering_arg_offset,
   typed_lowering_float_key,
   typed_method_row_head,
-  typed_render_row_offset
+  typed_render_row_offset,
+  typedef_index_begin
 }
 
 import ./checker_merge_capture_provenance.vibe {
@@ -241,7 +247,11 @@ fn check_program_source_impl(stmts: Array[Stmt], capture: Option[CheckerStatemen
   // type-checks first). In-place, idempotent, inert without `let*`/`?`.
   desugar_railway_binds(stmts)
   canonicalize_stdin_provider_type_import_heads(stmts)
-  collect_stdin_provider_direct_call_errors(stmts = stmts, errors = frozen_errors)
+  // #3483: one walk says which of the rewrites below have anything to find.
+  let marks = program_marks(stmts)
+  if (marks&mark_stdin_provider()) != 0 {
+    collect_stdin_provider_direct_call_errors(stmts = stmts, errors = frozen_errors)
+  }
   // #3086: a value binder spelled like a constructor, before the check reads
   // the program under two meanings of that name.
   collect_constructor_binder_errors(stmts = stmts, env = EnvEmpty, errors = frozen_errors)
@@ -258,14 +268,20 @@ fn check_program_source_impl(stmts: Array[Stmt], capture: Option[CheckerStatemen
   // #1571: expand `inspect(..)` here, before the checker and before every
   // pre-codegen scan, so the snapshot assertion is import-free (see
   // desugar_inspect_calls).
-  desugar_inspect_calls(stmts)
+  if (marks&mark_inspect()) != 0 {
+    desugar_inspect_calls(stmts)
+  }
   // #3301: a handler arm `A | B => body` is the two arms `A => body` and
   // `B => body`. Split here, before anything reads a handler arm, so the
   // checker types, counts and discharges each operation the way codegen
   // lowers it. An alternative that binds a name stays whole, to be refused.
   // The arms it took are kept, by the group id it stamps on their copies,
   // for the check after typing.
-  split_handler_or_arms(stmts = stmts, with_binders = false)
+  if (marks&mark_handler_or_arm()) != 0 {
+    split_handler_or_arms(stmts = stmts, with_binders = false)
+  } else {
+    handler_or_arm_groups_clear()
+  }
   let handler_or_arms = Array::slice(handler_or_arm_groups(), start = 0, end = Array::length(handler_or_arm_groups()))
   // #1962 (Option 1): a direct host-builtin call inside a `handle` whose arms
   // name the same operation becomes `perform <Op>(..)`. BEFORE checking, so
@@ -289,6 +305,7 @@ fn check_program_source_impl(stmts: Array[Stmt], capture: Option[CheckerStatemen
   handler_or_arm_resume_begin(handler_or_arms)
   set_generic_fn_decls(stmts)
   check_assignable_set_type_defs(empty_defs)
+  typedef_index_begin(empty_defs)
   // ADR-0071 step 3 (#755): expand any effectset-name token in EVERY
   // declared effect row (function signatures AND parameter types) into its
   // flat leaf-label set ONCE here, before type-checking -- not just before

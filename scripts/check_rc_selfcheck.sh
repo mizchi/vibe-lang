@@ -167,7 +167,7 @@ while [ "$qi" -lt "${#queue[@]}" ]; do
   # with the measured wasm32 reservation scripts/test_cli_core.sh gives its
   # RC build, and the stack scripts/generations.sh gives a stage compile.
   VIBE_RC=1 VIBE_INTERNAL_TRUSTED_SOURCE=1 VIBE_WASM_PRE_GROW_PAGES="${RC_SELFCHECK_PRE_GROW_PAGES:-65000}" \
-    VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=131072}" \
+    VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=131072}" \
     VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw VIBE_SKIP_RUN_INIT=1 \
     VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE=1 VIBE_RC_SELFCHECK_OUT="$report" VIBE_RC_SELFCHECK_SHARD="$shard" \
     VIBE_RC_SELFCHECK_EXEMPT="$(exempt_names | paste -sd, -)" \

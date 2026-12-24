@@ -266,7 +266,7 @@ compile_mutant() { # <label> <module source> <out.wasm>
   env "${selector_clears[@]}" \
     VIBE_RC=0 VIBE_INTERNAL_TRUSTED_SOURCE=1 VIBE_PREOPEN_DIR="$ROOT_DIR" VIBE_IMPORT_ABI=raw \
     VIBE_WASM_PRE_GROW_PAGES=0 VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE=1 VIBE_SKIP_RUN_INIT=1 \
-    VIBE_NODE_WASM_FLAGS="--experimental-wasm-exnref --stack-size=131072" \
+    VIBE_NODE_WASM_FLAGS="--experimental-wasm-exnref --experimental-wasm-inlining --stack-size=131072" \
     bash scripts/run_wasm_vibe_host_runner.sh --invoke cli_main "$STAGE2" "$src" "$out" cli_main_compile_only >"$TMP/$label.build.log" 2>&1 || true
   [ -s "$out" ] || { echo "check_compile_only_lanes_test: FAIL ($label): the mutated artifact did not compile" >&2; cat "$out.diag" >&2 2>/dev/null; tail -5 "$TMP/$label.build.log" >&2; exit 1; }
 }

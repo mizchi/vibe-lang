@@ -3,7 +3,15 @@ import @vibe/core {
 }
 
 import ./env_name_index.vibe {
-  env_name_index_at, env_name_index_find, env_name_index_is_sorted, env_name_index_length, env_name_index_new
+  env_name_index_at,
+  env_name_index_find,
+  env_name_index_is_sorted,
+  env_name_index_length,
+  env_name_index_lookup,
+  env_name_index_miss_is_final,
+  env_name_index_new,
+  env_name_index_note_tail_binding,
+  env_name_index_with_tail_names
 }
 
 test "cached names resolve to the first row ID, including hash collisions" {
@@ -93,4 +101,28 @@ test "collision chains wrap around the table and a colliding miss terminates" {
   }
   inspect(env_name_index_find(index = index, name = colliding_name(63)), "-1")
   inspect(env_name_index_length(index), "63")
+}
+
+test "a lookup tells a final miss from one the tail may answer" {
+  for size in [1, 3] {
+    let names = Array::slice(["a", "b", "c"], start = 0, end = size)
+    let partial = env_name_index_new(names)
+    assert_eq(env_name_index_lookup(index = partial, name = "a"), 0)
+    assert_eq(env_name_index_lookup(index = partial, name = "tucked"), -1)
+    let complete = env_name_index_with_tail_names(partial)
+    assert_eq(env_name_index_lookup(index = complete, name = "a"), 0)
+    assert_eq(env_name_index_lookup(index = complete, name = "tucked"), -2)
+    env_name_index_note_tail_binding(index = complete, name = "tucked")
+    assert_eq(env_name_index_lookup(index = complete, name = "tucked"), -1)
+    // Every other name still agrees with the set, bucket collisions included.
+    let mut i = 0
+    while i < 4096 {
+      let name = String::concat("n", Int::to_string(i))
+      if i % 3 == 0 {
+        env_name_index_note_tail_binding(index = complete, name = name)
+      }
+      assert_eq(env_name_index_lookup(index = complete, name = name) == -2, env_name_index_miss_is_final(index = complete, name = name))
+      i = i + 1
+    }
+  }
 }

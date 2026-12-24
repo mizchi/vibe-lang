@@ -9,6 +9,9 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 # linear backend on call-heavy code (fib(38): 0.27s -> 0.15s) even though the
 # emitted function bodies are byte-identical. Same precedent as the
 # unconditional exnref flag above it.
+# A caller that sets VIBE_NODE_WASM_FLAGS replaces this default, so it has to
+# name the inliner itself: one full self-compile takes about 32 s without it
+# and 23 s with it.
 VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining}"
 
 if ! command -v node >/dev/null 2>&1; then

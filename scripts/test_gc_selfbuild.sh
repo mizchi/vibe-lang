@@ -40,7 +40,7 @@ cd "$ROOT_DIR"
 # works" reads as far-behind when the lane in fact reaches the self-compile
 # fixpoint. Anyone acting on that goes hunting for problems that are already
 # solved (#1262: it happened).
-: "${VIBE_NODE_WASM_FLAGS:=--experimental-wasm-exnref --stack-size=${VIBE_GC_SELFBUILD_NODE_STACK_SIZE:-131072}}"
+: "${VIBE_NODE_WASM_FLAGS:=--experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GC_SELFBUILD_NODE_STACK_SIZE:-131072}}"
 export VIBE_NODE_WASM_FLAGS
 
 CLI_WASM="${1:-${VIBE_GC_SELFBUILD_CLI_WASM:-}}"
