@@ -335,16 +335,7 @@ fn compile_release_lane(input_path: String, entry_name: String, grants: Array[(S
     // `VIBE_RC=0` and `VIBE_RC=shadow` silently answered `NotGranted` for every
     // optional capability -- authority became a function of which allocator was
     // selected, which is the "silently wrong" this project ranks worst.
-    //
-    // A test build has no entry, and `mvp` prunes from the entry: a file that
-    // declares only helpers was left empty and refused as `no functions found
-    // to compile`, where the RC lane reports it as having no tests (#3706).
-    let mode = if entry_name == "__no_entry__" {
-      "no-dce"
-    } else {
-      "mvp"
-    }
-    compile_file_fs_mode_grants(entry_path = input_path, entry_name = entry_name, mode = mode, grants = grants, exports_stripped = exports_stripped, checked_error_row = checked_error_row)
+    compile_file_fs_mode_grants(entry_path = input_path, entry_name = entry_name, mode = "mvp", grants = grants, exports_stripped = exports_stripped, checked_error_row = checked_error_row)
   } else if rc_flag == "shadow" {
     compile_file_fs_mode_rc_shadow_grants(entry_path = input_path, entry_name = entry_name, grants = grants, exports_stripped = exports_stripped, checked_error_row = checked_error_row)
   } else {
@@ -1819,7 +1810,17 @@ export fn selfhost_cli_test_plan_args(args: Array[String], action_path: String, 
         // Which blocks a later run may replay (#4291, ADR-0026) is decided by
         // the runner from these bytes: a test build carries the references of
         // its functions (codegen/wasi/linked_test_refs.vibe).
-        let bytes = compile_user_wasm(input_path = src, entry_name = "__no_entry__", kind = backend_kind, grants = test_grants, checked_error_row = checked_error_row)
+        //
+        // The bump lane compiles a test file with `no-dce` (#3706): `mvp`
+        // prunes from the entry, and a test build has none, so a file that
+        // declares only helpers was left empty and refused as `no functions
+        // found to compile`, where the RC lane and scripts/vibe_test.sh report
+        // it `ok ... (no tests found)` (#948).
+        let bytes = if backend_kind == "mvp" && Env::get("VIBE_RC") == "0" {
+          compile_file_fs_mode_grants(entry_path = src, entry_name = "__no_entry__", mode = "no-dce", grants = test_grants, exports_stripped = false, checked_error_row = checked_error_row)
+        } else {
+          compile_user_wasm(input_path = src, entry_name = "__no_entry__", kind = backend_kind, grants = test_grants, checked_error_row = checked_error_row)
+        }
         reject_unstable_closure_surface()
         write_wasm(output_path = out, bytes = bytes)
         // #2870: the trap-frame annotation the launcher prints on a failing

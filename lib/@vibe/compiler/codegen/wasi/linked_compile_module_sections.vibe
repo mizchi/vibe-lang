@@ -721,6 +721,7 @@ export fn lc_emit_module_sections(input: LinkedSectionInputs, coverage: Bool, de
   // `__test_helper` is not read as an older artifact and run by prefix.
   let tests_content = bytebuf_new()
   let mut tests_any = false
+  let mut has_test_block = false
   if entry_name_in == "__no_entry__" && !library_mode {
     let tests_name = "vibe_tests"
     leb128_encode_u32(buf = tests_content, value = String::length(tests_name))
@@ -737,6 +738,7 @@ export fn lc_emit_module_sections(input: LinkedSectionInputs, coverage: Bool, de
   while tni < Array::length(test_fn_names) {
     let tnm = Array::get(test_fn_names, at = tni)
     if String::starts_with(tnm, prefix = "__test_") {
+      has_test_block = true
       if !tests_any {
         let tests_name = "vibe_tests"
         leb128_encode_u32(buf = tests_content, value = String::length(tests_name))
@@ -2216,9 +2218,11 @@ export fn lc_emit_module_sections(input: LinkedSectionInputs, coverage: Bool, de
   } else {
     ()
   }
-  // #4291: what a per-block result cache reads beside `vibe_tests`. An
-  // instrumented build reports through its run, so it is never replayed.
-  if entry_name_in == "__no_entry__" && !library_mode && !coverage && !debug_trace && !debug_break && !rc_shadow {
+  // #4291: what a per-block result cache reads beside `vibe_tests`. The
+  // sentinel entry alone does not make a test build -- a command component, a
+  // handler and a bench are built with it too -- so a test block has to be
+  // there. An instrumented build reports through its run and is never replayed.
+  if has_test_block && entry_name_in == "__no_entry__" && !library_mode && !coverage && !debug_trace && !debug_break && !rc_shadow {
     lc_emit_test_refs(out = out, body_count = Array::length(bodies), num_generated = num_generated, num_imported = num_imported_funcs, lambda_ci_base = lambda_ci_base, owners = blind_owners, offsets = blind_offsets, kinds = blind_kinds, meta_i32 = meta_i32, meta_i64 = meta_i64, meta_v128 = meta_v128)
     // The memo globals follow the base globals: see the global section.
     let first_thunk_global = if enable_rc {

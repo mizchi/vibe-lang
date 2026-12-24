@@ -4,7 +4,7 @@
 //# runtime/viberun/src/test_results.rs.
 
 import @vibe/compiler/codegen/wasi {
-  lc_emit_test_refs, lc_emit_test_state, lc_independent_thunks
+  compile_wasi_module_rc_impl, lc_emit_test_refs, lc_emit_test_state, lc_independent_thunks
 }
 
 import @vibe/compiler/codegen/reloc {
@@ -86,4 +86,51 @@ test "rows are ordered by offset and count from the start of the body" {
     0
   ], meta_i64 = [0, 1], meta_v128 = [0, 0])
   inspect(bytes_from(out, start = 16), content = "86 76 77 49 3 0 200 1 0 1 7 104 0 0 5 101 0")
+}
+
+/// The names among `vibe_tests`, `vibe.testrefs` and `vibe.teststate` that
+/// `source` compiled without an entry carries as custom sections.
+fn sections(_ source: String) -> String with Exception {
+  let wasm = compile_wasi_module_rc_impl(stmts_in = parse_program(lex(source)), entry_name = "__no_entry__")
+  let found: Array[String] = []
+  let uleb = (at: Int) -> (Int, Int) {
+    let mut value = 0
+    let mut shift = 0
+    let mut next = at
+    let mut more = true
+    while more {
+      let byte = Bytes::get(wasm, at = next)
+      value = value|((byte&127)<<shift)
+      shift = shift + 7
+      next = next + 1
+      more = byte >= 128
+    }
+    (value, next)
+  }
+  let mut at = 8
+  while at < Bytes::length(wasm) {
+    let id = Bytes::get(wasm, at = at)
+    let (size, start) = uleb(at + 1)
+    if id == 0 {
+      let (length, name_at) = uleb(start)
+      let chars: Array[String] = []
+      let mut i = 0
+      while i < length {
+        Array::push(chars, value = String::from_char_code(Bytes::get(wasm, at = name_at + i)))
+        i = i + 1
+      }
+      let name = String::join(chars, sep = "")
+      if String::starts_with(name, prefix = "vibe_tests") || String::starts_with(name, prefix = "vibe.test") {
+        Array::push(found, value = name)
+      }
+    }
+    at = start + size
+  }
+  String::join(found, sep = " ")
+}
+
+test "only a module with a test block carries the sections" {
+  // A command component, a handler and a bench are built without an entry too.
+  assert_eq(sections("export fn answer(x: Int) -> Int { x + 1 }\n"), "vibe_tests")
+  assert_eq(sections("fn answer(x: Int) -> Int { x + 1 }\ntest \"a\" { assert(answer(1) == 2) }\n"), "vibe_tests vibe.testrefs vibe.teststate")
 }
