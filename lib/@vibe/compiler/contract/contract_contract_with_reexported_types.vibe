@@ -1,7 +1,7 @@
 // lib/@vibe/compiler/contract/contract.vibe — contract with reexported types.
 
 import @vibe/compiler/core {
-  EffectOwner, Expr, ImportItem, Stmt, TypeExpr, is_builtin_type_name, lookup_registry_builtin, resolve_builtin
+  EffectOwner, Expr, ImportItem, Stmt, TypeExpr, is_builtin_type_name, lookup_registry_builtin, resolve_builtin, row_labels_renamed
 }
 
 import @vibe/ast {
@@ -13,7 +13,7 @@ import @vibe/compiler/syntax {
 }
 
 import @vibe/core {
-  array_empty
+  array_empty, sorted_names_of
 }
 
 import ./identity.vibe {
@@ -1296,17 +1296,32 @@ export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: S
   String::concat(String::join(String::split(fitted, sep = "\{ctm_sibling_slot}__"), sep = "\{ident}__"), rest)
 }
 
-/// `te` with each type parameter in `from` renamed to the one at the same
-/// position in `to`.
-fn ctm_rename_type_params(te: TypeExpr, from: Array[String], to: Array[String]) -> TypeExpr {
+/// The type parameters `from` renamed to `to`, position by position. A name in
+/// `to` that `from` does not bind is a type of the implementation's own, not
+/// the contract's parameter, and is marked as one.
+fn ctm_type_param_renames(from: Array[String], to: Array[String]) -> Array[(String, String)] {
+  let renames: Array[(String, String)] = []
+  for param in to {
+    let name = type_param_name(param)
+    Array::push(renames, value = (name, "type \{name}"))
+  }
+  let mut i = 0
+  while i < Array::length(from) && i < Array::length(to) {
+    Array::push(renames, value = (type_param_name(Array::get(from, at = i)), type_param_name(Array::get(to, at = i))))
+    i = i + 1
+  }
+  renames
+}
+
+/// `te` with its names replaced by `renames`, the last row for a name first,
+/// and the labels of each effect row in one order.
+fn ctm_rename_type_params(te: TypeExpr, renames: Array[(String, String)]) -> TypeExpr {
   let renamed = (name: String) -> {
     let mut out = name
-    let mut i = 0
-    while i < Array::length(from) && i < Array::length(to) {
-      if type_param_name(Array::get(from, at = i)) == name {
-        out = type_param_name(Array::get(to, at = i))
+    for row in renames {
+      if row.0 == name {
+        out = row.1
       }
-      i = i + 1
     }
     out
   }
@@ -1314,28 +1329,31 @@ fn ctm_rename_type_params(te: TypeExpr, from: Array[String], to: Array[String]) 
     TyUnit => TyUnit,
     TyName(name) => TyName(renamed(name)),
     TyApp(name, args) => TyApp(renamed(name), for arg in args {
-      ctm_rename_type_params(te = arg, from = from, to = to)
+      ctm_rename_type_params(te = arg, renames = renames)
     }),
     TyTuple(items) => TyTuple(for item in items {
-      ctm_rename_type_params(te = item, from = from, to = to)
+      ctm_rename_type_params(te = item, renames = renames)
     }),
     TyFn(params, ret, row) => TyFn(for param in params {
-      ctm_rename_type_params(te = param, from = from, to = to)
-    }, ctm_rename_type_params(te = ret, from = from, to = to), row)
+      ctm_rename_type_params(te = param, renames = renames)
+    }, ctm_rename_type_params(te = ret, renames = renames), match row {
+      Some(_) => Some(String::join(sorted_names_of(row_labels_renamed(row = row, renames = renames)), sep = ", ")),
+      None => None
+    })
   }
 }
 
-fn ctm_effect_op_text(op: (String, Array[TypeExpr], TypeExpr), from: Array[String], to: Array[String]) -> String {
+fn ctm_effect_op_text(op: (String, Array[TypeExpr], TypeExpr), renames: Array[(String, String)]) -> String {
   let (name, params, ret) = op
   let shown = for param in params {
-    print_type_expr(ctm_rename_type_params(te = param, from = from, to = to))
+    print_type_expr(ctm_rename_type_params(te = param, renames = renames))
   }
   let list = if Array::length(shown) == 0 {
     ""
   } else {
     "(\{String::join(shown, sep = ", ")})"
   }
-  "\{name}\{list} -> \{print_type_expr(ctm_rename_type_params(te = ret, from = from, to = to))}"
+  "\{name}\{list} -> \{print_type_expr(ctm_rename_type_params(te = ret, renames = renames))}"
 }
 
 /// The first item of `left` that `right` does not hold, or "".
@@ -1359,7 +1377,7 @@ fn contract_effect_errors(contract_type_defs: Array[Stmt], impl_stmts: Array[Stm
   for declared in contract_type_defs {
     let (name, contract_head, contract_items) = match declared {
       SEffectDef(_, name, tparams, ops, owner) => (name, ctm_effect_head(name = name, tparams = tparams, owner = owner), for op in ops {
-        ctm_effect_op_text(op = op, from = [], to = [])
+        ctm_effect_op_text(op = op, renames = [])
       }),
       SEffectSet(_, name, members) => (name, "effectset \{name}", members),
       _ => ("", "", [])
@@ -1371,12 +1389,13 @@ fn contract_effect_errors(contract_type_defs: Array[Stmt], impl_stmts: Array[Stm
             SEffectDef(_, _, contract_params, _, _) => contract_params,
             _ => []
           }
+          let renames = ctm_type_param_renames(from = tparams, to = to)
           (impl_name, ctm_effect_head(name = impl_name, tparams = if same_type_param_kinds(left = tparams, right = to) {
             to
           } else {
             tparams
           }, owner = owner), for op in ops {
-            ctm_effect_op_text(op = op, from = tparams, to = to)
+            ctm_effect_op_text(op = op, renames = renames)
           })
         },
         SEffectSet(_, impl_name, members) => (impl_name, "effectset \{impl_name}", members),
