@@ -21,7 +21,7 @@ import ./constructor_environments.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty
+  eq_expand_alias_ty, expand_aliases_beside
 }
 
 import ./lambda_return_shapes.vibe {
@@ -631,15 +631,20 @@ fn decl_formal_named(tparams: Array[String], name: String) -> Bool {
 
 /// (`Holder.s` -> `HostStream`) for every declared struct field whose
 /// annotation has a head name. Appended to fn_returns so `infer_arg_type_name`
-/// can type a projection (`h.s`).
-export fn collect_struct_field_types(stmts: Array[Stmt], out: Array[(String, String)]) -> Unit {
+/// can type a projection (`h.s`). `read_aliases` as for `collect_fn_returns`.
+export fn collect_struct_field_types(stmts: Array[Stmt], out: Array[(String, String)], read_aliases: Bool) -> Unit {
   let mut i = 0
   while i < Array::length(stmts) {
     match Array::get(stmts, at = i) {
       SStruct(_, sname, fields, _, _, tparams) => {
         let mut j = 0
         while j < Array::length(fields) {
-          let (fname, fty) = Array::get(fields, at = j)
+          let (fname, written) = Array::get(fields, at = j)
+          let fty = if read_aliases {
+            expand_aliases_beside(t = written, formals = tparams)
+          } else {
+            written
+          }
           let head = match fty {
             TyName(n) => n,
             TyApp(n, _) => n,
@@ -658,7 +663,7 @@ export fn collect_struct_field_types(stmts: Array[Stmt], out: Array[(String, Str
           j = j + 1
         }
       },
-      SModule(_, _, inner) => collect_struct_field_types(stmts = inner, out = out),
+      SModule(_, _, inner) => collect_struct_field_types(stmts = inner, out = out, read_aliases = read_aliases),
       _ => ()
     }
     i = i + 1

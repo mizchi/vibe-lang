@@ -388,8 +388,14 @@ reader of the table for a called name asks through `called_fn_fact`: a
 parameter `make: () -> Option[Int]` is not typed by `fn make() -> Array[Int]`.
 What the local itself says takes its place: the function an alias holds
 (`let make = src`), and the result a binding, a parameter or a lambda declares
-for it. A type formal hides an alias of its spelling there
-(`callable_result_type`). Whether a `for` iterand is a pull closure is the
+for it. What a name that hides a function knows of its own value still answers:
+the mask row says which of the two it is (`hidden_fn_mask_fact`), a read of a
+call asks `constructor_binding_is_masked`, and a read of the value asks
+`constructor_binding_is_unknown`. A type name is read where it is written. A
+type formal hides an alias of its spelling in the body and the parameters of
+its binder (`callable_result_type`, `expand_aliases_beside`), and a declared
+result or field of the top level is the alias, also when such a body reads it.
+Whether a `for` iterand is a pull closure is the
 checker's answer (`typed_forin_fn_verdict`), not its syntax: `for x in pull`
 over a name looped over the closure's address. It is filed under the loop's own
 offset (`typed_forin_row_offset`), because an iterand such as `pulls[0]` or
@@ -403,6 +409,8 @@ of an open one has no type to file. Pinned by
 `fixtures/for_pull_closure_binding_test.vibe`,
 `fixtures/for_in_map_keys_test.vibe`,
 `fixtures/eq_formal_alias_name_test.vibe`,
+`fixtures/formal_beside_alias_witness_test.vibe`,
+`fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 

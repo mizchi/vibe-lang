@@ -9,7 +9,7 @@ import ./derive_operations.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty, eq_subst_ty
+  eq_expand_alias_ty, eq_subst_ty, eq_ty_mentions_alias, expand_aliases_beside
 }
 
 import ./equality_registry.vibe {
@@ -287,6 +287,21 @@ export fn eq_known_types_reset(_ stmts: Array[Stmt]) -> Unit {
       _ => ()
     }
     j = j + 1
+  }
+  // #4265: a field is declared at the top level, so its type is read there: the
+  // `T` of `struct Row { v: T }` beside `type T = Array[Int]` is that alias in a
+  // body of `[T: Eq]` too, where the name as written is the formal.
+  let mut di = 0
+  while di < Array::length(dtd_struct_field_decls) {
+    let (sname, formals, fields) = Array::get(dtd_struct_field_decls, at = di)
+    if Array::any(fields, f = (field) -> eq_ty_mentions_alias(field.1)) {
+      Array::set(dtd_struct_field_decls, at = di, value = (sname, formals, for field in fields {
+        (field.0, expand_aliases_beside(t = field.1, formals = formals))
+      }))
+    } else {
+      ()
+    }
+    di = di + 1
   }
   // #3567: a `derive (Hash)` type whose implied renderer is withheld is not
   // rendered inline either. Judged after the scan above has entered every
