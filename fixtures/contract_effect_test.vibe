@@ -5,7 +5,7 @@
 // lib/@vibe/compiler/tests/contract_effects_test.vibe.
 
 import ./contract_effect_pkg {
-  Draw, Item, Src, Store, bump, draw_twice, find_and_draw, token_id, with_tape
+  Draw, Item, Job, Src, Store, Token, bump, draw_twice, find_and_draw, token, token_id, try_job, with_tape
 }
 
 test "a labeled call inside an arm of a contract effect" {
@@ -28,6 +28,19 @@ test "a generic contract effect" {
 test "an effectset, and an operation over another file's opaque type" {
   let found = handle {
     find_and_draw()
-  } with { Src::Find(t) => resume(Some(Item::{ n: token_id(t) * 100 })); Draw::Next(hi) => resume(hi) }
+  } with { Src::Find(t) => resume(Some(Item::{ n: token_id(t) * 100 })); Src::Try(_) => resume(0); Draw::Next(hi) => resume(hi) }
   inspect(found, "701")
+}
+
+fn fail_with_token() -> Int with Exception[Token] {
+  throw(token(9))
+}
+
+test "an effect row over another file's opaque type" {
+  let answer = handle {
+    try_job(Job::{ run: fail_with_token })
+  } with { Src::Find(_) => resume(None); Src::Try(run) => resume(handle {
+    run()
+  } with { Exception[Token]::Throw(t) => token_id(t) }) }
+  inspect(answer, "9")
 }

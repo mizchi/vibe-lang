@@ -151,6 +151,16 @@ test "an implementation file may declare a qualified effectset of a contract's e
   ]), "")
 }
 
+test "an opaque type that only an operation's effect row names" {
+  let report = check_files(dir = "row_opaque", files = [
+    ("index.vpkg", "opaque type Token\neffect Draw {\n  Run(() -> Int with Exception[Token]) -> Int\n}\n\nfn gen() -> Int with Draw\n"),
+    ("token.vibe", "export struct Token {\n  id: Int\n}\n"),
+    ("impl.vibe", "fn one() -> Int {\n  1\n}\n\nexport fn gen() -> Int with Draw {\n  perform Draw::Run(one)\n}\n"),
+    ("use_test.vibe", "import . { gen }\n\ntest \"t\" {\n  assert_eq(handle { gen() } with { Draw::Run(_) => resume(3) }, 3)\n}\n")
+  ])
+  assert_eq(report, "")
+}
+
 test "the whole-program compile takes a contract's effect" {
   let root = "/tmp/vibe_contract_effects_4300/merge"
   Fs::mkdir_p(root)
@@ -212,6 +222,8 @@ test "the contract's effects as source text" {
   inspect(effects_text("fn f() -> Int { 1 }"), "")
   let text = "// vibe: contract effects Ask Log Both\nlet __vpkg_deferred_type_names_SIBLING__: String = \"Ask Log Both : Token\"\neffect Ask {\n  Get -> Token\n}\neffect Log {\n  Emit(String) -> Unit\n}\neffectset Both = { Ask::Get, Log::Emit }\n// vibe: end contract effects\n"
   assert_eq(effects_text(two_effects), text)
+  // A name inside a function type's effect row may be one the file cannot see.
+  assert(String::contains(effects_text("effect S[A] {\n  Run(() -> Int with Exception[Array[Az_09]] + Log[Zed] + Fs) -> Array[A]\n}\n"), needle = "\"S : Exception Az_09 Log Zed Fs\"\n"))
   // A type parameter is not a name to defer.
   assert(!String::contains(effects_text("effect S[A] {\n  Get -> Array[A]\n}\n"), needle = "deferred"))
 }
