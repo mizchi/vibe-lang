@@ -199,6 +199,10 @@ import ./checker_region_retention.vibe {
   take_retention_param_override
 }
 
+import ./checker_eq_generalized_site.vibe {
+  fixed_formal_open_vars, refuse_fixed_formal_eq_sites
+}
+
 import ./checker_pinned_formal.vibe {
   collapsed_formal_errors, formal_name_for_var, open_formal_name_for_var, pinned_row_formal_errors
 }
@@ -2274,6 +2278,19 @@ export fn check_lambda_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: S
         }
       } else {
         ()
+      }
+      // #4290: an `==` on a type parameter the body fixed to a type that is
+      // still open inside.
+      let fixed_open = fixed_formal_open_vars(tparam_ids = tparam_ids, s = s3)
+      if Array::length(fixed_open) > 0 {
+        let outer = env_reachable_tvars(val = expr, env = env, s = s3, self_name = None)
+        let own: Array[Int] = []
+        for v in fixed_open {
+          if !int_array_has(items = outer, wanted = v) {
+            Array::push(own, value = v)
+          }
+        }
+        refuse_fixed_formal_eq_sites(tparams = tparams, tparam_ids = tparam_ids, vars = own, s = s3, defs = defs, errors = errors)
       }
       let keep_ids = array_empty()
       let mut ki0 = 0
