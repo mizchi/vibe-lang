@@ -2,7 +2,7 @@
 // (#3547, #4053), handed from the call or field that is about to check it.
 
 import @vibe/compiler/core {
-  Expr, Subst, Type, call_arg_value, expr_any_node, subst_apply, unify
+  Expr, Subst, Type, call_arg_value, collect_tvars, expr_any_node, is_row_provenance_label, row_items, subst_apply, unify
 }
 
 import @vibe/compiler/checker/type_relations {
@@ -42,21 +42,75 @@ export fn take_lambda_param_seeds() -> Array[Option[Type]] {
 /// with the edit (`Array::fold`'s accumulator check) -- never silently wrong.
 /// `Int32` / `UInt32` (#4053) are wrapped from rows the checker files at the
 /// operator (`record_int32_binop`), so `(k) -> k + 1` wraps as `(k: Int32)` does.
-fn lambda_seed_type_lowers(_ t: Type) -> Bool {
+/// A function type that performs nothing is seeded too (#4276): a call through
+/// an unannotated `mk` was typed as nothing, so `"\{mk()}"` printed an address
+/// and `mk() == mk()` compared by identity. It is seeded as an annotation would
+/// give it, without the labels the callee's signature keeps in its row
+/// (`is_row_provenance_label`). One with an effect in its row, or a type
+/// variable still open, is not seeded.
+fn lambda_seed_type(_ t: Type) -> Option[Type] {
   match t {
-    CtInt => true,
-    CtString => true,
-    CtBool => true,
-    CtChar => true,
-    _ => int32_kind_name(t) != ""
+    CtInt => Some(t),
+    CtString => Some(t),
+    CtBool => Some(t),
+    CtChar => Some(t),
+    CtFn(_, _, _) => if Array::length(collect_tvars(t)) == 0 {
+      pure_fn_type(t)
+    } else {
+      None
+    },
+    _ => if int32_kind_name(t) != "" {
+      Some(t)
+    } else {
+      None
+    }
+  }
+}
+
+/// `t` with the row of each function type in it emptied, when those rows hold
+/// only provenance labels. A function type inside another type's argument is
+/// left as it is.
+fn pure_fn_type(_ t: Type) -> Option[Type] {
+  match t {
+    CtFn(params, ret, effect) => {
+      let row = match effect {
+        Some(text) => row_items(text),
+        None => []
+      }
+      if Array::any(row, f = (label) -> !is_row_provenance_label(label)) {
+        None
+      } else {
+        let written: Array[Type] = []
+        for p in params {
+          match pure_fn_type(p) {
+            Some(pt) => Array::push(written, value = pt),
+            None => ()
+          }
+        }
+        match pure_fn_type(ret) {
+          Some(rt) => if Array::length(written) == Array::length(params) {
+            Some(CtFn(written, rt, None))
+          } else {
+            None
+          },
+          None => None
+        }
+      }
+    },
+    _ => Some(t)
   }
 }
 
 /// Record the expected types of the unannotated parameters of `arg`, when it
 /// is a non-generic lambda literal with exactly `expected.length` parameters.
-/// Only the expectations `lambda_seed_type_lowers` admits are kept.
+/// Only the expectations `lambda_seed_type` admits are kept.
 export fn seed_lambda_params(arg: Expr, expected: Array[Type], s: Subst) -> Unit {
-  seed_lambda_params_with(arg = arg, expected = expected, s = s, returns_checked = false)
+  seed_lambda_params_with(arg = arg, expected = expected, s = s, returns_checked = false, functions_only = false)
+}
+
+/// `seed_lambda_params` for the function-typed expectations alone.
+export fn seed_lambda_function_params(arg: Expr, expected: Array[Type], s: Subst) -> Unit {
+  seed_lambda_params_with(arg = arg, expected = expected, s = s, returns_checked = false, functions_only = true)
 }
 
 /// `seed_lambda_params`, told whether the lambda's `return`s will be checked
@@ -68,7 +122,11 @@ export fn seed_lambda_params(arg: Expr, expected: Array[Type], s: Subst) -> Unit
 /// lambda whose tail is `Int32` and so is typed as returning one
 /// (`Array::map(xs32, f = (k) -> { if k == 0 { return 2147483648 }; k })`).
 /// Such a parameter is left open, and the lambda is refused as it was.
-fn seed_lambda_params_with(arg: Expr, expected: Array[Type], s: Subst, returns_checked: Bool) -> Unit {
+///
+/// `functions_only` keeps the function-typed expectations alone, for a caller
+/// that leaves a lambda with an unchecked `return` unseeded: open, a call of
+/// that parameter has no type at all (#4276), so nothing refuses the lambda.
+fn seed_lambda_params_with(arg: Expr, expected: Array[Type], s: Subst, returns_checked: Bool, functions_only: Bool) -> Unit {
   let arg = call_arg_value(arg)
   Array::truncate(lambda_param_seed_cell, length = 0)
   Array::truncate(lambda_return_seed_cell, length = 0)
@@ -81,12 +139,13 @@ fn seed_lambda_params_with(arg: Expr, expected: Array[Type], s: Subst, returns_c
       while i < Array::length(params) {
         let (_, ann) = Array::get(params, at = i)
         let want = subst_apply(s = s, ty = Array::get(expected, at = i))
-        if (ann is None) && lambda_seed_type_lowers(want) && (sized_ok || int32_kind_name(want) == "") {
-          Array::push(seeds, value = Some(want))
-          any = true
+        let seed = if (ann is None) && (sized_ok || int32_kind_name(want) == "") && (!functions_only || (want is CtFn(_, _, _))) {
+          lambda_seed_type(want)
         } else {
-          Array::push(seeds, value = None)
+          None
         }
+        any = any || (seed is Some(_))
+        Array::push(seeds, value = seed)
         i = i + 1
       }
       if any {
@@ -157,7 +216,7 @@ export fn seed_lambda_fn(arg: Expr, want: Type, s: Subst) -> Unit {
         EFn(tparams, _, params, None, _, _) => Array::length(tparams) == 0 && Array::length(params) == Array::length(eps) && int32_kind_name(want_ret) != "",
         _ => false
       }
-      seed_lambda_params_with(arg = arg, expected = eps, s = s, returns_checked = seeds_ret)
+      seed_lambda_params_with(arg = arg, expected = eps, s = s, returns_checked = seeds_ret, functions_only = false)
       if seeds_ret {
         Array::push(lambda_return_seed_cell, value = want_ret)
       }

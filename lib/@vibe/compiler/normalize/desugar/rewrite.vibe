@@ -12,7 +12,6 @@ import @vibe/compiler/core {
   TypeExpr,
   __to_string,
   builtin_iterator_serialized_boundary_markers,
-  is_exception_operation_name,
   namespace_rename_original,
   typed_lowering_arg_offset,
   unrenderable_render_message
@@ -38,21 +37,24 @@ import ./assert_eq_scope.vibe {
   member_of
 }
 
+import ./binder_scope.vibe {
+  binder_scope
+}
+
 import ./binding_environments.vibe {
-  bind_let_env, bind_let_env_into, dtd_exception_kind_arm_var_types
+  dtd_exception_kind_arm_var_types
 }
 
 import ./binding_shape_inference.vibe {
-  bind_shapes, infer_shape
+  infer_shape, shape_rows_of_binding_into
 }
 
 import ./binding_shape_queries.vibe {
   array_elem_type_of,
   constructor_binding_is_masked,
-  dtd_mask_shadowed_fn_into,
   dtd_mask_shadowed_params,
-  dtd_mask_shadowed_pat,
   dtd_pat_binder_names,
+  handler_arm_binder_names,
   interp_shape,
   shape_inner,
   shape_is_composite,
@@ -64,19 +66,19 @@ import ./collection_access.vibe {
 }
 
 import ./constructor_environments.vibe {
-  extend_constructor_var_types, extend_var_types
+  extend_var_types
 }
 
 import ./constructor_inference.vibe {
-  anon_or_constructor_infer, constructor_handler_arm_var_types, constructor_match_arm_var_types
+  anon_or_constructor_infer, handler_arm_var_types, match_arm_var_types
 }
 
 import ./constructor_receivers.vibe {
-  constructor_rewrite_var_types, for_body_var_types, qual_ctor_member, railway_bind_payload_type, result_uses_constructor_witness
+  constructor_rewrite_var_types, for_body_var_types, qual_ctor_member, result_uses_constructor_witness
 }
 
 import ./empty_array_inference.vibe {
-  arm_binder_var_types_env, empty_array_shape_from_body, opt_ty_is_some
+  opt_ty_is_some
 }
 
 import ./equality_aliases.vibe {
@@ -172,7 +174,7 @@ import ./interpolation_types.vibe {
 }
 
 import ./interpolation_witnesses.vibe {
-  dtd_check_top_interp, dtd_check_unthreaded_interp, dtd_eq_witness_dict, dtd_interp_bind_lamret
+  dtd_check_top_interp, dtd_check_unthreaded_interp, dtd_eq_witness_dict
 }
 
 import ./iteration.vibe {
@@ -187,8 +189,12 @@ import ./lambda_return_shapes.vibe {
   dtd_show_witness_dict
 }
 
+import ./let_environments.vibe {
+  let_body_var_types, let_rec_var_types, railway_bind_var_types
+}
+
 import ./models.vibe {
-  DictGen
+  DictGen, lambda_gen_marker
 }
 
 import ./name_encoding.vibe {
@@ -220,6 +226,8 @@ import ./renderer_scope.vibe {
   is_show_shim_value,
   local_show_shim_enter,
   local_show_shim_pop,
+  local_show_shims_mask,
+  local_show_shims_restore,
   show_generic_recurs,
   show_generic_recursive_render,
   show_self_fn_set,
@@ -230,7 +238,7 @@ import ./renderer_scope.vibe {
 }
 
 import ./shape_environment.vibe {
-  clone_var_types, constructor_binding_has_evidence, shape_key, shape_split, tuple_shape_key
+  shape_key, shape_split, tuple_shape_key
 }
 
 import ./state.vibe {
@@ -754,11 +762,9 @@ fn interp_expand(arg: Expr, derived_only: Bool, gens: Array[DictGen], traits: Ar
 /// and one naming `typed_render_unknown_name` for a type no row can spell
 /// (a closure, a record), which seeds the name as fresh. So a missing row is
 /// no answer at all: a lane that passes no rows, or an unlocated name. Such a
-/// name keeps the outer binding's entries, as before #3434; a lane that wants
-/// the shadow's own type must hand the rows over (`vibe check` does). Reading
-/// a missing row as a fresh name instead rendered a same-type `Char` shadow as
-/// its code point and an `Option` one as an address, and let a `Raw` without
-/// `Show` past the missing-Show refusal.
+/// name has the type its own binding gave it, or none (#4265); a lane that
+/// wants the shadow's type must hand the rows over (`vibe check` does), and a
+/// build that cannot is refused (`refuse_rowless_masked_render`).
 /// #3559: `H::to_string(x)` names the one renderer `derive (Show)` generates
 /// for a generic `H`, and that renderer erases the formals: `H::{ v: [1, 2] }`
 /// printed `H { v: 280 }` while `"\{x}"` printed the content. Where this pass
@@ -893,20 +899,22 @@ fn refuse_unrenderable_render_row(var_types: Array[(String, String)], arg: Expr)
   }
 }
 
-/// #3456: on a build lane with no checker rows (`dtd_rowless_build`), a
-/// masked name -- an untyped `let` that shadows a typed one -- has only the
-/// outer binding's type to render through, which is wrong whenever the shadow
-/// changes the type (`let b = if c { 5 } else { 6 }` over `b: Option[Int]`
-/// printed as an `Option`). Refused with the edit instead of answered.
-fn refuse_rowless_masked_render(var_types: Array[(String, String)], arg: Expr) -> Unit with Exception {
+/// #3456: on a build lane with no checker rows (`dtd_rowless_build`), nothing
+/// says what a masked name is -- a binding that shadows a typed name and has no
+/// type of its own (`let b = if c { 5 } else { 6 }` over `b: Option[Int]`) --
+/// and the runtime renderer would print an address for all but the scalars.
+/// Refused with the edit instead of answered. A name whose shape the binding
+/// itself recorded (`match ys { Some(xs) => .. }` over `ys: Option[Array[Int]]`)
+/// is rendered through that shape and needs no row.
+fn refuse_rowless_masked_render(var_types: Array[(String, String)], arg: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit with Exception {
   match arg {
-    EIdent(n, off) => if Array::get(dtd_rowless_build, at = 0) && render_masked(var_types = var_types, name = n) {
+    EIdent(n, off) => if Array::get(dtd_rowless_build, at = 0) && render_masked(var_types = var_types, name = n) && String::length(interp_shape(infer_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))) == 0 {
       let at = if off >= 0 {
-        String::concat(" [@off=", String::concat(Int::to_string(off), "]"))
+        " [@off=\{off}]"
       } else {
         ""
       }
-      throw(String::concat("annotate the `let` that rebinds `", String::concat(n, String::concat("` with its type (`let ", String::concat(n, String::concat(": T = ...`): this build has no type for an unannotated `let` that shadows a typed name, so it cannot tell how to render `\\{", String::concat(n, String::concat("}`", at))))))))
+      throw("annotate the `let` that rebinds `" + n + "` with its type (`let " + n + ": T = ...`), or, where a pattern binds it, copy it into an annotated `let` and interpolate that: this build has no type for an unannotated binding that shadows a typed name, so it cannot tell how to render `\\{" + n + "}`" + at)
     } else {
       ()
     },
@@ -932,7 +940,7 @@ fn fresh_render_row_needs_seeding(_ ty: TypeExpr) -> Bool {
 }
 
 fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[Expr] with Exception {
-  refuse_rowless_masked_render(var_types = var_types, arg = arg)
+  refuse_rowless_masked_render(var_types = var_types, arg = arg, struct_sets = struct_sets, fn_returns = fn_returns)
   refuse_unrenderable_render_row(var_types = var_types, arg = arg)
   // #3434: a masked name is read as the binding in scope, not through the
   // stale entries of an outer one it shadows (`render_classify_var_types`).
@@ -1008,7 +1016,7 @@ fn interp_expand_local(arg: Expr, head: String, derived_only: Bool, gens: Array[
       // #139: the recursive shape first -- it is the only one that can carry
       // a nested tuple/array. The two older sentinels still answer for a
       // binding shape_bind declined to record (a PARAMETER annotation, which
-      // seeds them directly and never goes through bind_shapes).
+      // seeds them directly and never goes through `shape_rows_of_binding_into`).
       match lookup_var_type(var_types = var_types, name = shape_key(n)) {
         // A RECORDED shape is the binding site's answer, empty or not: an
         // empty one means the innermost binding of `n` is not a tuple/array,
@@ -1147,13 +1155,25 @@ fn assert_eq_render(arg: Expr, gens: Array[DictGen], traits: Array[(String, Arra
   }
 }
 
+/// The environment after the fresh binding of one `assert_eq` operand, with its
+/// type name and shapes for the failure message's renderer.
+fn assert_eq_operand_scope(name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let rows: Array[(String, String)] = []
+  match infer_arg_type_name(arg = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(tname) => Array::push(rows, value = (name, tname)),
+    None => ()
+  }
+  shape_rows_of_binding_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  binder_scope(env = var_types, names = [name], rows = rows, fn_returns = fn_returns)
+}
+
 fn lower_assert_eq(args: Array[Expr], call_off: Int, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
   let a2 = rewrite_expr(expr = Array::get(args, at = 0), gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
   let b2 = rewrite_expr(expr = Array::get(args, at = 1), gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
   let an = dinsp_fresh_name(base = "__assert_eq_actual", value = a2, content = b2)
   let en = dinsp_fresh_name(base = "__assert_eq_expected", value = a2, content = b2)
-  let vars1 = bind_shapes(var_types = extend_var_types(var_types = var_types, name = an, inferred = infer_arg_type_name(arg = a2, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)), name = an, val = a2, struct_sets = struct_sets, fn_returns = fn_returns)
-  let vars2 = bind_shapes(var_types = extend_var_types(var_types = vars1, name = en, inferred = infer_arg_type_name(arg = b2, struct_sets = struct_sets, var_types = vars1, fn_returns = fn_returns)), name = en, val = b2, struct_sets = struct_sets, fn_returns = fn_returns)
+  let vars1 = assert_eq_operand_scope(name = an, val = a2, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let vars2 = assert_eq_operand_scope(name = en, val = b2, struct_sets = struct_sets, var_types = vars1, fn_returns = fn_returns)
   let actual = EIdent(an, -1)
   let expected = EIdent(en, -1)
   let actual_s = assert_eq_render(arg = actual, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = vars2, fn_returns = fn_returns)
@@ -1333,7 +1353,12 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // (`pass(Pt::{ x: 1 })` answers `T`) -- takes the checker's row, which
         // has the call site's instantiation.
         let head_leaked = dtd_head_is_leaked_formal(generic_head)
-        let leaked_row = if head_leaked && !String::starts_with(generic_syn_sh, prefix = "{g:") {
+        // #4272: so does an argument with no head at all, for a plain nominal
+        // only: `"\{g()}"` through a local `g` that returns a struct printed
+        // the struct's address. A composite row answers in
+        // `dtd_unnamed_head_row`.
+        let headless = String::length(generic_head) == 0
+        let leaked_row = if (head_leaked || headless) && !String::starts_with(generic_syn_sh, prefix = "{g:") {
           dtd_typed_render_raw_shape_for(Array::get(args, at = 0))
         } else {
           ""
@@ -1360,7 +1385,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // #3084: the row names a plain nominal (`Pt`, a non-generic enum):
         // its renderer, as if the value had been annotated. A `derive (Show)`
         // generic named without its arguments is refused below.
-        let leaked_nominal = if head_leaked && String::length(interp_shape(leaked_row)) == 0 && dtd_row_is_bare_nominal(leaked_row) {
+        let leaked_nominal = if (head_leaked || headless) && String::length(interp_shape(leaked_row)) == 0 && dtd_row_is_bare_nominal(leaked_row) {
           leaked_row
         } else {
           ""
@@ -1503,12 +1528,8 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
             // a threaded generic's dictionary is not handed to it, and in
             // `var_types`, so a call through it is not typed by that
             // function's declared result (Codex on #3299).
-            let body_vars = dtd_mask_shadowed_params(var_types = extend_var_types(var_types = var_types, name = name, inferred = railway_bind_payload_type(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)), ps = [
-              (name, None)
-            ], fn_returns = fn_returns)
-            let rwrest = rewrite_expr(expr = rest, gens = gens_masked_by(gens = gens, names = [
-              name
-            ]), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
+            let body_vars = railway_bind_var_types(name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+            let rwrest = rewrite_under_binders(names = [name], expr = rest, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
             lower_try_bind(val = rwval, name = name, rest = rwrest)
           },
           _ => EUnit
@@ -1858,21 +1879,9 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
     ELet(name, val, body, soff) => {
       let body_gens = gens_after_let(gens = gens, name = name, val = val, traits = traits, dict_binds = dict_binds)
       let new_val = rewrite_expr(expr = val, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
-      let inferred = if result_uses_constructor_witness(expr = val, gens = gens) {
-        anon_or_constructor_infer(val = val, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      } else {
-        anon_or_infer(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      }
+      // The binding's rows are appended to `var_types` in place.
       let mark = Array::length(var_types)
-      let body_vars2 = if Array::get(dtd_constructor_tracking, at = 0) && inferred == None && constructor_binding_has_evidence(var_types = var_types, name = name) {
-        bind_let_env(var_types = constructor_rewrite_var_types(var_types = var_types, name = name, inferred = inferred), name = name, val = val, inferred = None, struct_sets = struct_sets, fn_returns = fn_returns)
-      } else {
-        bind_let_env_into(out = var_types, name = name, val = val, inferred = inferred, struct_sets = struct_sets, fn_returns = fn_returns)
-      }
-      // #2157: an unannotated `let xs = []` reads its element type off the
-      // pushes in its own body, so it compares like the annotated form.
-      let body_vars3 = empty_array_shape_from_body(var_types = body_vars2, name = name, body = body, struct_sets = struct_sets, fn_returns = fn_returns)
-      let body_vars = dtd_interp_bind_lamret(var_types = extend_local_fn_return(var_types = body_vars3, name = name, value = val), name = name, value = val)
+      let body_vars = let_body_var_types(name = name, val = val, body = body, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       local_show_shim_enter(name = name, val = val)
       let new_body = rewrite_expr(expr = body, gens = body_gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
       local_show_shim_pop()
@@ -1881,24 +1890,9 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
     },
     ELetRec(name, val, body) => {
       let rec_gens = gens_after_let(gens = gens, name = name, val = val, traits = traits, dict_binds = dict_binds)
-      let rec_vars00 = if Array::get(dtd_constructor_tracking, at = 0) {
-        extend_local_fn_return(var_types = extend_constructor_var_types(var_types = var_types, name = name, inferred = None), name = name, value = val)
-      } else {
-        var_types
-      }
-      let rec_vars0 = if fn_exists(fn_returns = fn_returns, fname = name) {
-        let masked = clone_var_types(rec_vars00)
-        dtd_mask_shadowed_fn_into(out = masked, name = name, fn_returns = fn_returns)
-        masked
-      } else {
-        rec_vars00
-      }
-      // #2745 (Codex, P1 round 18 on #2761): `let rec` is a binding like the
-      // other two and was the one this record was not wired into, so
-      // `let rec idf = [U](u: U) -> U { u }` printed a pointer where `let idf`
-      // was refused. Seeded on the RECURSIVE environment, which is the one both
-      // the value and the body are rewritten in.
-      let rec_vars = dtd_interp_bind_lamret(var_types = rec_vars0, name = name, value = val)
+      // The recursive environment, in which both the value and the body are
+      // rewritten.
+      let rec_vars = let_rec_var_types(name = name, val = val, var_types = var_types, fn_returns = fn_returns)
       local_show_shim_enter(name = name, val = val)
       let new_val = rewrite_expr(expr = val, gens = rec_gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = rec_vars, fn_returns = fn_returns)
       let new_body = rewrite_expr(expr = body, gens = rec_gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = rec_vars, fn_returns = fn_returns)
@@ -1908,19 +1902,9 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
     ELetMut(name, val, body, soff) => {
       let body_gens = gens_after_let(gens = gens, name = name, val = val, traits = traits, dict_binds = dict_binds)
       let new_val = rewrite_expr(expr = val, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
-      let inferred = if result_uses_constructor_witness(expr = val, gens = gens) {
-        anon_or_constructor_infer(val = val, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      } else {
-        anon_or_infer(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      }
+      // The binding's rows are appended to `var_types` in place.
       let mark = Array::length(var_types)
-      let body_vars2 = if Array::get(dtd_constructor_tracking, at = 0) && inferred == None && constructor_binding_has_evidence(var_types = var_types, name = name) {
-        bind_let_env(var_types = constructor_rewrite_var_types(var_types = var_types, name = name, inferred = inferred), name = name, val = val, inferred = None, struct_sets = struct_sets, fn_returns = fn_returns)
-      } else {
-        bind_let_env_into(out = var_types, name = name, val = val, inferred = inferred, struct_sets = struct_sets, fn_returns = fn_returns)
-      }
-      let body_vars3 = empty_array_shape_from_body(var_types = body_vars2, name = name, body = body, struct_sets = struct_sets, fn_returns = fn_returns)
-      let body_vars = dtd_interp_bind_lamret(var_types = extend_local_fn_return(var_types = body_vars3, name = name, value = val), name = name, value = val)
+      let body_vars = let_body_var_types(name = name, val = val, body = body, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       local_show_shim_enter(name = name, val = val)
       let new_body = rewrite_expr(expr = body, gens = body_gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
       local_show_shim_pop()
@@ -1974,22 +1958,12 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       let mut i = 0
       while i < Array::length(arms) {
         let (p, b) = Array::get(arms, at = i)
-        // #1445 cause 3: a pattern binder was absent from `var_types`
-        // entirely, so `match o { Some(v) => "\{v}" }` rendered `v` through
-        // the ADR-0058 pointer heuristic even when `o`'s payload type was
-        // known. When the scrutinee is a NAME whose payload type was recorded
-        // (`ctor_payload_key`, from a parameter annotation or a let-bound
-        // `Some(..)`), the arm's binder gets that type for its body.
-        let arm_vars0 = arm_binder_var_types_env(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
-        let arm_vars1 = if Array::get(dtd_constructor_tracking, at = 0) {
-          constructor_match_arm_var_types(scrut = scrut, pat = p, gens = gens, struct_sets = struct_sets, var_types = arm_vars0, fn_returns = fn_returns)
-        } else {
-          arm_vars0
-        }
-        let arm_vars = dtd_mask_shadowed_pat(var_types = arm_vars1, p = p, fn_returns = fn_returns)
+        // #1445 cause 3, #4265: the arm's binders get the types the scrutinee
+        // gives them, and hide the outer rows of their names.
+        let arm_vars = match_arm_var_types(scrut = scrut, pat = p, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         // A pattern binder of a generic's spelling is the arm's own value
         // (Codex on #3299), in the gens as in `var_types`.
-        Array::push(out, value = (p, rewrite_expr(expr = b, gens = gens_masked_by(gens = gens, names = dtd_pat_binder_names(p)), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = arm_vars, fn_returns = fn_returns)))
+        Array::push(out, value = (p, rewrite_under_binders(names = dtd_pat_binder_names(p), expr = b, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = arm_vars, fn_returns = fn_returns)))
         i = i + 1
       }
       EMatch(rewrite_expr(expr = scrut, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns), out)
@@ -2003,21 +1977,11 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // checker's arm scope does, so a function of that spelling is masked
         // there like any other shadowed binding. An exception arm binds none,
         // so there `resume` still names the function (Codex on #3299).
-        let arm_names = dtd_pat_binder_names(p)
-        let resume_binders: Array[(String, Option[TypeExpr])] = if handler_arm_binds_resume(p) {
-          Array::push(arm_names, value = "resume")
-          [("resume", None)]
-        } else {
-          []
-        }
-        let arm_vars = dtd_exception_kind_arm_var_types(p = p, var_types = dtd_mask_shadowed_params(var_types = dtd_mask_shadowed_pat(var_types = if Array::get(dtd_constructor_tracking, at = 0) {
-          constructor_handler_arm_var_types(body = scrut, pat = p, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-        } else {
-          var_types
-        }, p = p, fn_returns = fn_returns), ps = resume_binders, fn_returns = fn_returns))
+        let arm_names = handler_arm_binder_names(p)
+        let arm_vars = dtd_exception_kind_arm_var_types(p = p, var_types = handler_arm_var_types(body = scrut, pat = p, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
         // #3532: an exception arm saves the cell for a re-throw of its binder.
         let rethrow_ctx = exn_rethrow_enter(p = p, body = b)
-        let rb = rewrite_expr(expr = b, gens = gens_masked_by(gens = gens, names = arm_names), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = arm_vars, fn_returns = fn_returns)
+        let rb = rewrite_under_binders(names = arm_names, expr = b, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = arm_vars, fn_returns = fn_returns)
         Array::push(out, value = (p, exn_rethrow_leave(ctx = rethrow_ctx, rewritten = rb)))
         i = i + 1
       }
@@ -2029,13 +1993,12 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       let loop_names = for param in params {
         param.0
       }
-      let loop_ps = for n in loop_names {
-        (n, None)
-      }
+      let loop_vars = binder_scope(env = var_types, names = loop_names, rows = [
+      ], fn_returns = fn_returns)
       ELoop(for param in params {
         let (name, init) = param
         (name, rewrite_expr(expr = init, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns))
-      }, rewrite_expr(expr = body, gens = gens_masked_by(gens = gens, names = loop_names), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = dtd_mask_shadowed_params(var_types = var_types, ps = loop_ps, fn_returns = fn_returns), fn_returns = fn_returns))
+      }, rewrite_under_binders(names = loop_names, expr = body, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = loop_vars, fn_returns = fn_returns))
     },
     EForIn(name, idx, iter, body, for_off) => {
       // #3635: each binder masks its outer name and gets the element type.
@@ -2049,7 +2012,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       let body_vars = dtd_mask_shadowed_params(var_types = body_vars0, ps = for for_name in for_names {
         (for_name, None)
       }, fn_returns = fn_returns)
-      let rbody = rewrite_expr(expr = body, gens = gens_masked_by(gens = gens, names = for_names), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
+      let rbody = rewrite_under_binders(names = for_names, expr = body, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
       // #1350: one surface, one classification. A plain `for x in e` is
       // iterator/iterable/array-classified only when a method-bearing trait is
       // present (without one there are no `impl ::next` methods to dispatch),
@@ -2059,7 +2022,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       // trait machinery, and their consumers (the prelude's AsyncIter
       // terminals, @vibe/console's pull streams) are trait-free files.
       let riter = rewrite_expr(expr = iter, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
-      match dtd_forin_map_iterand(iter = iter, riter = riter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      match dtd_forin_map_iterand(iter = iter, riter = riter, for_off = for_off, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         // #3148: a Map's loop is the Array loop over its keys.
         Some(keys) => EForIn(name, idx, keys, rbody, for_off),
         None => if Array::length(traits) == 0 {
@@ -2485,7 +2448,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
           ()
         }
         scope_formals_push(tparams = tp, bounds = bs, nested = true)
-        let rbody = rewrite_expr(expr = body, gens = gens_masked_by(gens = gens, names = param_names(ps)), traits = traits, struct_sets = struct_sets, dict_binds = binds, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = ps, tparams = tp, base = var_types), ps = ps, fn_returns = fn_returns), fn_returns = fn_returns)
+        let rbody = rewrite_under_binders(names = param_names(ps), expr = body, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = binds, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = ps, tparams = tp, base = var_types), ps = ps, fn_returns = fn_returns), fn_returns = fn_returns)
         scope_formals_pop()
         if shim_body {
           show_shim_body_leave()
@@ -2495,7 +2458,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         EFn(tp, bs, new_params, ret, eff, rbody)
       } else {
         scope_formals_push(tparams = tp, bounds = bs, nested = true)
-        let rbody = rewrite_expr(expr = body, gens = gens_masked_by(gens = gens, names = param_names(ps)), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = ps, tparams = tp, base = var_types), ps = ps, fn_returns = fn_returns), fn_returns = fn_returns)
+        let rbody = rewrite_under_binders(names = param_names(ps), expr = body, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = ps, tparams = tp, base = var_types), ps = ps, fn_returns = fn_returns), fn_returns = fn_returns)
         scope_formals_pop()
         EFn(tp, bs, ps, ret, eff, rbody)
       }
@@ -2609,18 +2572,15 @@ fn gens_masked_by(gens: Array[DictGen], names: Array[String]) -> Array[DictGen] 
   out
 }
 
-/// Whether a handler arm binds `resume`. The checker binds it in an arm for
-/// an operation of a declared effect (`Effect::Op(..)`); an exception arm is
-/// typed apart and binds none, since an exception is never resumed. An
-/// or-pattern arm (`A | B => ..`) binds it when every alternative does; a
-/// mixed one keeps the generic visible, so the value guard refuses rather
-/// than guesses (Codex on #3299).
-fn handler_arm_binds_resume(_ p: Pat) -> Bool {
-  match p {
-    PCtor(label, _) => String::index_of(label, needle = "::") > 0 && !is_exception_operation_name(label),
-    POr(l, r) => handler_arm_binds_resume(l) && handler_arm_binds_resume(r),
-    _ => false
-  }
+/// `rewrite_expr` for the body under a binder of `names`. Each name is the
+/// binding's own there, so neither a generic (`gens_masked_by`) nor a local
+/// render shim (`local_show_shims_mask`) of its spelling answers for it.
+/// `var_types` is already the body's environment (`binder_scope`).
+fn rewrite_under_binders(names: Array[String], expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
+  let shims = local_show_shims_mask(names)
+  let out = rewrite_expr(expr = expr, gens = gens_masked_by(gens = gens, names = names), traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
+  local_show_shims_restore(shims)
+  out
 }
 
 fn param_names(_ ps: Array[(String, Option[TypeExpr])]) -> Array[String] {
@@ -2821,21 +2781,12 @@ fn threaded_from_lambda_sig(bounds: Array[(String, Array[String])], params: Arra
   threaded
 }
 
-/// The marker that separates a LAMBDA binder's gen from `build_gens`'s.
-///
-/// `impl_trait` is read only under `match gen.impl_target { Some(target) =>`,
-/// and a lambda gen's target is always None, so the field is free here and
-/// the two producers stay distinguishable without widening `DictGen`.
-fn lambda_gen_marker() -> String {
-  "__lambda_binder"
-}
-
 fn dict_gen_of_lambda(name: String, tparams: Array[String], threaded: Array[(String, String, Int)]) -> DictGen {
   dict_gen_of_lambda_nested(name = name, tparams = tparams, threaded = threaded, nested_recvs = [
-  ])
+  ], param_types = [])
 }
 
-fn dict_gen_of_lambda_nested(name: String, tparams: Array[String], threaded: Array[(String, String, Int)], nested_recvs: Array[(String, Int, TypeExpr)]) -> DictGen {
+fn dict_gen_of_lambda_nested(name: String, tparams: Array[String], threaded: Array[(String, String, Int)], nested_recvs: Array[(String, Int, TypeExpr)], param_types: Array[Option[TypeExpr]]) -> DictGen {
   DictGen::{
     name: name,
     type_params: tparams,
@@ -2846,7 +2797,7 @@ fn dict_gen_of_lambda_nested(name: String, tparams: Array[String], threaded: Arr
     impl_target: None,
     constructor_recvs: [],
     nested_recvs: nested_recvs,
-    param_types: []
+    param_types: param_types
   }
 }
 
@@ -2917,7 +2868,7 @@ fn lambda_dict_gen(name: String, val: Expr, traits: Array[(String, Array[(String
       let own = threaded_from_lambda_sig(bounds = bounds, params = params, traits = traits)
       let threaded = concat_threaded(a = threaded_from_outer_binds(outer = dict_binds, inner_tp = tparams), b = own)
       if Array::length(threaded) > 0 {
-        Some(dict_gen_of_lambda_nested(name = name, tparams = tparams, threaded = threaded, nested_recvs = lambda_nested_recvs(bounds = bounds, params = params)))
+        Some(dict_gen_of_lambda_nested(name = name, tparams = tparams, threaded = threaded, nested_recvs = lambda_nested_recvs(bounds = bounds, params = params), param_types = param_types_of(params)))
       } else {
         None
       }
@@ -2958,7 +2909,7 @@ export fn rewrite_stmt(stmt: Stmt, gens: Array[DictGen], traits: Array[(String, 
           let seeded = dtd_mask_shadowed_params(var_types = seed_var_types(params = params, tparams = tparams, base = toplevel_vars), ps = params, fn_returns = fn_returns)
           // A parameter of a threaded generic's spelling is a local value
           // inside this body; a call through it takes no dictionary.
-          let new_body = rewrite_expr(expr = fbody, gens = gens_masked_by(gens = gens, names = param_names(params)), traits = traits, struct_sets = struct_sets, dict_binds = binds, var_types = seeded, fn_returns = fn_returns)
+          let new_body = rewrite_under_binders(names = param_names(params), expr = fbody, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = binds, var_types = seeded, fn_returns = fn_returns)
           scope_formals_pop()
           SLet(exp, isrec, fname, ann, EFn(tparams, bounds, new_params, ret, eff, new_body))
         },
@@ -2980,7 +2931,7 @@ export fn rewrite_stmt(stmt: Stmt, gens: Array[DictGen], traits: Array[(String, 
       None => match body {
         EFn(tparams, bounds, params, ret, eff, fbody) => {
           scope_formals_push(tparams = tparams, bounds = bounds, nested = false)
-          let new_body = rewrite_expr(expr = fbody, gens = gens_masked_by(gens = gens, names = param_names(params)), traits = traits, struct_sets = struct_sets, dict_binds = no_binds, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = params, tparams = tparams, base = toplevel_vars), ps = params, fn_returns = fn_returns), fn_returns = fn_returns)
+          let new_body = rewrite_under_binders(names = param_names(params), expr = fbody, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = no_binds, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = params, tparams = tparams, base = toplevel_vars), ps = params, fn_returns = fn_returns), fn_returns = fn_returns)
           scope_formals_pop()
           SLet(exp, isrec, fname, ann, EFn(tparams, bounds, params, ret, eff, new_body))
         },

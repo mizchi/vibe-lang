@@ -1,0 +1,38 @@
+// #4265: `tag_of` reads the constructor `F` from `make()`, and `make` is a local
+// here, whose value comes from an array: the lowering does not know what it
+// returns. The top-level function of that name returns an `Array`; it is a
+// different function, and must not answer for the local. The call used to run
+// the `Array` impl on an `Option`. A local that declares its result answers:
+// `fixtures/shadowed_function_types_test.vibe`.
+trait Tag[F[_]] {
+  tag(F[Int]) -> Int
+}
+
+impl Tag for Option {
+  tag(xs: Option[Int]) -> Int {
+    1
+  }
+}
+
+impl Tag for Array {
+  tag(xs: Array[Int]) -> Int {
+    2
+  }
+}
+
+fn tag_of[F[_]: Tag](_ x: F[Int]) -> Int {
+  F::tag(x)
+}
+
+fn make() -> Array[Int] {
+  [8, 9]
+}
+
+fn called(_ held: Array[() -> Option[Int]]) -> Int {
+  let make = held[0]
+  tag_of(make())
+}
+
+export let _start: () -> Int = () -> {
+  called([() -> Some(5)]) + tag_of(make())
+}

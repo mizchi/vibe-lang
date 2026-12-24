@@ -1,11 +1,19 @@
 // Binding shape queries.
 
 import @vibe/compiler/core {
-  Expr, Pat, TypeExpr, __to_string
+  Expr, Pat, TypeExpr, __to_string, is_exception_operation_name
 }
 
 import @vibe/core {
   array_empty
+}
+
+import ./binder_scope.vibe {
+  hidden_fn_masks_into
+}
+
+import ./binding_names.vibe {
+  strip_label_tilde
 }
 
 import ./constructor_environments.vibe {
@@ -13,7 +21,7 @@ import ./constructor_environments.vibe {
 }
 
 import ./env_keys.vibe {
-  array_elem_key_prefix, constructor_mask_key_prefix, lookup_var_type_keyed, shape_key_prefix
+  array_elem_key_prefix, constructor_mask_key_prefix, fn_alias_key_prefix, hidden_fn_mask_fact, lookup_var_type_keyed, shape_key_prefix
 }
 
 import ./equality_registry.vibe {
@@ -25,7 +33,7 @@ import ./equality_type_shapes.vibe {
 }
 
 import ./shape_environment.vibe {
-  clone_var_types, constructor_mask_key, shape_key, shape_split
+  clone_var_types, constructor_mask_key, shape_split
 }
 
 import ./tuple_shape_encoding.vibe {
@@ -33,7 +41,7 @@ import ./tuple_shape_encoding.vibe {
 }
 
 import ./type_names.vibe {
-  fn_exists, lookup_var_type
+  fn_return_type, lookup_var_type
 }
 
 import ./utilities.vibe {
@@ -52,13 +60,9 @@ export fn array_elem_key(_ pname: String) -> String {
 }
 
 /// #1199 bug 1: look up the element type recorded for an Array-typed variable
-/// by `seed_var_types` (function parameters) or `array_elem_bind` (let-bound
-/// array literals).
-///
-/// A recorded EMPTY is a masking entry written by `mask_stale_array_elem`, not
-/// an element type: it means "an inner binding of this name shadowed whatever
-/// the outer one held, and this pass cannot type the new one". Same answer as
-/// no record at all.
+/// by `seed_var_types` (function parameters) or `array_elem_rows_into`
+/// (let-bound array literals). A recorded EMPTY is the same answer as no
+/// record at all.
 export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -> Option[String] {
   match lookup_var_type_keyed(var_types = var_types, prefix = array_elem_key_prefix(), name = name) {
     Some(t) => if String::length(t) == 0 {
@@ -67,31 +71,6 @@ export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -
       Some(t)
     },
     None => None
-  }
-}
-
-/// Codex P2 on PR #1565: a rebinding this pass cannot type must still MASK the
-/// outer binding's recorded element type. `lookup_var_type` returns the LAST
-/// match, so leaving the shadowed entry as the live answer is a real
-/// miscompile, not just imprecision -- measured before this:
-///
-///   let xs = [P::{ n: 1 }]      // records __arrelem$xs -> "P"
-///   let xs = mk(7)              // Array[Int] from a call: nothing recorded
-///   let ys = mk(9)
-///   xs == ys                    // true (!) -- dispatched __arr_equals__P,
-///                               // whose body reads a `.n` field off raw Ints
-///
-/// This is the same staleness `shape_bind` fixed for `__shape$` (it records
-/// even a non-composite binding for exactly this reason) and explicitly did
-/// NOT rewrite here at the time. #1526 made the entry load-bearing at `==`
-/// sites, so it has to be masked now.
-///
-/// Only writes when there IS a live entry to mask, so the common binding pays
-/// nothing.
-export fn mask_stale_array_elem_into(out: Array[(String, String)], name: String) -> Unit {
-  match array_elem_type_of(var_types = out, name = name) {
-    Some(_) => Array::push(out, value = (array_elem_key(name), "")),
-    None => ()
   }
 }
 
@@ -292,10 +271,55 @@ export fn dtd_tuple_elem_names_of_array_get(val: Expr, var_types: Array[(String,
   }
 }
 
+/// Whether `name` is a local binding that hides a function of the program, or one
+/// whose constructor is unknown. A read of the name as what a CALL reaches asks
+/// this; a read of its value asks `constructor_binding_is_unknown`.
 export fn constructor_binding_is_masked(var_types: Array[(String, String)], name: String) -> Bool {
   match lookup_var_type_keyed(var_types = var_types, prefix = constructor_mask_key_prefix(), name = name) {
     Some(_) => true,
     None => false
+  }
+}
+
+/// Whether the constructor of the binding `name` is unknown, so that no row of
+/// its spelling may answer for its value. A name that only hides a function of
+/// the program (`hidden_fn_mask_fact`) is read from its own rows.
+export fn constructor_binding_is_unknown(var_types: Array[(String, String)], name: String) -> Bool {
+  match lookup_var_type_keyed(var_types = var_types, prefix = constructor_mask_key_prefix(), name = name) {
+    Some(fact) => fact != hidden_fn_mask_fact(),
+    None => false
+  }
+}
+
+/// The function of the program a call to `name` reaches: `name` itself unless a
+/// local binding hides it (`hidden_fn_masks_into`), or the function a local is
+/// another name of (`alias_rows_into`). `fn make() -> Array[Int]` says nothing
+/// about a parameter `make: () -> Option[Int]`, and everything about
+/// `let mk = make` or `let make = make`. A read of the program's table for a
+/// name the program wrote at a call goes through here, or asks
+/// `constructor_binding_is_masked` itself (#4265).
+export fn called_fn_name(name: String, var_types: Array[(String, String)]) -> Option[String] {
+  match lookup_var_type_keyed(var_types = var_types, prefix = fn_alias_key_prefix(), name = name) {
+    Some(target) => Some(target),
+    None => if constructor_binding_is_masked(var_types = var_types, name = name) {
+      None
+    } else {
+      Some(name)
+    }
+  }
+}
+
+/// What the program's function table records under `key_of(f)` about the
+/// function `f` a call to `name` reaches (`called_fn_name`).
+export fn called_fn_fact(name: String, key_of: (String) -> String, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
+  let own = fn_return_type(fn_returns = fn_returns, fname = key_of(name))
+  if !(own is None) && !constructor_binding_is_masked(var_types = var_types, name = name) {
+    own
+  } else {
+    match lookup_var_type_keyed(var_types = var_types, prefix = fn_alias_key_prefix(), name = name) {
+      Some(target) => fn_return_type(fn_returns = fn_returns, fname = key_of(target)),
+      None => None
+    }
   }
 }
 
@@ -381,10 +405,9 @@ export fn dtd_map_callback_shape(fname: String, cargs: Array[Expr]) -> String {
 /// Shadow any outer binding of `name` with an explicit UNKNOWN.
 ///
 /// `extend_var_types(.., None)` cannot do this -- it returns `var_types`
-/// unchanged, which is the behaviour being fixed. An empty-string entry is the
-/// masking convention this file already uses (`mask_stale_array_elem`), and it
-/// reads back as unknown here because `dtd_scalar_shape`'s `EIdent` arm returns
-/// the looked-up string as-is.
+/// unchanged. An empty-string entry reads back as unknown here because
+/// `dtd_scalar_shape`'s `EIdent` arm returns the looked-up string as-is, and
+/// this walk reads no other row of the name.
 fn dtd_mask_var_type(var_types: Array[(String, String)], name: String) -> Array[(String, String)] {
   let out = clone_var_types(var_types)
   Array::push(out, value = (name, ""))
@@ -443,11 +466,6 @@ export fn dtd_scalar_shape(e: Expr, var_types: Array[(String, String)]) -> Strin
         // array. Without the outer binding the same body renders `192`, the
         // old bare pointer. The stale answer is the more dangerous one: it
         // looks like real output.
-        //
-        // Same hazard `mask_stale_array_elem` handles for the array sentinel,
-        // and the same reason `shape_bind` records even a non-composite: with
-        // `lookup_var_type` returning the LAST match, a shadowed entry stays
-        // the live answer unless something overwrites it.
         dtd_mask_var_type(var_types = var_types, name = lname)
       }
       dtd_scalar_shape(e = rest, var_types = inner)
@@ -480,43 +498,36 @@ fn dtd_scalar_builtin_return(_ fname: String) -> String {
   }
 }
 
-/// The whole binding-site environment of a `let` / `let mut` / the equality
-/// walk's `bound_var_types`, built on ONE copy of `var_types`: the inferred
-/// head type when there is one (what `extend_var_types` records), the
-/// impl-target key, the four shape records, then the equality shape. Same
-/// entries in the same order as the former chain of per-stage clones.
-/// #3024: a local named like a top-level function hides it, so a call through
-/// the local must not be typed by the top-level function's declared result.
-/// `fn helper() -> String` plus `let helper = () -> 5` used to type
-/// `helper() + 2` as a String and lower the `+` to `String::concat`, printing
-/// a pointer-shaped integer. The constructor mask makes the `EIdent` call arm
-/// of `infer_arg_type_name` answer unknown instead; a local whose own result
-/// is recorded (`local_fn_return_key`) still answers with that.
-export fn dtd_mask_shadowed_fn_into(out: Array[(String, String)], name: String, fn_returns: Array[(String, String)]) -> Unit {
-  if fn_exists(fn_returns = fn_returns, fname = name) {
-    Array::push(out, value = (constructor_mask_key(name), ""))
-  } else {
-    ()
-  }
-}
-
-/// `dtd_mask_shadowed_fn_into` for every name a pattern binds.
-export fn dtd_mask_shadowed_pat(var_types: Array[(String, String)], p: Pat, fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  let names = array_empty()
-  dtd_pat_bind_names(p = p, out = names)
-  let ps = array_empty()
-  let mut i = 0
-  while i < Array::length(names) {
-    Array::push(ps, value = (Array::get(names, at = i), None))
-    i = i + 1
-  }
-  dtd_mask_shadowed_params(var_types = var_types, ps = ps, fn_returns = fn_returns)
-}
-
 /// Every name a pattern binds.
 export fn dtd_pat_binder_names(_ p: Pat) -> Array[String] {
   let names = array_empty()
   dtd_pat_bind_names(p = p, out = names)
+  names
+}
+
+/// Whether a handler arm binds `resume`. The checker binds it in an arm for
+/// an operation of a declared effect (`Effect::Op(..)`); an exception arm is
+/// typed apart and binds none, since an exception is never resumed. An
+/// or-pattern arm (`A | B => ..`) binds it when every alternative does; a
+/// mixed one keeps the generic visible, so the value guard refuses rather
+/// than guesses (Codex on #3299).
+fn handler_arm_binds_resume(_ p: Pat) -> Bool {
+  match p {
+    PCtor(label, _) => String::index_of(label, needle = "::") > 0 && !is_exception_operation_name(label),
+    POr(l, r) => handler_arm_binds_resume(l) && handler_arm_binds_resume(r),
+    _ => false
+  }
+}
+
+/// The names a handler arm binds: its pattern's, and `resume` where the arm
+/// binds it (`handler_arm_binds_resume`).
+export fn handler_arm_binder_names(_ p: Pat) -> Array[String] {
+  let names = dtd_pat_binder_names(p)
+  if handler_arm_binds_resume(p) {
+    Array::push(names, value = "resume")
+  } else {
+    ()
+  }
   names
 }
 
@@ -553,28 +564,16 @@ fn dtd_pat_bind_names(p: Pat, out: Array[String]) -> Unit {
   }
 }
 
-/// `dtd_mask_shadowed_fn_into` for every parameter of a lambda, cloning only
-/// when one of them actually shadows a function.
+/// The masks (`hidden_fn_masks_into`) for a parameter list, cloning only when
+/// one of the parameters actually hides a function.
 export fn dtd_mask_shadowed_params(var_types: Array[(String, String)], ps: Array[(String, Option[TypeExpr])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  let mut any = false
-  let mut i = 0
-  while i < Array::length(ps) {
-    let (pn, _) = Array::get(ps, at = i)
-    if fn_exists(fn_returns = fn_returns, fname = pn) {
-      any = true
-    }
-    i = i + 1
-  }
-  if any {
-    let out = clone_var_types(var_types)
-    let mut j = 0
-    while j < Array::length(ps) {
-      let (pn, _) = Array::get(ps, at = j)
-      dtd_mask_shadowed_fn_into(out = out, name = pn, fn_returns = fn_returns)
-      j = j + 1
-    }
-    out
-  } else {
+  let masks: Array[(String, String)] = []
+  hidden_fn_masks_into(out = masks, names = for p in ps {
+    strip_label_tilde(p.0)
+  }, fn_returns = fn_returns)
+  if Array::length(masks) == 0 {
     var_types
+  } else {
+    Array::concat(var_types, masks)
   }
 }

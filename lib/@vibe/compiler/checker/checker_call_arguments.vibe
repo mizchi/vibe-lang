@@ -27,6 +27,10 @@ import ./checker_int32.vibe {
   int32_literal_adapt
 }
 
+import ./checker_builtin_arg_head_rest.vibe {
+  inst_struct_field_ty
+}
+
 import ./checker_expr_capture_helpers.vibe {
   struct_literal_typedef
 }
@@ -35,7 +39,12 @@ import ./checker_infer_binop_type.vibe {
   TypedOccurrenceRoleLaneCapture
 }
 import ./checker_lambda_seed.vibe {
-  seed_lambda_arg_from_call, seed_lambda_fn, seed_lambda_params, take_lambda_param_seeds, take_lambda_return_seed
+  seed_lambda_arg_from_call,
+  seed_lambda_fn,
+  seed_lambda_function_params,
+  seed_lambda_params,
+  take_lambda_param_seeds,
+  take_lambda_return_seed
 }
 
 import @vibe/compiler/checker/type_relations {
@@ -159,17 +168,23 @@ fn clear_lambda_seeds() -> Unit {
 /// seeded: `Array::map(xs, f = (s) -> { if s == "" { return 123 }; s + s })`
 /// over an `Array[String]` would type as `(String) -> String` while
 /// `return 123` puts an `Int` into the result. Unseeded, `s + s` settles on
-/// `Int` and the call is refused, as it was before this seed existed.
+/// `Int` and the call is refused, as it was before this seed existed. A
+/// function-typed element is seeded all the same (`seed_lambda_function_params`).
 export fn seed_array_callback_elem(arg: Expr, recv_ty: Type, s: Subst) -> Unit {
-  if lambda_has_unchecked_return(arg) {
-    clear_lambda_seeds()
-  } else {
-    match subst_apply(s = s, ty = recv_ty) {
-      CtArray(elem) => {
-        let expected: Array[Type] = [elem]
+  let unchecked = lambda_has_unchecked_return(arg)
+  match subst_apply(s = s, ty = recv_ty) {
+    CtArray(elem) => {
+      let expected: Array[Type] = [elem]
+      if unchecked {
+        seed_lambda_function_params(arg = checker_call_argument_value(arg), expected = expected, s = s)
+      } else {
         seed_lambda_params(arg = checker_call_argument_value(arg), expected = expected, s = s)
-      },
-      _ => ()
+      }
+    },
+    _ => if unchecked {
+      clear_lambda_seeds()
+    } else {
+      ()
     }
   }
 }
@@ -177,22 +192,33 @@ export fn seed_array_callback_elem(arg: Expr, recv_ty: Type, s: Subst) -> Unit {
 /// #4053: a lambda literal given for a named struct's function-typed field
 /// (`H::{ f: (k) -> k + 1 }`) starts with its parameters, and an `Int32` /
 /// `UInt32` result, at the field's declared types, as an argument does at its
-/// parameter's (`seed_lambda_fn`).
+/// parameter's (`seed_lambda_fn`). A parameter whose type names a type formal of
+/// the struct is not seeded: the literal's fields say what the formal stands for,
+/// after they are checked.
 export fn seed_struct_field_lambda(defs: Array[TypeDef], struct_name: String, field: String, value: Expr, s: Subst) -> Unit {
   if struct_name != "" && (value is EFn(_, _, _, _, _, _)) {
     match struct_literal_typedef(defs = defs, name = struct_name) {
-      Some(TDStruct(_, dfields, _, _)) => for df in dfields {
-        let (dn, dty) = df
+      Some(TDStruct(_, dfields, _, formals)) => for df in dfields {
+        let (dn, declared) = df
         if dn == field {
-          // An unchecked `return` is left unseeded, as for an element
-          // callback, unless the field's result is an `Int32` / `UInt32`:
-          // that result seed checks every `return` (`seed_lambda_fn`).
+          // An open variable in place of each formal: no parameter that holds
+          // one is seeded (`lambda_seed_type`).
+          let dty = inst_struct_field_ty(ft = declared, tparams = formals, targs = for _formal in formals {
+            CtVar(-1)
+          })
+          // An unchecked `return` leaves the parameters unseeded but for a
+          // function-typed one, as for an element callback, unless the
+          // field's result is an `Int32` / `UInt32`: that result seed checks
+          // every `return` (`seed_lambda_fn`).
           let ret_seeded = match subst_apply(s = s, ty = dty) {
             CtFn(_, ret, _) => int32_kind_name(subst_apply(s = s, ty = ret)) != "",
             _ => false
           }
           if lambda_has_unchecked_return(value) && !ret_seeded {
-            clear_lambda_seeds()
+            match subst_apply(s = s, ty = dty) {
+              CtFn(params, _, _) => seed_lambda_function_params(arg = value, expected = params, s = s),
+              _ => clear_lambda_seeds()
+            }
           } else {
             seed_lambda_fn(arg = value, want = dty, s = s)
           }

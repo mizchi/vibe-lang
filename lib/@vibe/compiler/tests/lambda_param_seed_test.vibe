@@ -44,3 +44,39 @@ test "3547: seeding does not hide a mismatch" {
   assert(check_source_err("fn main() -> String { let add = (a, b) -> a + b\n add(\"x\", \"y\") }"))
   assert(check_source_err("fn main() -> Int { Array::fold([1.5], 0, (acc: Int, s) -> acc + s) }"))
 }
+
+/// #4276: a function type is an expectation too. A call through the parameter
+/// was typed as nothing, so each `"a"` below was accepted.
+test "4276: a function-typed parameter is seeded" {
+  let app = "fn app[A](f: ((Int) -> Int) -> A) -> A { f((n) -> n) }\n"
+  assert(check_source_ok(app + "fn main() -> Int { app((mk) -> mk(1) + 1) }"))
+  assert(check_source_err(app + "fn main() -> Int { app((mk) -> mk(\"a\")) }"))
+  assert(check_source_err(app + "fn main() -> String { app((mk) -> mk(1)) }"))
+}
+
+/// A `return` nothing checks does not leave the parameter open: open, its
+/// call has no type, which hides more than the `return` does.
+test "4276: a function-typed parameter is seeded beside a `return`" {
+  let app = "fn app(f: ((Int) -> Int) -> Int) -> Int { f((n) -> n) }\n"
+  assert(check_source_ok(app + "fn main() -> Int { app((mk) -> { if mk(1) == 0 { return 2 }; mk(1) }) }"))
+  assert(check_source_err(app + "fn main() -> Int { app((mk) -> { if mk(1) == 0 { return 2 }; mk(\"a\") }) }"))
+  assert(check_source_err("fn main() -> Array[Int] { let fs: Array[(Int) -> Int] = [(n) -> n]\n Array::map(fs, (mk) -> { if mk(1) == 0 { return 2 }; mk(\"a\") }) }"))
+  let holder = "struct Holder { f: ((Int) -> Int) -> Int }\n"
+  assert(check_source_err(holder + "fn main() -> Int { let h = Holder::{ f: (mk) -> { if mk(1) == 0 { return 2 }; mk(\"a\") } }\n (h.f)((n) -> n) }"))
+}
+
+/// Only a function that performs nothing: a row is left to the call's own
+/// check, as before.
+test "4276: a function with an effect row is not seeded" {
+  let app = "fn app(f: ((Int) -> Int with Exception) -> Int) -> Int { 0 }\n"
+  assert(check_source_ok(app + "fn main() -> Int { app((_mk) -> 1) }"))
+}
+
+/// A field of a generic struct says nothing yet about its type parameter: the
+/// literal's other fields do. Seeded with the parameter itself, `mk()` was a `T`
+/// for good and the literal was refused as a `Holder[T]`.
+test "4276: a field's type parameter is not an expectation" {
+  let holder = "struct Holder[T] { f: (() -> T) -> T; g: ((Int) -> Int) -> Int; value: T }\n"
+  assert(check_source_ok(holder + "fn main() -> Int { let h = Holder::{ f: (mk) -> mk(), g: (k) -> k(1), value: 3 }\n (h.f)(() -> 4) + h.value }"))
+  assert(check_source_err(holder + "fn main() -> Int { let h = Holder::{ f: (mk) -> mk(), g: (k) -> k(\"a\"), value: 3 }\n h.value }"))
+}

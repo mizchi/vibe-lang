@@ -1,0 +1,263 @@
+// #4265: a binding whose type the lowering cannot infer used to answer with the
+// type of an OUTER binding of the same name, so a trait witness, an
+// interpolation or `+` was selected for the wrong type with no diagnostic.
+// Every test here has an outer `a` of another type. The expected value is what
+// the program prints when that outer binding has any other name.
+trait Label {
+  label(Self) -> String
+}
+
+struct P {
+  v: Int
+} derive (Eq, Show)
+
+struct Q {
+  v: Int
+} derive (Eq, Show)
+
+struct Cell[T] {
+  a: T
+}
+
+impl Label for P {
+  label(p: P) -> String {
+    "P"
+  }
+}
+
+impl Label for Q {
+  label(q: Q) -> String {
+    "Q"
+  }
+}
+
+fn label_of[T: Label](_ x: T) -> String {
+  x.label()
+}
+
+fn same[T: Eq](a: Option[T], b: Option[T]) -> Bool {
+  a == b
+}
+
+fn some_float(_ n: Int) -> Option[Float64] {
+  if n > 0 {
+    Some(1.5)
+  } else {
+    None
+  }
+}
+
+fn some_q() -> Option[Q] {
+  Some(Q::{ v: 2 })
+}
+
+trait Tag[F[_]] {
+  tag(F[Int]) -> Int
+}
+
+impl Tag for Option {
+  tag(xs: Option[Int]) -> Int {
+    1
+  }
+}
+
+impl Tag for Array {
+  tag(xs: Array[Int]) -> Int {
+    2
+  }
+}
+
+fn tag_of[F[_]: Tag](_ x: F[Int]) -> Int {
+  F::tag(x)
+}
+
+test "a match arm's variable reads its own Eq witness" {
+  let identity = (x) -> {
+    x
+  }
+  let a = [Some(1)]
+  let r = match identity(Some([Some(1.5)])) {
+    Some(a) => same(a = a[0], b = some_float(1)),
+    None => false
+  }
+  assert_eq(r, true)
+  assert_eq(Array::length(a), 1)
+}
+
+test "an `is` binder, a guard and a tuple `let` read their own Eq witness" {
+  let identity = (x) -> {
+    x
+  }
+  let a = [Some(1)]
+  let from_is = if identity(Some([Some(1.5)])) is Some(a) {
+    same(a = a[0], b = some_float(1))
+  } else {
+    false
+  }
+  let from_guard = () -> {
+    guard identity(Some([Some(1.5)])) is Some(a) else {
+      return false
+    }
+    same(a = a[0], b = some_float(1))
+  }
+  let from_tuple = () -> {
+    let (a, _) = identity(([Some(1.5)], 0))
+    same(a = a[0], b = some_float(1))
+  }
+  assert_eq(from_is, true)
+  assert_eq(from_guard(), true)
+  assert_eq(from_tuple(), true)
+  assert_eq(Array::length(a), 1)
+}
+
+test "a nested pattern's variable reads its own Eq witness" {
+  let identity = (x) -> {
+    x
+  }
+  let a = [Some(1)]
+  let r = match identity(Some(([Some(1.5)], 0))) {
+    Some((a, _)) => same(a = a[0], b = some_float(1)),
+    None => false
+  }
+  assert_eq(r, true)
+  assert_eq(Array::length(a), 1)
+}
+
+test "interpolation renders the inner binding" {
+  let identity = (x) -> {
+    x
+  }
+  let a = P::{ v: 1 }
+  let from_match = match some_q() {
+    Some(a) => "\{a}",
+    None => ""
+  }
+  let from_is = if some_q() is Some(a) {
+    "\{a}"
+  } else {
+    ""
+  }
+  let from_let = () -> {
+    let a = identity(Q::{ v: 2 })
+    "\{a}"
+  }
+  inspect(from_match, "Q { v: 2 }")
+  inspect(from_is, "Q { v: 2 }")
+  inspect(from_let(), "Q { v: 2 }")
+  inspect("\{a}", "P { v: 1 }")
+}
+
+test "a handler arm's variable is the thrown value" {
+  let a = P::{ v: 1 }
+  let r = handle {
+    if a.v == 1 {
+      throw("boom")
+    } else {
+      "none"
+    }
+  } with { Exception::Throw(a) => "\{a}" }
+  inspect(r, "boom")
+}
+
+test "let* and ? bind the payload's own type" {
+  let a = P::{ v: 1 }
+  let bound = () -> {
+    let* a = some_q()
+    Some("\{a}")
+  }
+  let unwrapped = () -> {
+    let a = some_q()?
+    Some("\{a}")
+  }
+  inspect("\{bound()}", "Some(Q { v: 2 })")
+  inspect("\{unwrapped()}", "Some(Q { v: 2 })")
+  inspect("\{a}", "P { v: 1 }")
+}
+
+test "a swap gives each name the other's type" {
+  let a = P::{ v: 1 }
+  let b = Q::{ v: 2 }
+  let (a, b) = (b, a)
+  inspect(label_of(a) + label_of(b), "QP")
+  inspect("\{a} \{b}", "Q { v: 2 } P { v: 1 }")
+}
+
+test "a scrutinee sharing the binder's name is read outside the arm" {
+  let a = Some(Q::{ v: 2 })
+  let b = Some(P::{ v: 1 })
+  let r = match (b, a) {
+    (Some(a), Some(b)) => label_of(a) + label_of(b),
+    _ => ""
+  }
+  inspect(r, "PQ")
+  let own = match a {
+    Some(a) => label_of(a),
+    None => ""
+  }
+  inspect(own, "Q")
+}
+
+test "a constructor witness follows the inner binding" {
+  let a = Some([1])
+  let r = match a {
+    Some(a) => tag_of(a),
+    None => 0
+  }
+  assert_eq(r, 2)
+}
+
+test "a value naming the outer binding is read outside the new one" {
+  let a = P::{ v: 1 }
+  let a = [a]
+  inspect(label_of(a[0]), "P")
+  let first = a[0]
+  inspect("\{first}", "P { v: 1 }")
+  let a = Cell::{ a: a }
+  inspect("\{Array::length(a.a)}", "1")
+}
+
+test "+ on an unread Int is not a String concatenation" {
+  let identity = (x) -> {
+    x
+  }
+  let a = "s"
+  let r = match identity(Some(3)) {
+    Some(a) => a + 4,
+    None => 0
+  }
+  assert_eq(r, 7)
+  inspect(a, "s")
+}
+
+test "indexing an Array does not become a Map lookup" {
+  let identity = (x) -> {
+    x
+  }
+  let a = Map::from_pairs([("k", 1)])
+  let from_let = () -> {
+    let a = identity([7, 8])
+    a[1]
+  }
+  let from_loop = loop (a = identity([7, 8]), n = 0) {
+    if n > 0 {
+      break a[1]
+    } else {
+      continue (a, n + 1)
+    }
+  }
+  assert_eq(from_let(), 8)
+  assert_eq(from_loop, 8)
+  assert_eq(a["k"], 1)
+}
+
+test "a binder hides a local lambda that only renders its argument" {
+  let a = (x: Int) -> "\{x}"
+  let call = (a: (Int) -> String) -> a(1)
+  let from_arm = match Some((_x: Int) -> "arm") {
+    Some(a) => a(1),
+    None => ""
+  }
+  inspect(call((_x: Int) -> "param"), "param")
+  inspect(from_arm, "arm")
+  inspect(a(7), "7")
+}

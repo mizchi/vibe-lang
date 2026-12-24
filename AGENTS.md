@@ -355,6 +355,74 @@ identity. Pinned by `fixtures/eq_bound_nested_witness_test.vibe` and the
 `fixtures/err_eq_{nested_witness_unreadable,nested_witness_fn_unreadable,witness_missing}_refused.vibe`
 rows.
 
+**That covers an APPLIED constructor formal** (#4261): `F` of
+`[F[_]: Pick](xs: Array[F[Int]])`. The scan for a nested formal skipped the
+head of a type application, so no dictionary was threaded and `x.pick(..)` on
+an element checked clean and built a module that does not load. The call reads
+`F` from the head of the argument's type, and so every other constructor formal
+the bound names (`G` of `F: Pairs[F, G]`), nested or not. Where no parameter carries the
+formal, a method called on a value (`x.size()`) is refused by `vibe check` like
+the qualified `T::size`; the checker files each such call's method offset
+(`bound_method_sites`), because only it knows the receiver's type. A
+constructor argument whose type is not known at the call is refused with the
+edit, at the call, where it used to emit the call without its dictionary.
+Pinned by `fixtures/constructor_{nested,pair}_witness_test.vibe`,
+`fixtures/err_{constructor_witness_unreadable,eq_shadowed_witness_target}_refused.vibe`
+and `fixtures/typecheck/err_dot_call_no_*witness_carrier.vibe`.
+
+**A binder never takes an outer binding's type** (#4265). The lowering keeps
+what it knows of a name in several rows of one environment, and a binder that
+could infer nothing left the outer row of the same spelling answering: a
+witness, an interpolation, `+` and `m[k]` were selected for the wrong type
+after a clean check. Every binder now builds its body's environment with
+`binder_scope` (`normalize/desugar/binder_scope.vibe`), which drops the outer
+rows of its names; the bound value is read outside the binding, so
+`match (b, a) { (a, b) => .. }` and `let a = [a]` see the outer names. The rule
+to hold a change against: a program answers what it answers when the outer
+binding has another name. Where a lane passes no checker rows, a name this
+pass cannot type has no type, not the outer one's. The other half: an alias (`let y = x`, or a
+value whose every branch is `x`) knows everything `x` is known as, through
+`alias_rows_into`. The table of the program's functions is outside that
+environment, so `binder_scope` also marks a name that hides a function, and a
+reader of the table for a called name asks through `called_fn_fact`: a
+parameter `make: () -> Option[Int]` is not typed by `fn make() -> Array[Int]`.
+What the local itself says takes its place: the function an alias holds
+(`let make = src`), and the result a binding, a parameter or a lambda declares
+for it. What a name that hides a function knows of its own value still answers:
+the mask row says which of the two it is (`hidden_fn_mask_fact`), a read of a
+call asks `constructor_binding_is_masked`, and a read of the value asks
+`constructor_binding_is_unknown`. A type name is read where it is written. A
+type formal hides an alias of its spelling in the body and the parameters of
+its binder (`callable_result_type`, `expand_aliases_beside`), and a declared
+result or field of the top level is the alias, also when such a body reads it.
+An alias whose expansion spells a type parameter of the program stays as
+written: for an imported `type Fixed = Item`, `Item` would be read as the type
+parameter inside `fn go[Item: Tag]`.
+A struct or enum outranks an alias of its name, as in the checker. An element
+of a tuple records what a `let` of the same value records, its type name for a
+witness and its shape for `==` and interpolation.
+Whether a `for` iterand is a pull closure is the
+checker's answer (`typed_forin_fn_verdict`), not its syntax: `for x in pull`
+over a name looped over the closure's address. It is filed under the loop's own
+offset (`typed_forin_row_offset`), because an iterand such as `pulls[0]` or
+`maps[0]` has none. The checker types the loop variable from the closure's
+`Option[T]` (`for_pull_element`) and charges the closure's row to the enclosing
+function. A lambda parameter the call expects to be a pure
+function is checked at that type (`lambda_seed_type`, #4276), because a call
+of an open one has no type to file. Pinned by
+`fixtures/shadowed_binding_types_test.vibe`,
+`fixtures/shadowed_function_types_test.vibe`,
+`fixtures/for_pull_closure_binding_test.vibe`,
+`fixtures/for_in_map_keys_test.vibe`,
+`fixtures/eq_formal_alias_name_test.vibe`,
+`fixtures/formal_beside_alias_witness_test.vibe`,
+`fixtures/formal_beside_imported_type/formal_beside_imported_type_test.vibe`,
+`fixtures/constructor_shadowed_function_test.vibe`,
+`fixtures/declared_type_outranks_alias_test.vibe`,
+`fixtures/tuple_element_type_test.vibe`,
+`fixtures/lambda_function_parameter_test.vibe` and
+`fixtures/interp_shadowed_formal_show_test.vibe`.
+
 **The bound itself is required** (#2474): `==` / `!=`
 on an operand whose type mentions a formal with no `Eq` bound (bare `T`,
 `Option[T]`, `(T, Int)`, `Array[T]`) is rejected by the checker, because the

@@ -9,7 +9,7 @@ import ./derive_operations.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty, eq_subst_ty
+  eq_expand_alias_ty, eq_subst_ty, eq_ty_mentions_alias, expand_aliases_beside
 }
 
 import ./equality_registry.vibe {
@@ -28,7 +28,7 @@ import ./equality_registry.vibe {
 }
 
 import ./formal_scope.vibe {
-  is_scalar_type_name
+  bound_type_param_names, is_scalar_type_name
 }
 
 import ./generic_equality.vibe {
@@ -36,6 +36,7 @@ import ./generic_equality.vibe {
 }
 
 import ./state.vibe {
+  dtd_bound_formal_names,
   dtd_eq_derived_generic,
   dtd_eq_enum_decls,
   dtd_eq_enum_formal_visit_stack,
@@ -276,7 +277,14 @@ export fn eq_known_types_reset(_ stmts: Array[Stmt]) -> Unit {
       SSuberror(_, name, _) => Array::push(dtd_eq_type_owners, value = name),
       STypeAlias(_, aname, alias_tparams, target) => {
         Array::push(dtd_eq_type_owners, value = aname)
-        Array::push(dtd_eq_type_aliases, value = (aname, alias_tparams, target))
+        // A struct or enum of the same name outranks the alias, as it does in the
+        // checker: with `type Row = Float64` beside `struct Row`, `-> Row` is the
+        // struct.
+        if !str_array_contains(arr = names, val = aname) {
+          Array::push(dtd_eq_type_aliases, value = (aname, alias_tparams, target))
+        } else {
+          ()
+        }
         if aname == "Result" || aname == "Option" {
           Array::push(dtd_eq_nonenum_builtin_heads, value = aname)
         } else {
@@ -287,6 +295,29 @@ export fn eq_known_types_reset(_ stmts: Array[Stmt]) -> Unit {
       _ => ()
     }
     j = j + 1
+  }
+  Array::truncate(dtd_bound_formal_names, length = 0)
+  if Array::length(dtd_eq_type_aliases) > 0 {
+    for name in bound_type_param_names(stmts) {
+      Array::push(dtd_bound_formal_names, value = name)
+    }
+  } else {
+    ()
+  }
+  // #4265: a field is declared at the top level, so its type is read there: the
+  // `T` of `struct Row { v: T }` beside `type T = Array[Int]` is that alias in a
+  // body of `[T: Eq]` too, where the name as written is the formal.
+  let mut di = 0
+  while di < Array::length(dtd_struct_field_decls) {
+    let (sname, formals, fields) = Array::get(dtd_struct_field_decls, at = di)
+    if Array::any(fields, f = (field) -> eq_ty_mentions_alias(field.1)) {
+      Array::set(dtd_struct_field_decls, at = di, value = (sname, formals, for field in fields {
+        (field.0, expand_aliases_beside(t = field.1, formals = formals))
+      }))
+    } else {
+      ()
+    }
+    di = di + 1
   }
   // #3567: a `derive (Hash)` type whose implied renderer is withheld is not
   // rendered inline either. Judged after the scan above has entered every

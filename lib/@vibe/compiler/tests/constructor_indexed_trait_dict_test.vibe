@@ -99,7 +99,8 @@ test "#2357: lowered generated operations are not source conflicts" {
   let env = check_program(stmts, checked_error_row = false)
   desugar_trait_dicts(stmts)
   inspect(Array::length(collect_trait_namespace_conflict_errors(stmts = stmts, env = env)), "0")
-  inspect(Array::length(collect_undispatchable_trait_method_errors(stmts = stmts, env = env)), "0")
+  inspect(Array::length(collect_undispatchable_trait_method_errors(stmts = stmts, env = env, dot_calls = [
+  ])), "0")
 }
 
 test "#2357: namespace operations require a recoverable witness carrier" {
@@ -326,6 +327,14 @@ fn desugar_mappable_program(_ body: String) -> String with Exception {
   print_program(stmts)
 }
 
+/// The message `body` is refused with, or "" when it lowers.
+fn mappable_refusal(_ body: String) -> String {
+  handle {
+    let _ = desugar_mappable_program(body)
+    ""
+  } with { Exception::Throw(msg) => msg }
+}
+
 test "#2338: top-level constructor bindings preserve the recovered witness" {
   let out = desugar_mappable_program("fn inc(x: Int) -> Int { x + 1 }\nfn dbl(x: Int) -> Int { x * 2 }\nlet xs = Mappable::map([1], inc)\nlet ys = Mappable::map(xs, dbl)\n")
   inspect(String::contains(out, needle = "Mappable::map(xs, dbl)"), content = "false")
@@ -341,8 +350,8 @@ test "#2338: assignments publish constructor evidence to their continuation" {
 }
 
 test "#2338: unresolved local results do not reuse an outer constructor witness" {
-  let out = desugar_mappable_program("fn probe() -> Unit { let xs = [1]; let identity = (x) -> { x }; let xs = identity(Some(3)); let _ = Mappable::map(xs, (x) -> { x + 1 }); () }\n")
-  inspect(String::contains(out, needle = "Mappable::map(MappableDict[Array]::{ map:"), content = "false")
+  let refused = mappable_refusal("fn probe() -> Unit { let xs = [1]; let identity = (x) -> { x }; let xs = identity(Some(3)); let _ = Mappable::map(xs, (x) -> { x + 1 }); () }\n")
+  inspect(String::contains(refused, needle = "annotate the argument this call reads `F` from"), content = "true")
 }
 
 test "#2338: explicit IIFE returns recover the constructor witness" {
@@ -375,8 +384,8 @@ test "#2338: direct tuple projections recover the selected constructor" {
 }
 
 test "#2338: shadowed tuple shapes do not keep outer constructor evidence" {
-  let out = desugar_mappable_program("fn probe() -> Unit { let x = (Some(0), 0); let identity = (x) -> { x }; let x = identity(([1], 0)); let _ = Mappable::map(x.0, (x) -> { x + 1 }); () }\n")
-  inspect(String::contains(out, needle = "Mappable::map(MappableDict[Option]::{ map:"), content = "false")
+  let refused = mappable_refusal("fn probe() -> Unit { let x = (Some(0), 0); let identity = (x) -> { x }; let x = identity(([1], 0)); let _ = Mappable::map(x.0, (x) -> { x + 1 }); () }\n")
+  inspect(String::contains(refused, needle = "annotate the argument this call reads `F` from"), content = "true")
 }
 
 test "#2338: constructor payloads recover from a direct constructor scrutinee" {

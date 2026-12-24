@@ -116,6 +116,44 @@ fn subst_formals_ty(ty: TypeExpr, formals: Array[String]) -> TypeExpr {
   }
 }
 
+/// The source spelling of a formal `mark_formal_name` marked; any other name
+/// is itself.
+export fn unmark_formal_name(_ n: String) -> String {
+  if is_marked_formal_name(n) {
+    String::substring(n, start = String::length(scope_formal_mark_prefix), end = String::length(n))
+  } else {
+    n
+  }
+}
+
+/// `t` with every type name in it, applied heads included, given by `rename`.
+export fn rename_type_names(t: TypeExpr, rename: (String) -> String) -> TypeExpr {
+  match t {
+    TyName(n) => TyName(rename(n)),
+    TyApp(h, args) => TyApp(rename(h), for a in args {
+      rename_type_names(t = a, rename = rename)
+    }),
+    TyTuple(items) => TyTuple(for x in items {
+      rename_type_names(t = x, rename = rename)
+    }),
+    TyFn(ps, r, eff) => TyFn(for p in ps {
+      rename_type_names(t = p, rename = rename)
+    }, rename_type_names(t = r, rename = rename), eff),
+    TyUnit => TyUnit
+  }
+}
+
+/// `t` with the names in `formals` marked, inside function types too.
+export fn mark_formal_names(t: TypeExpr, formals: Array[String]) -> TypeExpr {
+  rename_type_names(t = t, rename = (n) -> {
+    if formals_contain_source_name(formals = formals, n = n) {
+      mark_formal_name(n)
+    } else {
+      n
+    }
+  })
+}
+
 export fn formals_contain_source_name(formals: Array[String], n: String) -> Bool {
   let mut i = 0
   let mut found = false
@@ -245,6 +283,22 @@ fn collect_expr_type_param_names(e: Expr, acc: Array[String]) -> Unit {
 /// helper. (#2136.)
 export fn type_param_names_reset(stmts: Array[Stmt], known_types: Array[String]) -> Unit {
   Array::truncate(dtd_type_param_names, length = 0)
+  let found = bound_type_param_keys(stmts)
+  let mut j = 0
+  while j < Array::length(found) {
+    let n = Array::get(found, at = j)
+    if str_array_contains(arr = known_types, val = n) {
+      ()
+    } else {
+      Array::push(dtd_type_param_names, value = n)
+    }
+    j = j + 1
+  }
+}
+
+/// Every type parameter the statements bind, as its binder writes it
+/// (`type_param_key`), once each.
+fn bound_type_param_keys(_ stmts: Array[Stmt]) -> Array[String] {
   let found = empty_str_array()
   let mut i = 0
   while i < Array::length(stmts) {
@@ -261,16 +315,30 @@ export fn type_param_names_reset(stmts: Array[Stmt], known_types: Array[String])
     }
     i = i + 1
   }
-  let mut j = 0
-  while j < Array::length(found) {
-    let n = Array::get(found, at = j)
-    if str_array_contains(arr = known_types, val = n) {
-      ()
-    } else {
-      Array::push(dtd_type_param_names, value = n)
-    }
-    j = j + 1
+  found
+}
+
+/// Every type parameter the program binds, by its source name. A trait method's
+/// own (`same: [X: Eq](Self, X, X) -> Bool`) is read from the trait, because the
+/// impl's function receives it only later.
+export fn bound_type_param_names(_ stmts: Array[Stmt]) -> Array[String] {
+  let names = empty_str_array()
+  for key in bound_type_param_keys(stmts) {
+    push_name_once(acc = names, name = type_param_name(key))
   }
+  for stmt in stmts {
+    match stmt {
+      STrait(_, _, _, _, method_gens, _) => {
+        for method in method_gens {
+          for key in method.1 {
+            push_name_once(acc = names, name = type_param_name(key))
+          }
+        }
+      },
+      _ => ()
+    }
+  }
+  names
 }
 
 /// The type variables `ty` mentions, appended to `acc` in first-occurrence

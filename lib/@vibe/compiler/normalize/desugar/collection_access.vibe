@@ -11,6 +11,7 @@ import @vibe/compiler/core {
   array_receiver_reads,
   builtin_iterator_namespace_from_marker,
   builtin_iterator_namespace_markers,
+  typed_forin_row_offset,
   typed_index_map_verdict,
   typed_index_open_verdict,
   typed_lowering_arg_offset
@@ -68,9 +69,8 @@ import ./utilities.vibe {
 /// spelling says: the spelling is read from a syntactic scope, and a `match`
 /// arm binder that shadows an outer Map binding iterated as that Map's keys
 /// (#2501). Returns the rewritten iterand, or None to keep the loop as it is.
-export fn dtd_forin_map_iterand(iter: Expr, riter: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[Expr] {
-  let off = typed_lowering_arg_offset(iter)
-  let verdict = dtd_typed_row_verdict_for(dtd_typed_index_offs = dtd_typed_forin_offs, dtd_typed_index_verdicts = dtd_typed_forin_verdicts, off = off)
+export fn dtd_forin_map_iterand(iter: Expr, riter: Expr, for_off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[Expr] {
+  let verdict = dtd_forin_verdict(iter = iter, for_off = for_off)
   let spelled = if String::length(verdict) == 0 {
     match infer_arg_type_name(arg = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
       Some(t) => t,
@@ -88,6 +88,12 @@ export fn dtd_forin_map_iterand(iter: Expr, riter: Expr, struct_sets: Array[(Str
         EDot(_, f, _, _) => String::concat("field `", String::concat(f, "`")),
         _ => "the iterated value"
       }
+      let iter_off = typed_lowering_arg_offset(iter)
+      let off = if iter_off >= 0 {
+        iter_off
+      } else {
+        for_off
+      }
       let msg = String::concat("cannot tell whether this `for` iterates an Array or a Map: the type of ", String::concat(what, String::concat(" is not known where it is iterated -- annotate it (`xs: Array[T]`), or iterate a Map's keys with `for k in Map::keys(m)` (#3148)", if off >= 0 {
         String::concat(" [@off=", String::concat(__to_string(off), "]"))
       } else {
@@ -103,6 +109,11 @@ export fn dtd_forin_map_iterand(iter: Expr, riter: Expr, struct_sets: Array[(Str
     }
     None
   }
+}
+
+/// The checker's verdict on the iterand `iter` of the `for` at `for_off`, or "".
+export fn dtd_forin_verdict(iter: Expr, for_off: Int) -> String {
+  dtd_typed_row_verdict_for(dtd_typed_index_offs = dtd_typed_forin_offs, dtd_typed_index_verdicts = dtd_typed_forin_verdicts, off = typed_forin_row_offset(for_off = for_off, iter = iter))
 }
 
 /// Sorted insert. Rows arrive in the checker's (source) order, so this is an

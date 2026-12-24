@@ -1,0 +1,158 @@
+// #4261, #4265: a type name is read where it is written. Inside `[T: Tag]` a `T`
+// is the parameter, also beside `type T = Int`; in a signature or a field of the
+// top level it is the alias, also when a function with a parameter `T` reads it.
+// Each witness answers a number of its own, so a wrong one shows.
+trait Tag {
+  tag(Self) -> Int
+}
+
+trait Kind[F[_]] {
+  kind(F[Int]) -> Int
+}
+
+struct Pt {
+  n: Int
+}
+
+impl Tag for Pt {
+  tag(self: Pt) -> Int {
+    10
+  }
+}
+
+impl Tag for Float64 {
+  tag(self: Float64) -> Int {
+    200
+  }
+}
+
+impl Kind for Array {
+  kind(xs: Array[Int]) -> Int {
+    100
+  }
+}
+
+impl Kind for Option {
+  kind(xs: Option[Int]) -> Int {
+    200
+  }
+}
+
+type T = Pt
+
+type G[A] = Array[A]
+
+type L = Array[Int]
+
+struct Row {
+  one: T;
+  many: Option[T];
+  lists: Array[G[Int]]
+}
+
+struct Lists {
+  v: L
+}
+
+fn src() -> T {
+  Pt::{ n: 1 }
+}
+
+fn some_src() -> Option[T] {
+  Some(src())
+}
+
+fn lists() -> Array[G[Int]] {
+  [[1]]
+}
+
+fn bare[U: Tag](_ x: U) -> Int {
+  U::tag(x)
+}
+
+fn opt[U: Tag](_ x: Option[U]) -> Int {
+  match x {
+    Some(v) => U::tag(v),
+    None => 0
+  }
+}
+
+fn made[U: Tag](_ make: () -> U) -> Int {
+  U::tag(make())
+}
+
+fn first[F[_]: Kind](_ xs: Array[F[Int]]) -> Int {
+  F::kind(xs[0])
+}
+
+fn forward[G[_]: Kind](_ ys: Array[G[Int]]) -> Int {
+  first(ys)
+}
+
+fn forward_let[G[_]: Kind](_ ys: Array[G[Int]]) -> Int {
+  let zs = ys
+  first(zs)
+}
+
+fn forward_wrapped[G[_]: Kind](_ y: G[Int]) -> Int {
+  first([y])
+}
+
+fn forward_opt[T: Tag](_ x: Option[T]) -> Int {
+  opt(x)
+}
+
+fn forward_some[T: Tag](_ x: T) -> Int {
+  opt(Some(x))
+}
+
+fn forward_let_opt[T: Tag](_ x: T) -> Int {
+  let y: Option[T] = Some(x)
+  opt(y)
+}
+
+fn forward_make[T: Tag](_ make: () -> T) -> Int {
+  made(make)
+}
+
+fn top_call[T: Tag](_ x: T) -> Array[Int] {
+  let s = src()
+  [bare(src()), bare(s), opt(Some(s)), opt(some_src()), made(src), bare(x)]
+}
+
+fn top_field[T: Tag](_ row: Row, _ x: T) -> Array[Int] {
+  [bare(row.one), opt(Some(row.one)), opt(row.many), bare(x)]
+}
+
+fn top_list[G[_]: Kind](_ row: Row, _ ys: Array[G[Int]]) -> Array[Int] {
+  [first(lists()), first(row.lists), first(ys)]
+}
+
+fn same_lists[L: Eq](_ a: Lists, _ b: Lists, _ x: L) -> Bool {
+  a.v == b.v && x == x
+}
+
+test "a parameter forwarded to a bounded call is not the alias" {
+  assert_eq(forward([Some(3)]), 200)
+  assert_eq(forward_let([Some(3)]), 200)
+  assert_eq(forward_wrapped(Some(3)), 200)
+  assert_eq(forward([[3]]), 100)
+  assert_eq(forward_opt(Some(1.5)), 200)
+  assert_eq(forward_some(1.5), 200)
+  assert_eq(forward_let_opt(1.5), 200)
+  assert_eq(forward_make(() -> Float64 {
+    1.5
+  }), 200)
+}
+
+test "a declared result or field is the alias, not the parameter" {
+  let row = Row::{ one: src(), many: some_src(), lists: lists() }
+  assert_eq(top_call(1.5), [10, 10, 10, 10, 10, 200])
+  assert_eq(top_field(row, 1.5), [10, 10, 10, 200])
+  assert_eq(top_list(row, [Some(3)]), [100, 100, 200])
+}
+
+test "`==` on a field reads the alias" {
+  assert_eq(same_lists(Lists::{ v: [1] }, Lists::{ v: [1] }, 1.5), true)
+  assert_eq(same_lists(Lists::{ v: [1] }, Lists::{ v: [2] }, 1.5), false)
+}

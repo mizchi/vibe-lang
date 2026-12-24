@@ -30,6 +30,17 @@ import ./checker_throw_kind_of_type.vibe {
   resolve_bound_method
 }
 
+/// The dot calls of the program being checked that go through a trait bound:
+/// the method name's offset and the qualified name (`T::sub`) the call stands
+/// for. `collect_undispatchable_trait_method_errors` reads them, because the
+/// syntax of `v.sub(..)` does not name `T`.
+export let bound_method_sites: Array[(Int, String)] = []
+
+/// Start of a program: its offsets are its own.
+export fn reset_bound_method_sites() -> Unit {
+  Array::truncate(bound_method_sites, length = 0)
+}
+
 /// The header of `method` under the first bound of the type parameter `vid`
 /// that declares it -- the bound `resolve_bound_method` types the call by.
 fn bound_method_header(vid: Int, method: String, env: TypeEnv, s: Subst) -> Option[Array[String]] {
@@ -89,7 +100,7 @@ export fn bound_method_call_env(expr: Expr, env: TypeEnv, s: Subst) -> TypeEnv {
 /// A `T` that an inner function hides in `scope` -- the type parameters in
 /// scope at the call -- is refused too: lowering finds a witness by the name
 /// `T`, so the call ran the method of the inner `T` on a value of the outer.
-export fn bound_method_receiver(receiver: Type, method: String, scope: Array[(Int, String)], env: TypeEnv, defs: Array[TypeDef], s: Subst) -> (Option[(String, TypeEnv)], Option[String]) {
+export fn bound_method_receiver(receiver: Type, method: String, method_off: Int, scope: Array[(Int, String)], env: TypeEnv, defs: Array[TypeDef], s: Subst) -> (Option[(String, TypeEnv)], Option[String]) {
   let id = match receiver {
     CtVar(id) => id,
     CtApplied(CtVar(id), _) => id,
@@ -107,6 +118,7 @@ export fn bound_method_receiver(receiver: Type, method: String, scope: Array[(In
       Some(vid) => match (resolve_bound_method(vid = vid, method = method, env = env, defs = defs, s = s), bound_method_header(vid = vid, method = method, env = env, s = s)) {
         (Some(ty), Some(names)) => {
           let name = String::concat(formal, String::concat("::", method))
+          Array::push(bound_method_sites, value = (method_off, name))
           (Some((name, env_bind_with_origin(env = env, name = name, ty = ty, origin = BindingOriginFunctionHeader(names)))), None)
         },
         _ => (None, Some("bound the type parameter `" + formal + "` by a trait that declares `" + method + "`: no bound on `" + formal + "` gives its values a method of that name"))

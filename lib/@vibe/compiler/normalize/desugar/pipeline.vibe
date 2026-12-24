@@ -37,6 +37,7 @@ import @vibe/compiler/core {
   typed_f32_negation_verdict,
   typed_f32_row_head,
   typed_float_operand_row_head,
+  typed_forin_fn_verdict,
   typed_forin_row_head,
   typed_index_map_verdict,
   typed_index_open_verdict,
@@ -179,7 +180,8 @@ import ./state.vibe {
   dtd_typed_index_offs,
   dtd_typed_index_verdicts,
   dtd_typed_method_heads,
-  dtd_typed_method_offs
+  dtd_typed_method_offs,
+  dtd_witness_call_off
 }
 
 import ./trait_bounds.vibe {
@@ -578,6 +580,10 @@ export fn desugar_typed_rows(typed_eq_offsets: Array[Int], typed_eq_keys: Array[
   let forin_seq_key = impl_target_key(TyApp(typed_forin_row_head(), [
     TyName(typed_index_seq_verdict())
   ]))
+  // #4265: a function, whose loop calls it.
+  let forin_fn_key = impl_target_key(TyApp(typed_forin_row_head(), [
+    TyName(typed_forin_fn_verdict())
+  ]))
   let index_seq_key = impl_target_key(TyApp(typed_index_row_head(), [
     TyName(typed_index_seq_verdict())
   ]))
@@ -695,6 +701,8 @@ export fn desugar_typed_rows(typed_eq_offsets: Array[Int], typed_eq_keys: Array[
       dtd_typed_row_insert(dtd_typed_index_offs = index_offs, dtd_typed_index_verdicts = index_verdicts, off = Array::get(typed_eq_offsets, at = teq_i), verdict = typed_index_open_verdict())
     } else if tkey == forin_seq_key {
       dtd_typed_row_insert(dtd_typed_index_offs = forin_offs, dtd_typed_index_verdicts = forin_verdicts, off = Array::get(typed_eq_offsets, at = teq_i), verdict = typed_index_seq_verdict())
+    } else if tkey == forin_fn_key {
+      dtd_typed_row_insert(dtd_typed_index_offs = forin_offs, dtd_typed_index_verdicts = forin_verdicts, off = Array::get(typed_eq_offsets, at = teq_i), verdict = typed_forin_fn_verdict())
     } else if tkey == index_seq_key {
       dtd_typed_row_insert(dtd_typed_index_offs = index_offs, dtd_typed_index_verdicts = index_verdicts, off = Array::get(typed_eq_offsets, at = teq_i), verdict = typed_index_seq_verdict())
     } else if String::starts_with(tkey, prefix = method_head) {
@@ -772,6 +780,8 @@ fn dtd_typed_rows_install(_ rows: DtdTypedRows) -> Unit {
   dtd_append_ints(dst = dtd_typed_method_offs, src = rows.method_offs)
   dtd_append_strings(dst = dtd_typed_method_heads, src = rows.method_heads)
   dtd_add32_reset()
+  // A refusal leaves its call's offset behind; the next program is not it.
+  Array::set(dtd_witness_call_off, at = 0, value = 0 - 1)
   let mut i = 0
   while i < Array::length(rows.add32_offs) {
     dtd_add32_insert(off = Array::get(rows.add32_offs, at = i), ty = Array::get(rows.add32_types, at = i))

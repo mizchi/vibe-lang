@@ -1317,6 +1317,14 @@ type error (`expected (), got Array[()]`), so end that body with `()`. Measured
 on the default linear backend (bump and RC; `fixtures/for_discard_no_alloc_test.vibe`,
 mid gate 40e3); the opt-in wasm-gc backend still builds the array.
 
+**A `for` over a pull closure calls it until it answers `None`**, however the
+closure is reached: a call that returns one (`for x in source()`), a name, a
+parameter, a field, an element (`fixtures/for_pull_closure_binding_test.vibe`).
+The loop variable has the `T` of the closure's `Option[T]`, and the loop
+performs the closure's effect row, as a written call does. A function that takes
+parameters, or answers anything but an `Option`, is not a pull closure, and
+`vibe check` refuses the loop.
+
 `for` が body の値を `Array` に集めるのは Array/String など builtin の
 collection iterand だけ。pull closure・trait iterator・HostStream などの
 非Array iterator は statement-shaped loop なので、値位置 (`let xs = for ...`)
@@ -1527,6 +1535,20 @@ impl [T: Eq] Eq for Array[T]              // 宣言はできるが bound には�
 // `vibe check` が「cannot be dispatched here」で拒否する (#1858) —
 // T 型の引数 (または Array[T] 引数) を witness carrier にすること。
 ```
+
+A bounded type parameter's witness is carried by any parameter whose type
+mentions it: directly (`x: T`), nested (`Option[T]`, `(T, Int)`, `() -> T`), or
+applied when it is a type constructor (`x: F[Int]`, `xs: Array[F[Int]]`). The
+method can then be called on a value reached from that parameter (`x.size()`,
+`xs[0].pick(..)`) as well as through the type parameter (`T::size(x)`). When no
+parameter carries it, both spellings are refused by `vibe check` with "cannot be
+dispatched here". A callback's own parameter (`h: (T) -> Int`) is no carrier,
+because the call site has no value of `T` to read. A call whose argument does
+not say what the parameter stands for (`via([])`, or the result of an
+unannotated lambda) is refused by `vibe build` / `vibe run` / `vibe test`:
+annotate that argument. The exception is an `Eq` bound whose arguments hold no
+value of the parameter: `same_opt(None, None)` under
+`fn same_opt[T: Eq](_ a: Option[T], _ b: Option[T])` needs no annotation.
 
 Generic interpolation requires a renderer when the operand still has a type
 parameter, including inside a container or tuple. For example, write `render(value)` using a `(T) -> String` callback

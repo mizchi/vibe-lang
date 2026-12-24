@@ -12,8 +12,12 @@ import @vibe/core {
   array_empty
 }
 
+import ./formal_scope.vibe {
+  mark_formal_names, rename_type_names, unmark_formal_name
+}
+
 import ./state.vibe {
-  dtd_eq_type_aliases
+  dtd_bound_formal_names, dtd_eq_type_aliases
 }
 
 import ./utilities.vibe {
@@ -79,7 +83,8 @@ fn eq_alias_name_exists(_ name: String) -> Bool {
   found
 }
 
-fn eq_ty_mentions_alias(_ ty: TypeExpr) -> Bool {
+/// Whether `eq_expand_alias_ty` can change `ty`.
+export fn eq_ty_mentions_alias(_ ty: TypeExpr) -> Bool {
   match ty {
     TyName(name) => eq_alias_name_exists(name),
     TyApp(head, args) => if eq_alias_name_exists(head) {
@@ -118,6 +123,41 @@ export fn eq_expand_alias_ty(_ ty: TypeExpr) -> TypeExpr {
     ty
   } else {
     eq_expand_alias_ty_seen(ty = ty, seen = array_empty())
+  }
+}
+
+/// `t` with its aliases expanded, where a name in `formals` is a type parameter
+/// and not the alias of the same spelling (`type G[A] = Array[A]` beside
+/// `[G[_]: Pick]`).
+///
+/// The result is recorded by name and read in the body of any generic, so a
+/// name that some binder uses for a type parameter is the wrong one to write
+/// down. Where only the expansion spells such a name, `t` stays as written: for
+/// `type Fixed = Item` with `struct Item` in another module, `Fixed` is not the
+/// `Item` of `fn go[Item: Tag]`, and `Item` would be taken for it.
+export fn expand_aliases_beside(t: TypeExpr, formals: Array[String]) -> TypeExpr {
+  if eq_ty_mentions_alias(t) {
+    let marked = mark_formal_names(t = t, formals = formals)
+    let expanded = eq_expand_alias_ty(marked)
+    if ty_spells_type_param(expanded) && !ty_spells_type_param(marked) {
+      t
+    } else {
+      rename_type_names(t = expanded, rename = unmark_formal_name)
+    }
+  } else {
+    t
+  }
+}
+
+/// Whether a name in `t`, an applied head included, is one the program also
+/// binds as a type parameter.
+fn ty_spells_type_param(_ t: TypeExpr) -> Bool {
+  match t {
+    TyName(n) => str_array_contains(arr = dtd_bound_formal_names, val = n),
+    TyApp(head, args) => str_array_contains(arr = dtd_bound_formal_names, val = head) || Array::any(args, f = ty_spells_type_param),
+    TyFn(params, result, _) => ty_spells_type_param(result) || Array::any(params, f = ty_spells_type_param),
+    TyTuple(items) => Array::any(items, f = ty_spells_type_param),
+    TyUnit => false
   }
 }
 

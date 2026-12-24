@@ -1,0 +1,82 @@
+// #4265: the `Item` of `[Item: Tag]` is a type parameter, and `Fixed` is an
+// imported alias of a struct that is also named `Item`. Reading the alias must not
+// turn a `Fixed` value into one of the type parameter's.
+import ./items.vibe {
+  Fixed, Tag, fixed, item
+}
+
+impl Tag for Float64 {
+  tag(self: Float64) -> Int {
+    300
+  }
+}
+
+struct Held {
+  one: Fixed
+}
+
+struct Pair[Item] {
+  one: Fixed;
+  other: Item
+}
+
+fn tag_of[T: Tag](_ x: T) -> Int {
+  T::tag(x)
+}
+
+fn tag_in[T: Tag](_ xs: Array[T]) -> Int {
+  T::tag(xs[0])
+}
+
+fn tag_opt[T: Tag](_ x: Option[T]) -> Int {
+  match x {
+    Some(v) => T::tag(v),
+    None => 0
+  }
+}
+
+fn of_result[Item: Tag](_ x: Item) -> Array[Int] {
+  let named = fixed(1)
+  [
+    tag_of(fixed(1)),
+    tag_of(named),
+    tag_in([named]),
+    tag_opt(Some(named)),
+    tag_of(x)
+  ]
+}
+
+fn of_field[Item: Tag](_ x: Item) -> Array[Int] {
+  let held = Held::{ one: item(1) }
+  let pair = Pair::{ one: item(1), other: x }
+  [
+    tag_of(held.one),
+    tag_opt(Some(held.one)),
+    tag_of(pair.one),
+    tag_opt(Some(pair.one)),
+    tag_of(x)
+  ]
+}
+
+fn of_call[Item: Tag](_ x: Item, _ make: () -> Fixed) -> Array[Int] {
+  let local: () -> Fixed = () -> fixed(1)
+  [
+    tag_of(make()),
+    tag_opt(Some(make())),
+    tag_of(local()),
+    tag_opt(Some(local())),
+    tag_of(x)
+  ]
+}
+
+test "a function's result" {
+  assert_eq(of_result(1.5), [100, 100, 100, 100, 300])
+}
+
+test "a struct's field" {
+  assert_eq(of_field(1.5), [100, 100, 100, 100, 300])
+}
+
+test "a call through a local" {
+  assert_eq(of_call(1.5, () -> item(1)), [100, 100, 100, 100, 300])
+}

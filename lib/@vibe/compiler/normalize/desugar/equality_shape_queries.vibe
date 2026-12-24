@@ -21,7 +21,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty
+  eq_expand_alias_ty, eq_ty_mentions_alias, expand_aliases_beside
 }
 
 import ./equality_registry.vibe {
@@ -41,7 +41,7 @@ import ./shape_environment.vibe {
 }
 
 import ./state.vibe {
-  dtd_eq_enum_decls, dtd_eq_generic_structs
+  dtd_eq_enum_decls, dtd_eq_generic_structs, dtd_scope_formals
 }
 
 import ./type_names.vibe {
@@ -167,35 +167,42 @@ export fn eq_formal_shape_of_name(var_types: Array[(String, String)], n: String)
   result
 }
 
-/// Key for the declared RESULT type of a function-typed parameter whose result
-/// mentions a formal (`make: () -> T`), as an `impl_target_key`.
+/// Key for the declared RESULT type of the function a binding holds, as an
+/// `impl_target_key`: a parameter `make: () -> T`, an annotated `let`, or a
+/// lambda that declares its result (`callable_result_type`).
 export fn eq_fn_result_key(_ n: String) -> String {
   String::concat(eq_fn_result_key_prefix(), n)
 }
 
-/// The declared result type a function-typed parameter recorded for `n`,
-/// while it is still the name's most recent binding (a later `let` of the
-/// same spelling records its own `eq_shape_key`, which ends the parameter's
-/// reach, as for `eq_formal_shape_of_name`). A call `n(..)` has this type.
+/// The declared result type of the function the binding `n` holds. A call
+/// `n(..)` has this type. A later binding of the same spelling drops the row
+/// with the others (`binder_scope`).
 export fn eq_fn_result_of_name(var_types: Array[(String, String)], n: String) -> Option[TypeExpr] {
-  let fk = eq_fn_result_key(n)
-  let ek = eq_shape_key(n)
-  let mut result = None
-  let mut decided = false
-  let mut i = Array::length(var_types) - 1
-  while i >= 0 && !decided {
-    let (k, v) = Array::get(var_types, at = i)
-    if k == fk {
-      result = impl_target_from_key(v)
-      decided = true
-    } else if k == ek {
-      decided = true
-    } else {
-      ()
-    }
-    i = i - 1
+  match lookup_var_type_keyed(var_types = var_types, prefix = eq_fn_result_key_prefix(), name = n) {
+    Some(key) => impl_target_from_key(key),
+    None => None
   }
-  result
+}
+
+/// The result of a function type, read through type aliases, or None for any
+/// other type. A type formal in scope, or one of `formals`, hides an alias of
+/// its spelling, so it stays as written.
+export fn callable_result_type(t: TypeExpr, formals: Array[String]) -> Option[TypeExpr] {
+  let read = if eq_ty_mentions_alias(t) {
+    let hidden = for name in dtd_scope_formals {
+      name
+    }
+    for name in formals {
+      Array::push(hidden, value = name)
+    }
+    expand_aliases_beside(t = t, formals = hidden)
+  } else {
+    t
+  }
+  match read {
+    TyFn(_, result, _) => Some(result),
+    _ => None
+  }
 }
 
 /// Full equality shape of a function result. The space makes this key
@@ -255,6 +262,16 @@ fn eq_shape_head_param_arity(head: String, index: Int) -> Int {
     }
   }
   out
+}
+
+/// The type name a composite shape stands for (`[Int]` is an `Array`), or `None`
+/// for a tuple, which has none.
+export fn shape_type_head(_ sh: String) -> Option[String] {
+  match shape_to_eq_ty(sh) {
+    TyApp(head, _) => Some(head),
+    TyName(name) => Some(name),
+    _ => None
+  }
 }
 
 /// A shape string back into the TypeExpr `eq_for_typed` dispatches on. An

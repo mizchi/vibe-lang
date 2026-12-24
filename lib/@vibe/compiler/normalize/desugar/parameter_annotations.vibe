@@ -12,6 +12,10 @@ import @vibe/core {
   array_empty
 }
 
+import ./binder_scope.vibe {
+  mask_shadowed_names_into
+}
+
 import ./binding_shape_queries.vibe {
   array_elem_key, shape_is_composite
 }
@@ -25,28 +29,11 @@ import ./constructor_annotations.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_fn_result_key, eq_formal_shape_key, eq_shape_key
-}
-
-import ./env_keys.vibe {
-  array_elem_key_prefix,
-  constructor_head_key_prefix,
-  env_key_is,
-  eq_fn_result_key_prefix,
-  eq_formal_shape_key_prefix,
-  eq_shape_key_prefix,
-  impl_target_var_key_prefix,
-  lamret_key_prefix,
-  shape_key_prefix,
-  tuple_shape_key_prefix
+  callable_result_type, eq_fn_result_key, eq_formal_shape_key, eq_shape_key
 }
 
 import ./equality_type_shapes.vibe {
   ty_to_eq_shape
-}
-
-import ./formal_scope.vibe {
-  formal_in_scope
 }
 
 import ./binding_names.vibe {
@@ -67,106 +54,6 @@ import ./state.vibe {
 
 import ./type_name_occurrences.vibe {
   ty_mentions_name_in
-}
-
-import ./utilities.vibe {
-  str_array_contains
-}
-
-fn ty_mentions_scope_formal(_ t: TypeExpr) -> Bool {
-  match t {
-    TyName(n) => formal_in_scope(n),
-    TyApp(h, args) => formal_in_scope(h) || tys_mention_scope_formal(args),
-    TyTuple(items) => tys_mention_scope_formal(items),
-    TyFn(ps, r, _) => tys_mention_scope_formal(ps) || ty_mentions_scope_formal(r),
-    TyUnit => false
-  }
-}
-
-fn tys_mention_scope_formal(_ ts: Array[TypeExpr]) -> Bool {
-  let mut hit = false
-  for t in ts {
-    if ty_mentions_scope_formal(t) {
-      hit = true
-    } else {
-      ()
-    }
-  }
-  hit
-}
-
-/// Whether outer row `key` is shadowed by a parameter named in `pnames`:
-/// the name itself, a key derived from it (`<prefix><name>`), or a
-/// constructor-payload key for it (`__ctorpay$<Ctor>$<name>` or
-/// `__ctorpayi$<Ctor>$<idx>$<name>`, #3455). `dollar_pnames` holds `$<name>`
-/// for each name, built once per binder rather than once per row (#3900).
-fn param_shadows_key(key: String, pnames: Array[String], dollar_pnames: Array[String]) -> Bool {
-  let mut hit = false
-  let mut i = 0
-  while !hit && i < Array::length(pnames) {
-    let pname = Array::get(pnames, at = i)
-    // Every shadowed spelling ends with the name.
-    if String::ends_with(key, suffix = pname) {
-      hit = key == pname || env_key_is(key = key, prefix = shape_key_prefix(), name = pname) || env_key_is(key = key, prefix = eq_shape_key_prefix(), name = pname) || env_key_is(key = key, prefix = eq_formal_shape_key_prefix(), name = pname) || env_key_is(key = key, prefix = eq_fn_result_key_prefix(), name = pname) || env_key_is(key = key, prefix = constructor_head_key_prefix(), name = pname) || env_key_is(key = key, prefix = lamret_key_prefix(), name = pname) || env_key_is(key = key, prefix = tuple_shape_key_prefix(), name = pname) || env_key_is(key = key, prefix = array_elem_key_prefix(), name = pname) || env_key_is(key = key, prefix = impl_target_var_key_prefix(), name = pname) || (String::starts_with(key, prefix = "__ctorpay") && String::ends_with(key, suffix = Array::get(dollar_pnames, at = i)))
-    } else {
-      ()
-    }
-    i = i + 1
-  }
-  hit
-}
-
-/// Push onto `out` every entry of `base` that a new binding of any of `names`
-/// does not shadow. A binding shadows the plain name and every key derived
-/// from it (`param_shadows_key`). A parameter list masks this way
-/// (`seed_var_types`), and so does a `match` arm's pattern in the pass that
-/// runs before the check (#2501).
-/// #3900: the test reads each outer key against the names; the derived keys
-/// are not built per name, nor `$<name>` per outer row.
-fn mask_shadowed_names_into(out: Array[(String, String)], base: Array[(String, String)], names: Array[String]) -> Unit {
-  let dollar_names = dollar_spellings(names)
-  let mut b = 0
-  while b < Array::length(base) {
-    let (bn, _) = Array::get(base, at = b)
-    if !param_shadows_key(key = bn, pnames = names, dollar_pnames = dollar_names) {
-      Array::push(out, value = Array::get(base, at = b))
-    } else {
-      ()
-    }
-    b = b + 1
-  }
-}
-
-/// `base` without the entries a new binding of any of `names` shadows
-/// (`mask_shadowed_names_into`); `base` itself when it holds none, so a
-/// caller must not push onto the result.
-export fn mask_shadowed_names(base: Array[(String, String)], names: Array[String]) -> Array[(String, String)] {
-  let dollar_names = dollar_spellings(names)
-  let mut any = false
-  let mut b = 0
-  while !any && b < Array::length(base) {
-    let (bn, _) = Array::get(base, at = b)
-    any = param_shadows_key(key = bn, pnames = names, dollar_pnames = dollar_names)
-    b = b + 1
-  }
-  if any {
-    let out = array_empty()
-    mask_shadowed_names_into(out = out, base = base, names = names)
-    out
-  } else {
-    base
-  }
-}
-
-/// `$<name>` for each name, the suffix a constructor-payload key ends in.
-fn dollar_spellings(_ names: Array[String]) -> Array[String] {
-  let out = array_empty()
-  let mut i = 0
-  while i < Array::length(names) {
-    Array::push(out, value = String::concat("$", Array::get(names, at = i)))
-    i = i + 1
-  }
-  out
 }
 
 /// Seed a var-type environment from a function's parameters whose annotation is
@@ -218,17 +105,18 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
       },
       None => ()
     }
-    // Codex on #3302: a FUNCTION-VALUED parameter whose result mentions a
-    // formal. A call through it (`make()` for `make: () -> T`) has that type,
-    // which the `==` ladder and the call-site witness reading cannot otherwise
-    // see: `make() == make()` compared by identity even with `T` threaded.
+    // Codex on #3302: a FUNCTION-VALUED parameter. A call through it (`make()`
+    // for `make: () -> T`) has the declared result type, which the `==` ladder
+    // and the call-site witness reading cannot otherwise see: `make() ==
+    // make()` compared by identity even with `T` threaded. #4265: a result
+    // without a formal too -- the parameter may hide a function of the program
+    // whose result answered for it before.
     match ann {
-      Some(TyFn(_, fret, _)) => if ty_mentions_name_in(t = fret, names = tparams) || ty_mentions_scope_formal(fret) {
-        Array::push(out, value = (eq_fn_result_key(pname), impl_target_key(fret)))
-      } else {
-        ()
+      Some(te) => match callable_result_type(t = te, formals = tparams) {
+        Some(fret) => Array::push(out, value = (eq_fn_result_key(pname), impl_target_key(fret))),
+        None => ()
       },
-      _ => ()
+      None => ()
     }
     // #2745 (Codex, P1 round 20 on #2761): a FUNCTION-VALUED parameter.
     // `[T](a: T, f: (T) -> T) { "\{f(a)}" }` reached leaf inference, which

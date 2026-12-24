@@ -2371,7 +2371,14 @@ export fn check_perform_effects_expr_tx_in(fn_name: String, root: Expr, root_dec
         let (body_ov_names, body_ov_effs) = overlay_bind_empty_names(names = ov_names, effs = ov_effs, bound = loop_names, fn_names = fn_names, fn_index = fn_index)
         pe_push(stack = stack, stack_ci = stack_ci, e = body, ci = pe_ctx(ctxs = ctxs, declared = declared, in_handle = in_handle, ov_names = body_ov_names, ov_effs = body_ov_effs, kinds = body_kinds))
       },
-      EForIn(value_name, index_name, iter, body, _) => {
+      EForIn(value_name, index_name, iter, body, for_off) => {
+        // A loop over a closure calls it, so it is charged the closure's row.
+        let pull_missing = no_str_labels()
+        charge_typed_callee_row(labels = call_callee_row_labels(off = for_off, spelling = "for"), skip = no_str_labels(), declared = declared, in_handle = in_handle, missing = pull_missing, checked_error_row = checked_error_row)
+        charge_typed_own_row_vars(call_off = for_off, spelling = "for", ov_names = ov_names, ov_effs = ov_effs, declared = declared, in_handle = in_handle, missing = pull_missing)
+        if Array::length(pull_missing) > 0 {
+          Array::push(errors, value = make_contextual_row_error(fn_name = fn_name, declared = declared, missing = pull_missing, off = for_off))
+        }
         // The element (and optional index) binder has no syntactic kind here --
         // it comes from the iterand's element type, which this untyped pass
         // cannot see. Binding them unresolvable is what stops a same-named

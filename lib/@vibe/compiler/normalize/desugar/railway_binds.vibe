@@ -12,8 +12,12 @@ import ./argument_types.vibe {
   anon_or_infer
 }
 
+import ./binder_scope.vibe {
+  binder_scope
+}
+
 import ./binding_shape_queries.vibe {
-  dtd_mask_shadowed_params, dtd_pat_binder_names
+  dtd_mask_shadowed_params, dtd_pat_binder_names, handler_arm_binder_names
 }
 
 import ./collection_access.vibe {
@@ -21,7 +25,7 @@ import ./collection_access.vibe {
 }
 
 import ./constructor_environments.vibe {
-  extend_constructor_var_types, extend_var_types
+  extend_constructor_var_types
 }
 
 import ./constructor_inference.vibe {
@@ -29,11 +33,11 @@ import ./constructor_inference.vibe {
 }
 
 import ./constructor_receivers.vibe {
-  railway_bind_payload_type, result_uses_constructor_witness
+  result_uses_constructor_witness
 }
 
 import ./empty_array_inference.vibe {
-  arm_binder_var_types_env
+  arm_binder_rows
 }
 
 import ./exceptions.vibe {
@@ -44,12 +48,16 @@ import ./function_returns.vibe {
   collect_fn_returns
 }
 
+import ./let_environments.vibe {
+  railway_bind_var_types
+}
+
 import ./models.vibe {
   DictGen
 }
 
 import ./parameter_annotations.vibe {
-  mask_shadowed_names, seed_var_types
+  seed_var_types
 }
 
 import ./type_names.vibe {
@@ -147,6 +155,15 @@ export fn lower_try_op(_ val: Expr) -> Expr {
   ])
 }
 
+fn railway_let_var_types(name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let rows: Array[(String, String)] = []
+  match anon_or_infer(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(tname) => Array::push(rows, value = (name, tname)),
+    None => ()
+  }
+  binder_scope(env = var_types, names = [name], rows = rows, fn_returns = fn_returns)
+}
+
 /// #635: standalone railway-sentinel lowering. Walks an expr and rewrites only
 /// the `__try_bind`/`__try_op` sentinels (everything else is recursed
 /// structurally unchanged), type-directing each by `infer_arg_type_name`. Runs
@@ -154,38 +171,11 @@ export fn lower_try_op(_ val: Expr) -> Expr {
 /// NOT run) and — idempotently — the codegen `desugar_trait_dicts`. It is inert
 /// for programs that use no `let*`/`?` (no sentinels present). `var_types` tracks
 /// locals so `let* x = some_opt` then `let* y = uses(x)` resolves x's type.
-/// #2501: the environment for one `match` arm's body in this pass. Every name
-/// the pattern binds shadows the outer bindings of that name -- the way a
-/// lambda parameter does (`seed_var_types`) -- before the binders the arm
-/// recovers (`arm_binder_var_types_env`) are added. Without the mask an arm
-/// binder `m` settled as an Array kept an outer `m: StringMap[V]`'s spelling,
-/// and this pass, which runs before the check and so has no row to ask,
-/// rewrote `m[k]` to `Map::get`. The arm's binders are read against the
-/// unmasked environment, because the scrutinee may share a binder's name
-/// (`match m { Some(m) => .. }`); `arm_binder_var_types_env` only appends to
-/// what it is given, so its own rows are the ones past `var_types`.
-fn railway_arm_var_types(scrut: Expr, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  let names = dtd_pat_binder_names(p)
-  let arm_vars = arm_binder_var_types_env(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
-  let masked = if Array::length(names) == 0 {
-    var_types
-  } else {
-    mask_shadowed_names(base = var_types, names = names)
-  }
-  if Array::length(masked) == Array::length(var_types) {
-    // Nothing outer is shadowed (`masked` may be `var_types` itself).
-    arm_vars
-  } else {
-    // `masked` is a fresh copy here, so it takes the arm's own rows.
-    let mut i = Array::length(var_types)
-    while i < Array::length(arm_vars) {
-      Array::push(masked, value = Array::get(arm_vars, at = i))
-      i = i + 1
-    }
-    masked
-  }
-}
-
+///
+/// Every binder below hides the outer rows of its names (`binder_scope`,
+/// #2501, #4265). This pass runs before the check, so it has no checked type
+/// to ask: with an outer `m: StringMap[V]` still visible, a binder `m` holding
+/// an Array had its `m[k]` rewritten to `Map::get`.
 fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], changed: Array[Bool]) -> Expr {
   match expr {
     ECall(callee, args, off, callee_resolution) => {
@@ -213,7 +203,7 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
             // shape (a plain function call, a bare identifier, ...) stays
             // untracked, falling through infer_arg_type_name to `None`,
             // which keeps the plain scalar `==`/`!=` codegen path.
-            let body_vars = extend_var_types(var_types = var_types, name = name, inferred = railway_bind_payload_type(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
+            let body_vars = railway_bind_var_types(name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
             let rwrest = railway_rw(expr = rest, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns, changed = changed)
             lower_try_bind(val = rwval, name = name, rest = rwrest)
           },
@@ -274,13 +264,16 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
     EIf(c, t, e) => EIf(railway_rw(expr = c, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = t, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)),
     ELet(name, val, body, soff) => {
       let new_val = railway_rw(expr = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)
-      let body_vars = extend_var_types(var_types = var_types, name = name, inferred = anon_or_infer(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
+      let body_vars = railway_let_var_types(name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       ELet(name, new_val, railway_rw(expr = body, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns, changed = changed), soff)
     },
-    ELetRec(name, val, body) => ELetRec(name, railway_rw(expr = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)),
+    ELetRec(name, val, body) => {
+      let rec_vars = binder_scope(env = var_types, names = [name], rows = [], fn_returns = fn_returns)
+      ELetRec(name, railway_rw(expr = val, struct_sets = struct_sets, var_types = rec_vars, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = rec_vars, fn_returns = fn_returns, changed = changed))
+    },
     ELetMut(name, val, body, soff) => {
       let new_val = railway_rw(expr = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)
-      let body_vars = extend_var_types(var_types = var_types, name = name, inferred = anon_or_infer(val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
+      let body_vars = railway_let_var_types(name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       ELetMut(name, new_val, railway_rw(expr = body, struct_sets = struct_sets, var_types = body_vars, fn_returns = fn_returns, changed = changed), soff)
     },
     EAssign(name, val, cont, target_off) => EAssign(name, railway_rw(expr = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = cont, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), target_off),
@@ -295,7 +288,7 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
         // binders (see arm_binder_var_types) — this walk runs BEFORE the
         // checker, so the arm body's `binding.field` reads rewrite to
         // positional `__rec_field` here too.
-        let arm_vars = railway_arm_var_types(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+        let arm_vars = binder_scope(env = var_types, names = dtd_pat_binder_names(p), rows = arm_binder_rows(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
         Array::push(out, value = (p, railway_rw(expr = b, struct_sets = struct_sets, var_types = arm_vars, fn_returns = fn_returns, changed = changed)))
         i = i + 1
       }
@@ -306,7 +299,8 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
       let mut i = 0
       while i < Array::length(arms) {
         let (p, b) = Array::get(arms, at = i)
-        Array::push(out, value = (p, railway_rw(expr = b, struct_sets = struct_sets, var_types = mask_shadowed_names(base = var_types, names = dtd_pat_binder_names(p)), fn_returns = fn_returns, changed = changed)))
+        Array::push(out, value = (p, railway_rw(expr = b, struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = handler_arm_binder_names(p), rows = [
+        ], fn_returns = fn_returns), fn_returns = fn_returns, changed = changed)))
         i = i + 1
       }
       EHandle(railway_rw(expr = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), out)
@@ -315,8 +309,13 @@ fn railway_rw(expr: Expr, struct_sets: Array[(String, Array[String])], var_types
     ELoop(params, body) => ELoop(for param in params {
       let (name, init) = param
       (name, railway_rw(expr = init, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed))
-    }, railway_rw(expr = body, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)),
-    EForIn(name, idx, iter, body, for_off) => EForIn(name, idx, railway_rw(expr = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), for_off),
+    }, railway_rw(expr = body, struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = for param in params {
+      param.0
+    }, rows = [], fn_returns = fn_returns), fn_returns = fn_returns, changed = changed)),
+    EForIn(name, idx, iter, body, for_off) => EForIn(name, idx, railway_rw(expr = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = body, struct_sets = struct_sets, var_types = binder_scope(env = var_types, names = match idx {
+      Some(iname) => [name, iname],
+      None => [name]
+    }, rows = [], fn_returns = fn_returns), fn_returns = fn_returns, changed = changed), for_off),
     EBinOp(op, l, r, boff) => EBinOp(op, railway_rw(expr = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), railway_rw(expr = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed), boff),
     EUnaryOp(op, e) => EUnaryOp(op, railway_rw(expr = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, changed = changed)),
     EFn(tp, bs, ps, ret, eff, body) => EFn(tp, bs, ps, ret, eff, railway_rw(expr = body, struct_sets = struct_sets, var_types = dtd_mask_shadowed_params(var_types = seed_var_types(params = ps, tparams = tp, base = var_types), ps = ps, fn_returns = fn_returns), fn_returns = fn_returns, changed = changed)),
@@ -443,7 +442,7 @@ fn railway_rw_stmt(s: Stmt, struct_sets: Array[(String, Array[String])], fn_retu
 
 export fn desugar_railway_binds_reporting_change(_ stmts: Array[Stmt]) -> Bool {
   let struct_sets = collect_struct_field_sets(stmts)
-  let fn_returns = collect_fn_returns(stmts)
+  let fn_returns = collect_fn_returns(stmts, read_aliases = false)
   let toplevel_vars = collect_toplevel_anon_records(stmts = stmts, struct_sets = struct_sets)
   let changed = [false]
   let mut any_changed = false

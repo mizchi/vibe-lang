@@ -500,6 +500,17 @@ ur_refused fixtures/err_threaded_generic_exception_arm_value_refused.vibe 'its `
 # #3287: a call whose argument does not say what the nested formal is.
 ur_refused fixtures/err_eq_nested_witness_unreadable_refused.vibe 'the type `T` stands for is needed for its `Eq` witness and is not available here' 'annotate the argument this call reads `T` from'
 ur_refused fixtures/err_eq_nested_witness_fn_unreadable_refused.vibe 'the type `T` stands for is needed for its `Eq` witness and is not available here' 'annotate the argument this call reads `T` from'
+# #4261: the same for a constructor formal, whose call was emitted without its
+# dictionary (an invalid module), and for a `let` that shadows a binding whose
+# type is known: the outer row answered for the inner one.
+ur_refused fixtures/err_constructor_witness_unreadable_refused.vibe 'the type `F` stands for is needed for its `Mapb` witness and is not available here' 'annotate the argument this call reads `F` from' linear 'fixtures/err_constructor_witness_unreadable_refused.vibe: line 30:9'
+ur_refused fixtures/err_eq_shadowed_witness_target_refused.vibe 'the type `T` stands for is needed for its `Eq` witness and is not available here' 'annotate the argument this call reads `T` from' linear 'fixtures/err_eq_shadowed_witness_target_refused.vibe: line 17:6'
+ur_refused fixtures/err_constructor_witness_unreadable_refused.vibe 'the type `F` stands for is needed for its `Mapb` witness and is not available here' 'annotate the argument this call reads `F` from' gc 'fixtures/err_constructor_witness_unreadable_refused.vibe: line 30:9'
+ur_refused fixtures/err_eq_shadowed_witness_target_refused.vibe 'the type `T` stands for is needed for its `Eq` witness and is not available here' 'annotate the argument this call reads `T` from' gc 'fixtures/err_eq_shadowed_witness_target_refused.vibe: line 17:6'
+# #4265: and for a call through a local of unknown type that hides a top-level function, which
+# that function's result used to type.
+ur_refused fixtures/err_shadowed_function_witness_refused.vibe 'the type `F` stands for is needed for its `Tag` witness and is not available here' 'annotate the argument this call reads `F` from' linear 'fixtures/err_shadowed_function_witness_refused.vibe: line 33:3'
+ur_refused fixtures/err_shadowed_function_witness_refused.vibe 'the type `F` stands for is needed for its `Tag` witness and is not available here' 'annotate the argument this call reads `F` from' gc 'fixtures/err_shadowed_function_witness_refused.vibe: line 33:3'
 # #3569: a bodyless impl's fallback whose bounded formal no `Self` parameter
 # spells; its witness was left out and the call failed wasm validation.
 ur_refused fixtures/err_impl_bodyless_fallback_formal_unreadable_refused.vibe 'the `Eq` witness for `U` is read only from that parameter' 'spell `U` in the type of `Tag::name`'"'"'s `Self` parameter'

@@ -9,7 +9,7 @@ import @vibe/ast {
 }
 
 import ./binding_shape_queries.vibe {
-  array_elem_type_of, constructor_binding_is_masked, tuple_shape_parts
+  array_elem_type_of, called_fn_fact, called_fn_name, constructor_binding_is_unknown, shape_is_composite, tuple_shape_parts
 }
 
 import ./callable_names.vibe {
@@ -34,7 +34,7 @@ import ./equality_aliases.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_fn_result_of_name, eq_formal_shape_of_name, eq_shape_key, shape_to_eq_ty, ty_contains_eq_unknown
+  eq_fn_result_of_name, eq_formal_shape_of_name, eq_shape_key, shape_to_eq_ty, shape_type_head, ty_contains_eq_unknown
 }
 
 import ./formal_scope.vibe {
@@ -73,14 +73,15 @@ import ./utilities.vibe {
 }
 
 /// #2128: `<name>.<i>` on a name whose tuple shape `tuple_shape_bind` recorded
-/// -> element `i`'s type name. `None` when the field is not an index, the name
+/// -> element `i`'s entry: a type name, or the shape of an element that is itself
+/// composite (`[Int]`), except a tuple. `None` when the field is not an index, the name
 /// has no recorded tuple shape, the index is out of range, or the element's
 /// type was not inferable (recorded as an EMPTY entry -- see
 /// `tuple_shape_parts`, which preserves those so the entry count equals the
 /// arity).
-fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, String)]) -> Option[String] {
+export fn tuple_elem_shape(obj: Expr, field: String, var_types: Array[(String, String)]) -> Option[String] {
   match obj {
-    EIdent(n, _) => if constructor_binding_is_masked(var_types = var_types, name = n) {
+    EIdent(n, _) => if constructor_binding_is_unknown(var_types = var_types, name = n) {
       None
     } else match dtd_tuple_index_of(field) {
       Some(idx) => {
@@ -101,7 +102,7 @@ fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, 
         {
           if idx >= 0 && idx < Array::length(parts) {
             let elem = Array::get(parts, at = idx)
-            // A composite element is a SHAPE, not a type name -- `t.0.1` is not
+            // A tuple element is a SHAPE, not a type name -- `t.0.1` is not
             // a spelling this resolves, and handing a shape to the `<` rewrite
             // would name a type that does not exist.
             if String::length(elem) == 0 || dtd_shape_is_tuple(elem) {
@@ -117,6 +118,19 @@ fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, 
       None => None
     },
     _ => None
+  }
+}
+
+/// The type name of `<name>.<i>`: an array element is `[Int]` for its shape
+/// (`tuple_elem_shape`) and `Array` for its type.
+fn dtd_tuple_elem_type_name(obj: Expr, field: String, var_types: Array[(String, String)]) -> Option[String] {
+  match tuple_elem_shape(obj = obj, field = field, var_types = var_types) {
+    Some(elem) => if shape_is_composite(elem) {
+      shape_type_head(elem)
+    } else {
+      Some(elem)
+    },
+    None => None
   }
 }
 
@@ -220,6 +234,16 @@ fn recorded_type_of_name(var_types: Array[(String, String)], n: String, t: TypeE
   }
 }
 
+/// The head of the declared result of the function `name` holds, for a call
+/// `name(..)` through a parameter or a `let` (`eq_fn_result_of_name`).
+fn local_call_result_head(var_types: Array[(String, String)], name: String) -> Option[String] {
+  match eq_fn_result_of_name(var_types = var_types, n = name) {
+    Some(TyName(n)) => Some(n),
+    Some(TyApp(n, _)) => Some(n),
+    _ => None
+  }
+}
+
 /// The receiver's complete type where this pass records one, else its head
 /// alone (`TyName`), which leaves a generic struct's arguments unread.
 fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
@@ -231,7 +255,7 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
     } else {
       None
     },
-    EIdent(n, _) => if constructor_binding_is_masked(var_types = var_types, name = n) {
+    EIdent(n, _) => if constructor_binding_is_unknown(var_types = var_types, name = n) {
       None
     } else {
       // A parameter whose annotation mentions a formal records its whole
@@ -265,13 +289,9 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
     },
     ECall(EIdent(f, _), _, _, _) => match eq_fn_result_of_name(var_types = var_types, n = f) {
       Some(t) => Some(t),
-      None => if constructor_binding_is_masked(var_types = var_types, name = f) {
-        None
-      } else {
-        match fn_return_type(fn_returns = fn_returns, fname = impl_target_fn_key(f)) {
-          Some(key) => impl_target_from_key(key),
-          None => None
-        }
+      None => match called_fn_fact(name = f, key_of = impl_target_fn_key, var_types = var_types, fn_returns = fn_returns) {
+        Some(key) => impl_target_from_key(key),
+        None => None
       }
     },
     _ => None
@@ -396,7 +416,7 @@ fn dtd_type_name_or_empty(e: Expr, struct_sets: Array[(String, Array[String])], 
 /// to answer this head-only query. Full equality still reads the field type.
 fn cached_field_head(obj: Expr, field: String, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
   match obj {
-    EIdent(n, _) => if constructor_binding_is_masked(var_types = var_types, name = n) {
+    EIdent(n, _) => if constructor_binding_is_unknown(var_types = var_types, name = n) {
       None
     } else match lookup_var_type(var_types = var_types, name = n) {
       Some(head) => if formal_in_scope(head) {
@@ -598,14 +618,21 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       EIdent("String::to_bytes", _) => Some("ByteStream"),
       EIdent(fname, _) => match lookup_var_type_keyed(var_types = var_types, prefix = local_fn_return_key_prefix(), name = fname) {
         Some(head) => Some(head),
-        None => if constructor_binding_is_masked(var_types = var_types, name = fname) {
-          None
-        } else if fname == "Array::with_capacity" && !fn_exists(fn_returns = fn_returns, fname = fname) {
-          // A reserved array needs the same witness head as an array literal.
-          // Local bindings and entry-file definitions retain their own result.
-          Some("Array")
-        } else {
-          ctor_enum_of_name(fn_returns = fn_returns, name = fname)
+        None => match called_fn_name(name = fname, var_types = var_types) {
+          Some(f) => {
+            // A reserved array needs the same witness head as an array literal.
+            // Local bindings and entry-file definitions retain their own result.
+            let is_builtin_reserve = f == "Array::with_capacity" && !fn_exists(fn_returns = fn_returns, fname = f)
+            if is_builtin_reserve {
+              Some("Array")
+            } else {
+              match ctor_enum_of_name(fn_returns = fn_returns, name = f) {
+                Some(head) => Some(head),
+                None => local_call_result_head(var_types = var_types, name = fname)
+              }
+            }
+          },
+          None => local_call_result_head(var_types = var_types, name = fname)
         }
       },
       // A callee-local result formal is not a type identity in the caller.

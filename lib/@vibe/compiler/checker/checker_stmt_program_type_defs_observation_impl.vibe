@@ -2,6 +2,10 @@ import ./checker_label_policy.vibe {
   LabelCheck, strict_label_check
 }
 
+import ./checker_bound_method_call.vibe {
+  bound_method_sites, reset_bound_method_sites
+}
+
 import ./checker_deferred_method_call.vibe {
   resolve_deferred_checks
 }
@@ -96,6 +100,7 @@ import @vibe/compiler/core {
   typed_f32_negation_verdict,
   typed_f32_row_head,
   typed_float_operand_row_head,
+  typed_forin_fn_verdict,
   typed_forin_row_head,
   typed_index_map_verdict,
   typed_index_open_verdict,
@@ -308,6 +313,7 @@ fn check_program_source_impl(stmts: Array[Stmt], capture: Option[CheckerStatemen
   let (prelude_env, prelude_defs_start, prelude_next_c) = seed_prelude_ordering(stmts = expanded_stmts, env = seeded_env, defs = empty_defs, type_def_binders = type_def_binders, local_defs_start = 0, c = 0, errors = frozen_errors, tytab = tytab)
   // #3520: bound sites are recorded per program; see bound_var_sites.
   reset_bound_var_sites()
+  reset_bound_method_sites()
   // #3548: so are impl heads; see impl_heads_seen.
   reset_impl_heads_seen()
   let (env, final_s00, final_c) = check_stmts_with_binders(raw_stmts = expanded_stmts, i = 0, env = prelude_env, defs = empty_defs, type_def_binders = type_def_binders, local_defs_start = prelude_defs_start, s = SubstEmpty, c = prelude_next_c, errors = frozen_errors, tytab = tytab, statement_parent_path = statement_parent_path, capture = capture, role_lane_capture = role_lane_capture, imports_already_projected = false, validate_completed_decls = true)
@@ -332,7 +338,7 @@ fn check_program_source_impl(stmts: Array[Stmt], capture: Option[CheckerStatemen
   // codegen (`T::m reached code generation unresolved`) — reject it here with
   // an actionable message instead. The capability predicate lives next to
   // build_gens in desugar_trait_dict.vibe.
-  push_error_strings(msgs = collect_undispatchable_trait_method_errors(stmts = stmts, env = env), errors = frozen_errors)
+  push_error_strings(msgs = collect_undispatchable_trait_method_errors(stmts = stmts, env = env, dot_calls = bound_method_sites), errors = frozen_errors)
   publish_throw_site_kinds(final_s)
   // These publication walks share one completed substitution. Index its
   // read view once; the observation still publishes the original final_s.
@@ -1382,7 +1388,9 @@ fn add32_call_rows(checked: CheckedProgram, capture: TypedOccurrenceRoleLaneCapt
 /// variable -- an unresolved inference variable or an erased type parameter,
 /// either of which may be a Map at run time -- `typed_index_seq_verdict()` for
 /// any other settled type, which is array indexing whatever it turns out to
-/// be (#2501), and "" for a bare `CtUnknown` that is not open. Follows the
+/// be (#2501) -- a function without parameters answers
+/// `typed_forin_fn_verdict()`, which only a `for` iterand keeps (#4265) -- and
+/// "" for a bare `CtUnknown` that is not open. Follows the
 /// variable chain only (the `subst_resolves_to_double` cost contract): the
 /// head decides.
 fn index_receiver_verdict(checked: CheckedProgram, ty: Type, unknown_is_open: Bool) -> String {
@@ -1415,6 +1423,14 @@ fn index_receiver_verdict(checked: CheckedProgram, ty: Type, unknown_is_open: Bo
         done = true
       },
       CtForAll(_, _, _) => {
+        done = true
+      },
+      CtFn(params, _, _) => {
+        verdict = if Array::length(params) == 0 {
+          typed_forin_fn_verdict()
+        } else {
+          typed_index_seq_verdict()
+        }
         done = true
       },
       CtApplied(head, _) => match head {
@@ -1643,6 +1659,11 @@ export fn int32_arith_rows_from_capture(_ capture: TypedOccurrenceRoleLaneCaptur
   (offs, keys)
 }
 
+/// A settled answer that is neither a Map nor open.
+fn receiver_is_settled_apart(_ verdict: String) -> Bool {
+  verdict == typed_index_seq_verdict() || verdict == typed_forin_fn_verdict()
+}
+
 fn receiver_rows_from_capture(checked: CheckedProgram, capture: TypedOccurrenceRoleLaneCapture, forin: Bool) -> (Array[Int], Array[String]) {
   let offs: Array[Int] = []
   let verdicts: Array[String] = []
@@ -1676,7 +1697,12 @@ fn receiver_rows_from_capture(checked: CheckedProgram, capture: TypedOccurrenceR
           _ => typed_index_open_verdict()
         }
       } else {
-        let rv = index_receiver_verdict(checked = checked, ty = Array::get(capture.binop_types, at = i), unknown_is_open = kind == 4)
+        let answer = index_receiver_verdict(checked = checked, ty = Array::get(capture.binop_types, at = i), unknown_is_open = kind == 4)
+        let rv = if !forin && answer == typed_forin_fn_verdict() {
+          typed_index_seq_verdict()
+        } else {
+          answer
+        }
         if kind == 5 && rv == typed_index_seq_verdict() {
           ""
         } else {
@@ -1695,9 +1721,9 @@ fn receiver_rows_from_capture(checked: CheckedProgram, capture: TypedOccurrenceR
       }
       if lo < Array::length(offs) && Array::get(offs, at = lo) == off {
         let prev = Array::get(verdicts, at = lo)
-        if prev == v || (prev == typed_index_seq_verdict() && v == "") {
+        if prev == v || (receiver_is_settled_apart(prev) && v == "") {
           ()
-        } else if prev == "" && v == typed_index_seq_verdict() {
+        } else if prev == "" && receiver_is_settled_apart(v) {
           Array::set(verdicts, at = lo, value = v)
         } else {
           Array::set(verdicts, at = lo, value = typed_index_open_verdict())

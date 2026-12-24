@@ -28,12 +28,24 @@ import ./constructor_inference.vibe {
   infer_arg_elem_type_name
 }
 
+import ./equality_shape_queries.vibe {
+  eq_formal_shape_key
+}
+
+import ./equality_type_shapes.vibe {
+  ty_to_eq_shape
+}
+
 import ./generic_dispatch.vibe {
   lookup_gen_entry
 }
 
 import ./models.vibe {
   DictGen
+}
+
+import ./nested_witness.vibe {
+  array_element_type, mentions_scope_formal
 }
 
 import ./parameter_annotations.vibe {
@@ -44,8 +56,12 @@ import ./renderer_scope.vibe {
   collect_pat_binders
 }
 
+import ./env_keys.vibe {
+  hidden_fn_mask_fact
+}
+
 import ./shape_environment.vibe {
-  constructor_binding_has_evidence, constructor_head_key, constructor_mask_key
+  clone_var_types, constructor_binding_has_evidence, constructor_head_key, constructor_mask_key
 }
 
 import ./state.vibe {
@@ -53,7 +69,7 @@ import ./state.vibe {
 }
 
 import ./trait_bounds.vibe {
-  decode_constructor_recv_index, is_constructor_recv_index
+  decode_constructor_recv_index, is_constructor_formal, is_constructor_recv_index, is_nested_recv_index
 }
 
 import ./type_names.vibe {
@@ -109,8 +125,8 @@ export fn constructor_rewrite_var_types(var_types: Array[(String, String)], name
       let mut i = 0
       while i < Array::length(var_types) {
         let entry = Array::get(var_types, at = i)
-        let (entry_name, _) = entry
-        if entry_name == constructor_mask_key(name) || entry_name == constructor_head_key(name) || entry_name == local_fn_return_key(name) {
+        let (entry_name, fact) = entry
+        if fact != hidden_fn_mask_fact() && (entry_name == constructor_mask_key(name) || entry_name == constructor_head_key(name) || entry_name == local_fn_return_key(name)) {
           ()
         } else {
           Array::push(out, value = entry)
@@ -154,7 +170,8 @@ export fn for_body_var_types(iter: Expr, value_name: String, index_name: Option[
   let tracking = Array::get(dtd_constructor_tracking, at = 0)
   if (elem is None) && (index_name is None) && !for_binders_shadow(var_types = var_types, names = names) {
     if tracking {
-      constructor_for_body_var_types(iter = iter, value_name = value_name, index_name = index_name, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      let body_vars = constructor_for_body_var_types(iter = iter, value_name = value_name, index_name = index_name, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      with_applied_element_witness(iter = iter, value_name = value_name, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, body_vars = body_vars)
     } else {
       var_types
     }
@@ -177,7 +194,7 @@ export fn for_body_var_types(iter: Expr, value_name: String, index_name: Option[
       Some(key) => Array::push(out, value = (impl_target_var_key(value_name), key)),
       None => ()
     }
-    match index_name {
+    let body_vars = match index_name {
       Some(iname) => if tracking {
         constructor_rewrite_var_types(var_types = out, name = iname, inferred = Some("Int"))
       } else {
@@ -186,6 +203,31 @@ export fn for_body_var_types(iter: Expr, value_name: String, index_name: Option[
       },
       None => out
     }
+    if tracking && (elem is None) {
+      with_applied_element_witness(iter = iter, value_name = value_name, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, body_vars = body_vars)
+    } else {
+      body_vars
+    }
+  }
+}
+
+/// `body_vars` with the type of an element that is an application
+/// (`for y in ys` over `Array[Option[Int]]` or `Array[G[Int]]`), recorded where
+/// only witness synthesis reads it: `one(x = y)` takes the constructor from
+/// there (#4261). `var_types` is the environment `iter` is read in.
+fn with_applied_element_witness(iter: Expr, value_name: String, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], body_vars: Array[(String, String)]) -> Array[(String, String)] {
+  match array_element_type(arr = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(TyApp(head, args)) => {
+      let elem = TyApp(head, args)
+      let out = clone_var_types(body_vars)
+      Array::push(out, value = if mentions_scope_formal(elem) {
+        (eq_formal_shape_key(value_name), ty_to_eq_shape(elem))
+      } else {
+        (impl_target_var_key(value_name), impl_target_key(elem))
+      })
+      out
+    },
+    _ => body_vars
   }
 }
 
@@ -239,8 +281,8 @@ fn gen_uses_constructor_receiver(_ gen: DictGen) -> Bool {
   let mut i = 0
   let mut found = false
   while i < Array::length(gen.threaded) && !found {
-    let (_, _, recv_idx) = Array::get(gen.threaded, at = i)
-    found = is_constructor_recv_index(recv_idx)
+    let (formal, _, recv_idx) = Array::get(gen.threaded, at = i)
+    found = is_constructor_recv_index(recv_idx) || is_nested_recv_index(recv_idx) && is_constructor_formal(tparams = gen.type_params, name = formal)
     i = i + 1
   }
   found

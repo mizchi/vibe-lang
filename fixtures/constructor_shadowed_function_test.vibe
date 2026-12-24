@@ -1,0 +1,84 @@
+// #4265: a local named like a function of the program keeps what is known of its
+// own value. That the name hides a function says nothing about the value, and
+// every line here is the one it would be with the local under another name.
+trait Kind[F[_]] {
+  kind(F[Int]) -> Int
+}
+
+impl Kind for Array {
+  kind(xs: Array[Int]) -> Int {
+    100
+  }
+}
+
+impl Kind for Option {
+  kind(xs: Option[Int]) -> Int {
+    200
+  }
+}
+
+struct Hold {
+  v: Array[Int]
+}
+
+fn source() -> Option[Int] {
+  Some(1)
+}
+
+fn have() -> Array[Int] {
+  [4]
+}
+
+fn tag_of[F[_]: Kind](_ x: F[Int]) -> Int {
+  F::kind(x)
+}
+
+test "a block's last name" {
+  assert_eq(tag_of({
+    let source = [1]
+    source
+  }), 100)
+  assert_eq(tag_of({
+    let source = have()
+    source
+  }), 100)
+  assert_eq(tag_of({
+    let mut source = [1]
+    source = [2]
+    source
+  }), 100)
+  assert_eq(tag_of({
+    let source = [1]
+    let source = Some(1)
+    source
+  }), 200)
+  assert_eq(tag_of({
+    let source = Hold::{ v: [1] }
+    source.v
+  }), 100)
+}
+
+test "a pattern's name" {
+  let from_ctor = match Some([1]) {
+    Some(source) => tag_of(source),
+    None => 0
+  }
+  let (source, _) = ([1], 2)
+  assert_eq(from_ctor, 100)
+  assert_eq(tag_of(source), 100)
+  assert_eq(tag_of(match have() {
+    source => source
+  }), 100)
+}
+
+test "a tuple's array element is an array" {
+  let (xs, n) = ([1], 2)
+  let pair = ([1], 5)
+  assert_eq(tag_of(xs), 100)
+  assert_eq(tag_of(pair.0), 100)
+  assert_eq(n, 2)
+}
+
+test "the function answers where nothing hides it" {
+  assert_eq(tag_of(source()), 200)
+}

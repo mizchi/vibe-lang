@@ -5,12 +5,13 @@ import @vibe/compiler/core {
 }
 
 import ./argument_types.vibe {
-  infer_arg_type_name
+  infer_arg_type_name, tuple_elem_shape
 }
 
 import ./binding_shape_queries.vibe {
   array_elem_key,
   array_elem_type_of,
+  called_fn_fact,
   ctor_payload_idx_key,
   ctor_payload_key,
   dtd_array_elem_of_ann_opt,
@@ -20,7 +21,6 @@ import ./binding_shape_queries.vibe {
   dtd_tuple_elem_names_of_ann,
   dtd_tuple_elem_names_of_array_get,
   interp_shape,
-  mask_stale_array_elem_into,
   shape_inner,
   shape_is_composite,
   starts_upper
@@ -47,7 +47,7 @@ import ./equality_registry.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_shape_key, fn_eq_shape_key, shape_to_eq_ty
+  fn_eq_shape_key, shape_to_eq_ty
 }
 
 import ./equality_type_shapes.vibe {
@@ -59,7 +59,7 @@ import ./formal_scope.vibe {
 }
 
 import ./shape_environment.vibe {
-  clone_var_types, shape_key, shape_split, tuple_shape_key
+  shape_key, shape_split, tuple_shape_key
 }
 
 import ./state.vibe {
@@ -67,7 +67,7 @@ import ./state.vibe {
 }
 
 import ./type_names.vibe {
-  fn_return_type, lookup_var_type
+  fn_return_type
 }
 
 import ./typed_rendering.vibe {
@@ -75,62 +75,62 @@ import ./typed_rendering.vibe {
 }
 
 import ./utilities.vibe {
-  empty_str_array, empty_type_exprs
+  empty_type_exprs
 }
 
-fn array_elem_bind_into(out: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
+fn array_elem_rows_into(rows: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
   // #1880: an explicit `Array[T]` annotation is the most reliable element type
   // there is, so it is consulted before the value's shape. `array_elem_key` is
-  // the older sentinel -- `shape_bind_into` runs after this and its record wins
+  // the older sentinel -- `shape_rows_into` runs after this and its record wins
   // for rendering -- but this one is read by call-site dict synthesis (#1199),
   // so an annotated binding has to reach it too.
   match dtd_array_elem_of_ann_opt(dtd_ascribed_type(val)) {
-    Some(elem) => Array::push(out, value = (array_elem_key(name), elem)),
-    None => array_elem_bind_by_shape_into(out = out, name = name, val = val, struct_sets = struct_sets, fn_returns = fn_returns)
+    Some(elem) => Array::push(rows, value = (array_elem_key(name), elem)),
+    None => array_elem_rows_by_shape_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   }
 }
 
-fn array_elem_bind_by_shape_into(out: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
+fn array_elem_rows_by_shape_into(rows: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
   match val {
     EArray(elems) => if Array::length(elems) > 0 {
-      match infer_arg_type_name(arg = Array::get(elems, at = 0), struct_sets = struct_sets, var_types = out, fn_returns = fn_returns) {
-        Some(elemty) => Array::push(out, value = (array_elem_key(name), elemty)),
-        None => mask_stale_array_elem_into(out = out, name = name)
+      match infer_arg_type_name(arg = Array::get(elems, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+        Some(elemty) => Array::push(rows, value = (array_elem_key(name), elemty)),
+        None => ()
       }
     } else {
-      mask_stale_array_elem_into(out = out, name = name)
+      ()
     },
-    _ => mask_stale_array_elem_into(out = out, name = name)
+    _ => ()
   }
 }
 
 /// #1445: record a let-bound TUPLE literal's shape. Sibling of
 /// `array_elem_bind` -- same "only a bare literal RHS" scope, for the same
 /// reason (this is a syntax-directed pass, not type inference).
-fn tuple_shape_bind_into(out: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
+fn tuple_shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
   // #2128: an explicit `(A, B)` annotation is the most reliable element list
-  // there is -- the same reason `array_elem_bind_into` consults one first
+  // there is -- the same reason `array_elem_rows_into` consults one first
   // (#1880). A local `let t: (String, String) = (..)` is NOT annotation-free:
   // the parser rewrites it to `((__asc: T) -> __asc)(v)`, which also hides the
   // `ETuple` from the match below, so before this an annotated tuple recorded
   // NOTHING and `t.0 < t.1` stayed an address comparison.
   match dtd_tuple_elem_names_of_ann(dtd_ascribed_type(val)) {
-    Some(sentinel) => Array::push(out, value = (tuple_shape_key(name), sentinel)),
+    Some(sentinel) => Array::push(rows, value = (tuple_shape_key(name), sentinel)),
     None => {
       // #2128: `let p = Array::get(ps, i)` where `ps` is an array OF tuples.
-      // `infer_shape` does not project an array element, so `shape_bind_into`
+      // `infer_shape` does not project an array element, so `shape_rows_into`
       // records a non-composite shape for `p` and `p.0` had nothing to read.
       // The element types are in the ARRAY's own `__shape$` record.
-      let from_elem = dtd_tuple_elem_names_of_array_get(val = val, var_types = out)
+      let from_elem = dtd_tuple_elem_names_of_array_get(val = val, var_types = var_types)
       if String::length(from_elem) > 0 {
-        Array::push(out, value = (tuple_shape_key(name), from_elem))
+        Array::push(rows, value = (tuple_shape_key(name), from_elem))
       } else {
         match val {
           ETuple(items) => if Array::length(items) > 0 {
             let mut acc = ""
             let mut i = 0
             while i < Array::length(items) {
-              let tn = match infer_arg_type_name(arg = Array::get(items, at = i), struct_sets = struct_sets, var_types = out, fn_returns = fn_returns) {
+              let tn = match infer_arg_type_name(arg = Array::get(items, at = i), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
                 Some(t) => t,
                 None => ""
               }
@@ -141,7 +141,7 @@ fn tuple_shape_bind_into(out: Array[(String, String)], name: String, val: Expr, 
               }
               i = i + 1
             }
-            Array::push(out, value = (tuple_shape_key(name), acc))
+            Array::push(rows, value = (tuple_shape_key(name), acc))
           } else {
             ()
           },
@@ -156,22 +156,13 @@ fn tuple_shape_bind_into(out: Array[(String, String)], name: String, val: Expr, 
 /// a later `match` on that variable can type its binder. The parameter-side
 /// counterpart lives in `seed_var_types`, which has a real `TypeExpr`
 /// (`Option[P]`) to read the payload off.
-fn ctor_payload_bind_into(out: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
+fn ctor_payload_rows_into(rows: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
   match val {
     ECall(callee, cargs, _, _) => match callee {
       EIdent(cn, _) => if Array::length(cargs) >= 1 && starts_upper(cn) {
-        // Every payload shape is read off the environment BEFORE any payload
-        // key is appended, exactly as the chained form read them off its
-        // input, so a later slot cannot observe an earlier slot's record.
-        let shapes = empty_str_array()
         let mut i = 0
         while i < Array::length(cargs) {
-          Array::push(shapes, value = infer_shape(e = Array::get(cargs, at = i), struct_sets = struct_sets, var_types = out, fn_returns = fn_returns))
-          i = i + 1
-        }
-        i = 0
-        while i < Array::length(cargs) {
-          let sh = Array::get(shapes, at = i)
+          let sh = infer_shape(e = Array::get(cargs, at = i), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
           if String::length(sh) == 0 {
             ()
           } else {
@@ -183,7 +174,7 @@ fn ctor_payload_bind_into(out: Array[(String, String)], name: String, val: Expr,
             } else {
               ctor_payload_idx_key(pname = name, ctor = cn, idx = i)
             }
-            Array::push(out, value = (key, sh))
+            Array::push(rows, value = (key, sh))
           }
           i = i + 1
         }
@@ -489,7 +480,7 @@ fn infer_shape_by_syntax(e: Expr, struct_sets: Array[(String, Array[String])], v
         show_generic_enum_ctor_shape(fname = fname, cargs = cargs, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       } else match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = fname) {
         Some(sh) => interp_shape(sh),
-        None => match fn_return_type(fn_returns = fn_returns, fname = fn_eq_shape_key(fname)) {
+        None => match called_fn_fact(name = fname, key_of = fn_eq_shape_key, var_types = var_types, fn_returns = fn_returns) {
           Some(sh) => interp_shape(sh),
           None => {
             // #1880: checked AFTER the two lookups above, so a user binding
@@ -537,9 +528,12 @@ fn infer_shape_by_syntax(e: Expr, struct_sets: Array[(String, Array[String])], v
       if String::length(fsh) > 0 {
         fsh
       } else {
-        match infer_arg_type_name(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(t) => t,
-          None => ""
+        match tuple_elem_shape(obj = dobj, field = dfield, var_types = var_types) {
+          Some(elem) => elem,
+          None => match infer_arg_type_name(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+            Some(t) => t,
+            None => ""
+          }
         }
       }
     },
@@ -616,45 +610,24 @@ fn record_formal_shape(f: String, dfields: Array[(String, TypeExpr)], rfields: A
 /// Record a binding's recursive shape, when there is one worth recording. A
 /// plain name adds nothing the existing entries do not already carry, so only
 /// composites are stored.
-fn shape_bind_into(out: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
-  let sh = infer_shape(e = val, struct_sets = struct_sets, var_types = out, fn_returns = fn_returns)
-  // ALWAYS record, even for a non-composite binding (recording ""). Skipping
-  // those would leave a SHADOWED name's old shape as the live answer:
-  // `extend_var_types` appends and `lookup_var_type` returns the LAST match
-  // (#760(4)), but `__shape$x` is a different KEY from `x`, so rebinding `x`
-  // never overwrote it. Measured before this: `let x = (1, 2); let x = 3;
-  // "\{x}"` printed `(0, 0)`, and the array case printed `[]` -- silently
-  // wrong output, no trap (Codex review on PR #1465).
-  //
-  // The empty entry is not just "no shape": interp_expand treats a RECORDED
-  // empty as "this binding is not composite, stop" rather than falling
-  // through to the older per-tuple / per-element sentinels, which have the
-  // same staleness and which this pass does not rewrite (they are read by
-  // call-site dict synthesis too, so appending empties there would change
-  // #1199's behaviour).
-  Array::push(out, value = (shape_key(name), sh))
+fn shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
+  let sh = infer_shape(e = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  // ALWAYS record, even for a non-composite binding (recording ""):
+  // interp_expand treats a RECORDED empty as "this binding is not composite,
+  // stop" rather than falling through to the older per-tuple / per-element
+  // sentinels.
+  Array::push(rows, value = (shape_key(name), sh))
 }
 
-/// #1445: every binding-site shape record, applied in one place so `ELet` and
-/// `ELetMut` cannot drift apart.
-export fn bind_shapes(var_types: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
-  let out = clone_var_types(var_types)
-  bind_shapes_into(out = out, name = name, val = val, struct_sets = struct_sets, fn_returns = fn_returns)
-  out
-}
-
-/// The four records appended in place. `out` is a private copy of the
-/// environment the binding extends; each stage reads `out` as it stands, which
-/// is exactly the environment the previous stage returned when every stage
-/// cloned for itself (#2386: those copies were up to six per `let`, all but
-/// the first redundant).
-export fn bind_shapes_into(out: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
-  array_elem_bind_into(out = out, name = name, val = val, struct_sets = struct_sets, fn_returns = fn_returns)
-  tuple_shape_bind_into(out = out, name = name, val = val, struct_sets = struct_sets, fn_returns = fn_returns)
-  ctor_payload_bind_into(out = out, name = name, val = val, struct_sets = struct_sets, fn_returns = fn_returns)
-  // LAST: infer_shape reads the sentinels the three above just wrote, so a
-  // binding whose elements are themselves named bindings resolves in one pass.
-  shape_bind_into(out = out, name = name, val = val, struct_sets = struct_sets, fn_returns = fn_returns)
+/// #1445: every shape record a binding of `name` to `val` makes, appended to
+/// `rows`. `var_types` is the environment OUTSIDE the binding, and no record
+/// is read back from `rows`: in `let a = [a]` the element is the outer `a`,
+/// not the array this binding is about to record (#4265).
+export fn shape_rows_of_binding_into(rows: Array[(String, String)], name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
+  array_elem_rows_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  tuple_shape_rows_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  ctor_payload_rows_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  shape_rows_into(rows = rows, name = name, val = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
 }
 
 /// #3088: the `{g:G,..}` shape of `obj.field` when the field's declared type is
