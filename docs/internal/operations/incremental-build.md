@@ -2619,6 +2619,35 @@ never kept. An unchanged re-check of the CLI closure went from 9.6 s to 1.7 s.
 An edit is a new identity and runs the prelude again: it is decided over the
 merged program, not per module.
 
+### Replayed test results, and what they do not save (#4291, ADR-0026)
+
+`vibe test` replays a passed `test` block while the code it reaches is
+unchanged. That saves the RUN, not the compile: the digest is read off the
+finished module, so an edit still pays the back end above, and an exact no-op
+pays the memo lookup. Reading the module rather than the sources is what makes
+it safe without a second dependency graph: whatever a comparator, a lowering
+or an inliner does with an edit is in the bytes. It also means a compiler
+change that alters no emitted code keeps every result.
+
+What re-runs a block although nothing it means has changed, all of it safe and
+none of it silent: the file's first closure, map or array widens a runtime
+helper the other blocks share; a new `enum` renumbers the constructors
+declared after it; and an edit BETWEEN two `assert_eq` of one function changes
+the distance the reports state. Measured on the 69 test files of
+`lib/@vibe/{core,builtin,parser}`, with a function, a closure, a string and a
+shared array added at the top of each: 43 kept every result, and in the other
+26 the widened release helper was the only code that differed.
+
+The parts are `codegen/wasi/linked_test_refs.vibe` (the two custom sections a
+test build carries), `runtime/viberun/src/test_results.rs` (digests, units and
+the store) and `host_run_test` in `runtime/vibe` (which asks for replay and
+prints it). `viberun --test-keys <module.wasm>` prints each block's digest and
+unit, or why it has none:
+
+```text
+vibe::test-key<TAB>name<TAB>digest or -<TAB>unit<TAB>reason
+```
+
 ### What the run refuses to report (#2836 §2)
 
 Both names in "warm ÷ cold" have to be earned, and until #2836 neither was
@@ -3936,7 +3965,7 @@ VIBE_ARTIFACT_INPUT_TRACE_NONCE=<unique-non-empty-run-id>
 ```
 
 It rejects a missing nonce and every incompatible early/special,
-LSP/check-only, instrumented/RC/testmeta lane, deletes a requested old sidecar
+LSP/check-only, instrumented/RC lane, deletes a requested old sidecar
 before any CLI-mode return or validation, writes the wasm first, then writes the
 trace as the final sidecar operation. A failed compile or validation therefore
 leaves no trace to be mistaken for this run. Ordinary compile dispatch remains

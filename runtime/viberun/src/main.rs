@@ -182,6 +182,9 @@ struct HostState {
     // mutant that prints in an endless loop cannot grow memory, and nothing
     // the guest writes can land in the runner's own row stream).
     discard_stdout: bool,
+    /// The guest wrote to stdout or stderr. A replayed `test` block would
+    /// leave that out, so such a pass is not kept (test_results.rs).
+    guest_output: bool,
     start_instant: Instant,
     // Profiling tier 3 (heap sampling over time). When `__heap_ptr` sampling is
     // on, the epoch-deadline callback reads this global on each epoch tick and
@@ -382,6 +385,7 @@ impl HostState {
             capture_stdout: false,
             captured_stdout: Vec::new(),
             discard_stdout: false,
+            guest_output: false,
             start_instant: Instant::now(),
             sample_global: None,
             sample_start: Instant::now(),
@@ -464,6 +468,8 @@ fn print_help() {
            viberun --precompile <input.wasm> [-o <output.cwasm>]\n\
            viberun --dump-imports <input.wasm>\n\
            viberun --dump-linemap <input.wasm>\n\
+           viberun --test-each <input.wasm>\n\
+           viberun --test-keys <input.wasm>\n\
            viberun --daemon <wasm|cwasm>\n\
            viberun --commands [--trust-precompiled] <manifest> <verb> [args...]\n\
            viberun --precompile-component <input.component.wasm> [-o <out.cwasm>]\n\
@@ -488,6 +494,9 @@ fn print_help() {
          \n\
          ENV:\n\
            MOONRUN_WT_MEMORY_MB      soft cap on linear memory (default 8192)\n\
+           VIBE_TEST_RESULT_CACHE    a test module: keep the blocks that pass in\n\
+                                     this directory and replay them next time\n\
+           VIBE_TEST_RESULT_REPORT   write `<replayed> <blocks>` to this file\n\
            VIBE_ASYNC_GET_DELAY_MS   async component path: suspend applied by the\n\
                                      `get-async` host import (default 300)\n\
            VIBE_ASYNC_FUTURES        async component path: comma-separated\n\
@@ -825,8 +834,8 @@ fn run_epoch_ticker(engine: Engine, stop: Arc<std::sync::atomic::AtomicBool>, in
     }
 }
 
-fn run(args: Vec<String>) -> Result<i32> {
-    run_core(args, None, None)
+fn run(args: Vec<String>, test_results: Option<&test_results::Request>) -> Result<i32> {
+    run_core(args, None, None, test_results)
 }
 
 // The internal invocation returns host-owned data only. Ordinary cleanup below
@@ -835,6 +844,7 @@ fn run_core(
     args: Vec<String>,
     mut shared: Option<&mut function_phases::SharedRuntime>,
     mut invocation: Option<&mut function_phases::Invocation>,
+    test_results: Option<&test_results::Request>,
 ) -> Result<i32> {
     if args.is_empty() {
         print_help();
@@ -920,6 +930,7 @@ fn run_core(
     if fuel_profile {
         cfg.consume_fuel(true);
     }
+    let mut test_run: Option<test_results::Run> = None;
     let (engine, module) = if let Some(shared) = shared.as_mut() {
         if let Some((engine, module)) = &shared.loaded {
             if shared.path.as_deref() != Some(wasm_path.as_str()) {
@@ -935,6 +946,29 @@ fn run_core(
         }
     } else {
         let engine = Engine::new(&cfg)?;
+        // #4291: an instrumented run is asked for what it observes while the
+        // blocks run, so it replays nothing.
+        let observed = sample_ms.is_some()
+            || guest_profile_path.is_some()
+            || fuel_profile
+            || host_fs_scope.is_some()
+            || [
+                "VIBE_MEM",
+                "VIBE_ALLOC_SITE",
+                "VIBE_BREAK",
+                "VIBE_TRACE_OUT",
+            ]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()));
+        if let Some(request) = test_results.filter(|_| !observed) {
+            test_run = test_results::Run::plan(request, wasm_path, &engine);
+        }
+        if let Some(run) = &test_run {
+            run.report();
+            if run.all_replayed() {
+                return Ok(0);
+            }
+        }
         let module = load_module(&engine, wasm_path)?;
         (engine, module)
     };
@@ -1133,7 +1167,10 @@ fn run_core(
         if let Some(invocation) = invocation.as_mut() {
             invocation.before_start(&instance, &mut store)?;
         }
-        start.call(&mut store, ())?;
+        match test_run.as_mut() {
+            Some(run) => run.call_blocks(&instance, &mut store)?,
+            None => start.call(&mut store, ())?,
+        }
         if let Some(invocation) = invocation.as_mut() {
             invocation.after_start(&instance, &mut store)?;
         }
@@ -1980,6 +2017,7 @@ mod foreign_link;
 mod host_imports;
 mod source_overlay;
 mod test_each;
+mod test_results;
 
 use component_runtime::*;
 use diagnostics::*;
@@ -2258,6 +2296,7 @@ mod tests {
 
 fn real_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let test_results = test_results::Request::take_from_environment();
     // FIRST, above the `--help` scan below: everything after the verb belongs
     // to the command, and that scan is an `any()` over the whole argv. Left
     // later, `viberun --commands m.tsv build --help` would print THIS help and
@@ -2457,7 +2496,16 @@ fn real_main() {
         }
         return;
     }
-    match run(args) {
+    if args.first().map(|s| s.as_str()) == Some("--test-keys") {
+        match test_results::print_keys(&args[1..]) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("viberun: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
+    match run(args, test_results.as_ref()) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
             eprintln!("viberun: {e:?}");

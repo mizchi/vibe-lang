@@ -380,7 +380,7 @@ impl Invocation {
         Ok(())
     }
     fn execute(&mut self, path: &str, runtime: &mut SharedRuntime) -> Result<()> {
-        let code = super::run_core(vec![path.to_owned()], Some(runtime), Some(self))?;
+        let code = super::run_core(vec![path.to_owned()], Some(runtime), Some(self), None)?;
         // run_core has returned through its sampler/profiler/diagnostic cleanup.
         // Its local Store and Instance have been destroyed before this check.
         if self.live.load(Ordering::SeqCst) {

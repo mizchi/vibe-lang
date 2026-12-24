@@ -37,7 +37,7 @@
 
 use super::*;
 
-fn escape_field(s: &str) -> String {
+pub(super) fn escape_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -57,7 +57,7 @@ fn escape_field(s: &str) -> String {
 /// function shares the export name, so the export may not be the block. A
 /// plain section walk: magic + version, then `id, size, payload` records; a
 /// custom section's payload starts with its name.
-fn declared_tests(bytes: &[u8]) -> Option<Vec<(String, bool)>> {
+pub(super) fn declared_tests(bytes: &[u8]) -> Option<Vec<(String, bool)>> {
     fn leb(bytes: &[u8], pos: &mut usize) -> Option<usize> {
         let mut value: usize = 0;
         let mut shift = 0;

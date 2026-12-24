@@ -229,7 +229,7 @@ VIBE
     [ -s "$CLI_WASM.diag" ] && cat "$CLI_WASM.diag" >&2
     fail "could not build the compiler adapter from lib/@vibe/compiler/cli_adapter.vibe"
   fi
-  rm -f "$CLI_WASM.diag" "$CLI_WASM.funcmap" "$CLI_WASM.testmeta"
+  rm -f "$CLI_WASM.diag" "$CLI_WASM.funcmap"
 
   for name in hello cat unframed alwaysthree writer reaches avoids; do
     rm -f "$WORK/cmd/$name.component.wasm"

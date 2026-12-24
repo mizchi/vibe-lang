@@ -32,7 +32,7 @@ import @vibe/blake3/simd {
   blake3_bytes_simd
 }
 
-fn prepare_assembly_source(source: String, rc: Bool) -> LinkedModulePreparation with Exception {
+fn prepare_assembly_source(source: String, entry: String, rc: Bool) -> LinkedModulePreparation with Exception {
   let path = "prepared-構築.vibe"
   merged_offset_space_reset()
   merged_offset_space_add(path = path, source = source, base = 0)
@@ -51,7 +51,7 @@ fn prepare_assembly_source(source: String, rc: Bool) -> LinkedModulePreparation 
     i = i + 1
   }
   let prov = DbgProv::{ files: [path], stmt_file_id: owners, file_nls: [nls] }
-  lc_prepare_module_with_split_grants(stmts = stmts, entry_name_in = "main", srcs = [
+  lc_prepare_module_with_split_grants(stmts = stmts, entry_name_in = entry, srcs = [
     (path, source)
   ], linked_imports = [], library_mode = false, enable_rc = rc, coverage = false, debug_trace = false, debug_break = false, rc_shadow = false, enable_late_dce = false, prov = prov, body_cache_in = codegen_body_cache_discard(), body_cache_out = codegen_body_cache_discard(), slice_lo = 0, slice_hi = -1, checker_float_call_offsets = [
   ], checker_int_render_offsets = [], checker_bool_render_offsets = [], checker_eq_offsets = [
@@ -87,9 +87,9 @@ fn swap_assembly_row[T](values: Array[T], a: Int, b: Int) -> Unit {
   Array::set(values, at = b, value = value)
 }
 
-fn check_assembly(source: String, rc: Bool, large: Bool, order_probe: Bool) -> Unit with Exception {
-  let expected = lc_finish_linked_module(prepare_assembly_source(source = source, rc = rc))
-  let prepared = prepare_assembly_source(source = source, rc = rc)
+fn check_assembly(source: String, entry: String, rc: Bool, large: Bool, order_probe: Bool) -> Unit with Exception {
+  let expected = lc_finish_linked_module(prepare_assembly_source(source = source, entry = entry, rc = rc))
+  let prepared = prepare_assembly_source(source = source, entry = entry, rc = rc)
   let ctx = function_context_new(plan = prepared.functions, input = prepared.input, debug_break = false, debug_trace = false, enable_rc = rc, rc_shadow = false)
   let shared = write_function_context(ctx)
   let context_digest = blake3_bytes_simd(shared)
@@ -111,7 +111,7 @@ fn check_assembly(source: String, rc: Bool, large: Bool, order_probe: Bool) -> U
   assert(consumed == "module preparation: already consumed")
   // A standalone packet must never inherit an ambient AST string-reference pool.
   let packet = ast_binary_with_string_pool(strings = FrozenArray::from_array([
-    "vibe-function-assembly-1",
+    "vibe-function-assembly-2",
     context_digest
   ]), action = () -> {
     write_function_assembly(state = assembly, context_digest = context_digest)
@@ -136,7 +136,7 @@ fn check_assembly(source: String, rc: Bool, large: Bool, order_probe: Bool) -> U
   Bytes::push(extra, value = 42)
   refuses_assembly(packet = extra, shared = shared, packet_digest = blake3_bytes_simd(extra), context_digest = context_digest)
   let wrong_version = Bytes::slice(packet, start = 0, end = Bytes::length(packet))
-  Bytes::set(wrong_version, at = String::length("vibe-function-assembly-1"), value = '9')
+  Bytes::set(wrong_version, at = String::length("vibe-function-assembly-2"), value = '9')
   refuses_assembly(packet = wrong_version, shared = shared, packet_digest = blake3_bytes_simd(wrong_version), context_digest = context_digest)
   let invalid_bool = Bytes::slice(packet, start = 0, end = Bytes::length(packet))
   let reader = ast_binary_reader_new(invalid_bool)
@@ -227,16 +227,16 @@ fn check_assembly(source: String, rc: Bool, large: Bool, order_probe: Bool) -> U
 
 test "owned assembly finishes real products after discarding all preparing syntax" {
   for rc in [false, true] {
-    check_assembly(source = "let seed = 23\nfn helper(a: Int, b: Int) -> Int { a - b }\nfn main() -> Int {\n  let f = (x: Int) -> helper(seed, x)\n  f(5)\n}\n", rc = rc, large = false, order_probe = false)
-    check_assembly(source = "fn main() -> Unit allows Console { println(\"構築\") }\n", rc = rc, large = false, order_probe = false)
-    check_assembly(source = "fn main() -> Int allows Exception {\n handle { throw(\"boom\") } with { Exception::Throw(_) => { 7 } }\n}\n", rc = rc, large = false, order_probe = false)
-    check_assembly(source = "fn divide(n: Int) -> Int {\n n / 0\n}\nfn main() -> Int { divide(7) }\n", rc = rc, large = false, order_probe = false)
+    check_assembly(source = "let seed = 23\nfn helper(a: Int, b: Int) -> Int { a - b }\nfn main() -> Int {\n  let f = (x: Int) -> helper(seed, x)\n  f(5)\n}\n", entry = "main", rc = rc, large = false, order_probe = false)
+    check_assembly(source = "fn main() -> Unit allows Console { println(\"構築\") }\n", entry = "main", rc = rc, large = false, order_probe = false)
+    check_assembly(source = "fn main() -> Int allows Exception {\n handle { throw(\"boom\") } with { Exception::Throw(_) => { 7 } }\n}\n", entry = "main", rc = rc, large = false, order_probe = false)
+    check_assembly(source = "fn divide(n: Int) -> Int {\n n / 0\n}\nfn main() -> Int { divide(7) }\n", entry = "main", rc = rc, large = false, order_probe = false)
   }
 }
 
 test "decoded assembly preserves per-owner lambda order validation before mutation" {
   for rc in [false, true] {
-    check_assembly(source = "fn choose(n: Int) -> (Int) -> Int { if n > 0 { (x) -> x - 2 } else { (x) -> x + 100 } }\nfn main() -> Int { let f = choose(1); f(9) }", rc = rc, large = false, order_probe = true)
+    check_assembly(source = "fn choose(n: Int) -> (Int) -> Int { if n > 0 { (x) -> x - 2 } else { (x) -> x + 100 } }\nfn main() -> Int { let f = choose(1); f(9) }", entry = "main", rc = rc, large = false, order_probe = true)
   }
 }
 
@@ -248,6 +248,32 @@ test "assembly packet reuses the shared literal pool instead of encoding it agai
     i = i + 1
   }
   let source = "fn main() -> Unit allows Console { println(\"" + String::join(parts, sep = "") + "\") }\n"
-  check_assembly(source = source, rc = false, large = true, order_probe = false)
-  check_assembly(source = source, rc = true, large = true, order_probe = false)
+  check_assembly(source = source, entry = "main", rc = false, large = true, order_probe = false)
+  check_assembly(source = source, entry = "main", rc = true, large = true, order_probe = false)
+}
+
+test "a test build keeps what it says about its module-level values" {
+  // Two flags that differ, so a packet that dropped or swapped them would not
+  // assemble the same module.
+  let source = "let table: Array[Int] = []\nlet pair = (1, 2)\ntest \"length\" { assert(Array::length(table) == 0) }\ntest \"read\" { assert(pair.0 == 1) }\n"
+  let prepared = prepare_assembly_source(source = source, entry = "__no_entry__", rc = true)
+  let flags = prepared.sections.independent_thunks
+  assert(Array::length(flags) == 2)
+  assert(Array::get(flags, at = 0) != Array::get(flags, at = 1))
+  check_assembly(source = source, entry = "__no_entry__", rc = true, large = false, order_probe = false)
+}
+
+test "a test build keeps which functions are inline wasm and that it writes a report" {
+  // The packet alone: a function worker cannot compile an inline wasm body.
+  let source = "fn plain(x: Int) -> Int { x + 1 }\nfn page() -> Int = wasm\"(i64.const 2)\"\ntest \"page\" { assert(plain(page()) > 0) }\ntest \"text\" { assert(\"assert_eq failed\\n  at off=7\\n  expected: \" != \"\") }\n"
+  let prepared = prepare_assembly_source(source = source, entry = "__no_entry__", rc = true)
+  let ctx = function_context_new(plan = prepared.functions, input = prepared.input, debug_break = false, debug_trace = false, enable_rc = true, rc_shadow = false)
+  let shared = write_function_context(ctx)
+  let context_digest = blake3_bytes_simd(shared)
+  let packet = write_function_assembly(state = function_assembly_new(prepared), context_digest = context_digest)
+  let sections = read_function_assembly(bytes = packet, shared = shared, packet_digest = blake3_bytes_simd(packet), context_digest = context_digest).sections
+  assert_eq(Array::map(sections.inline_wasm_fns, f = (i: Int) -> Array::get(sections.fn_names_list, at = i)), [
+    "page"
+  ])
+  assert(sections.own_report_text)
 }

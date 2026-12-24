@@ -48,7 +48,7 @@ if [ ! -s "$CORE" ]; then
   echo "build_vibec: core compile failed" >&2
   exit 1
 fi
-rm -f "$CORE.diag" "$CORE.funcmap" "$CORE.testmeta"
+rm -f "$CORE.diag" "$CORE.funcmap"
 
 # 2. componentizer tool (a .vibex script-tool, like vibe-opt).
 rm -f "$TOOL" "$TOOL.diag"

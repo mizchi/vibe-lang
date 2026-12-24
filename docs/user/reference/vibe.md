@@ -238,8 +238,8 @@ Rules:
 > }
 > ```
 >
-> This also closed the doctest / `vibe test` cache half of the same hole:
-> `file_entry_cacheable` / `file_tests_cacheable` reuse this walk, so an entry
+> This also closed the doctest cache half of the same hole:
+> `file_entry_cacheable` reuses this walk, so an entry
 > whose output tracked the environment through a local closure used to be
 > judged deterministic and replayed from cache. (Scope note: an ANNOTATED local
 > binding, `let f: () -> T with E = ...`, is desugared to an ascription call

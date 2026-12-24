@@ -456,6 +456,7 @@ pub(super) fn register_imports(linker: &mut Linker<HostState>) -> Result<()> {
         "print_char",
         |mut caller: Caller<'_, HostState>, ch: i32| {
             let host = caller.data_mut();
+            host.guest_output = true;
             if host.discard_stdout {
                 return;
             }

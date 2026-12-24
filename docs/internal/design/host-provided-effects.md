@@ -115,10 +115,8 @@ import today would be refused on viberun and silently answered `0` on node.
 is the transitive perform walk. It charges a perform, and a call through a
 callee's declared row, against the declared row of the enclosing context; a
 `handle` adds the effects its arms name to its body's declared row (the
-`EHandle` arm). `file_tests_cacheable`
-(`lib/@vibe/compiler/checker/effects/checker_effects_expr.vibe`) runs the same
-walk over a `test` body with an EMPTY declared row, and reads "zero errors" as
-"reaches no effect a handler does not discharge". `collect_unhandled_entry_ops`,
+`EHandle` arm). Run over a body with an EMPTY declared row, "zero errors"
+means "reaches no effect a handler does not discharge". `collect_unhandled_entry_ops`,
 the lexical scan #1961 used, no longer exists in the tree.
 
 Each program below declares `effect Db { Get(Int) -> Int }`; `app` is
@@ -327,8 +325,7 @@ Let `R` be the entry's written row after `effectset` expansion.
    `Profiler` on `main`).
 2. **Residual walk.** The residual requirement is the set of labels the
    perform walk reports missing when it runs over the body with an EMPTY
-   declared row, the probe `file_tests_cacheable` already runs over a `test`
-   body: what reaches the entry with no handler in the way. The entry is
+   declared row: what reaches the entry with no handler in the way. The entry is
    admitted only when the residual is covered by `C`. The diagnostics come
    from the ordinary entry check run with `R` minus `A` as the declared row,
    which for every `A`-effect is the same as the empty row, so every

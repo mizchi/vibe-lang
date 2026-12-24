@@ -122,7 +122,7 @@ import @vibe/compiler/loader {
 }
 
 import @vibe/compiler/checker {
-  checker_swap_module_checked, file_entry_cacheable, file_tests_cacheable, typed_lowering_binop_anchor
+  checker_swap_module_checked, file_entry_cacheable, typed_lowering_binop_anchor
 }
 
 import @vibe/compiler/runtime {
@@ -1669,39 +1669,6 @@ export fn compile_file_fs_mode_rc_shadow_grants(entry_path: String, entry_name: 
   let _ = next_db
   let (merged_stmts, float_offsets, int_offsets, bool_offsets, eq_offsets, eq_keys) = merged_stmts_and_offsets(source_groups, checked_error_row = checked_error_row)
   compile_wasi_module_rc_shadow_impl_with_typed_offsets_grants(stmts_in = merged_stmts, entry_name = entry_name, checker_float_call_offsets = float_offsets, checker_int_render_offsets = int_offsets, checker_bool_render_offsets = bool_offsets, checker_eq_offsets = eq_offsets, checker_eq_type_keys = eq_keys, grants = grants, exports_stripped = exports_stripped)
-}
-
-/// #634 (ADR-0026): same as compile_file_fs_mode, but ALSO writes the pure-test
-/// cache verdict to `meta_out` (when non-empty) before codegen — computed on the
-/// MERGED stmts, so transitive imported-function effect rows are visible. "1" =
-/// every test block is transitively effect-free → `vibe test` may cache/skip it.
-/// Reached only on a successful compile (the program type-checks), so reading the
-/// declared effect rows is sound. Env is read by the caller (the CLI adapter),
-/// keeping this layer free of the Env effect.
-export fn compile_file_fs_mode_testmeta(entry_path: String, entry_name: String, mode: String, meta_out: String, exports_stripped: Bool, checked_error_row: Bool, grants: Array[(String, String)]) -> Bytes with Env + Exception + Fs {
-  let source_groups = collect_source_groups_fs(entry_path, checked_error_row = checked_error_row)
-  let next_db = prepare_file_fs_from_source_groups_persistent_cached(db = db_new(checked_error_row = checked_error_row), entry_path = entry_path, source_groups = source_groups)
-  let _ = next_db
-  let (merged_stmts, float_offsets, int_offsets, bool_offsets, eq_offsets, eq_keys) = merged_stmts_and_offsets(source_groups, checked_error_row = checked_error_row)
-  // Compute the cacheability verdict BEFORE codegen (it only needs the stmts)
-  // but write it only AFTER codegen succeeds, so a failed compile leaves no
-  // stale sidecar.
-  let cacheable = if meta_out != "" {
-    file_tests_cacheable(merged_stmts, checked_error_row = checked_error_row)
-  } else {
-    false
-  }
-  let bytes = compile_merged_for_mode_grants(mode = mode, merged_stmts = merged_stmts, entry_name = entry_name, float_offsets = float_offsets, int_offsets = int_offsets, bool_offsets = bool_offsets, eq_offsets = eq_offsets, eq_keys = eq_keys, grants = grants, exports_stripped = exports_stripped)
-  if meta_out != "" {
-    Fs::write_file(meta_out, contents = if cacheable {
-      "1"
-    } else {
-      "0"
-    })
-  } else {
-    ()
-  }
-  bytes
 }
 
 /// #819 (Codex review, PR #1214): standalone cacheability query for an
