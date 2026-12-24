@@ -262,3 +262,18 @@ test "a test build keeps what it says about its module-level values" {
   assert(Array::get(flags, at = 0) != Array::get(flags, at = 1))
   check_assembly(source = source, entry = "__no_entry__", rc = true, large = false, order_probe = false)
 }
+
+test "a test build keeps which functions are inline wasm and that it writes a report" {
+  // The packet alone: a function worker cannot compile an inline wasm body.
+  let source = "fn plain(x: Int) -> Int { x + 1 }\nfn page() -> Int = wasm\"(i64.const 2)\"\ntest \"page\" { assert(plain(page()) > 0) }\ntest \"text\" { assert(\"assert_eq failed\\n  at off=7\\n  expected: \" != \"\") }\n"
+  let prepared = prepare_assembly_source(source = source, entry = "__no_entry__", rc = true)
+  let ctx = function_context_new(plan = prepared.functions, input = prepared.input, debug_break = false, debug_trace = false, enable_rc = true, rc_shadow = false)
+  let shared = write_function_context(ctx)
+  let context_digest = blake3_bytes_simd(shared)
+  let packet = write_function_assembly(state = function_assembly_new(prepared), context_digest = context_digest)
+  let sections = read_function_assembly(bytes = packet, shared = shared, packet_digest = blake3_bytes_simd(packet), context_digest = context_digest).sections
+  assert_eq(Array::map(sections.inline_wasm_fns, f = (i: Int) -> Array::get(sections.fn_names_list, at = i)), [
+    "page"
+  ])
+  assert(sections.own_report_text)
+}

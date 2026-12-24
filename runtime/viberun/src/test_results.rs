@@ -41,12 +41,13 @@ const FORMAT: &str = "vibe-test-result-1";
 const STATE_FORMAT: u32 = 1;
 
 // The row kinds of `vibe.testrefs`: `blind_kind_*` in codegen/reloc, and
-// `test_ref_generated` in codegen/wasi/linked_test_refs.vibe.
+// `test_ref_*` in codegen/wasi/linked_test_refs.vibe.
 const REF_FN_VALUE: u32 = 101;
 const REF_TABLE_SLOT: u32 = 102;
 const REF_STR: u32 = 103;
 const REF_STR_FAT: u32 = 104;
 const REF_GENERATED: u32 = 200;
+const REF_INLINE_WASM: u32 = 201;
 
 /// The host imports a replayed block may reach: they print, and a block that
 /// did print is not recorded (`HostState::guest_output`).
@@ -101,6 +102,9 @@ struct TestModule<'a> {
     layout: Vec<u32>,
     first_memo: u32,
     independent: Vec<bool>,
+    /// The program itself writes a text that reads like a failed assert's
+    /// report, so no such text can be told from one it can look at.
+    own_report_text: bool,
     tests: Vec<(String, bool)>,
     /// The runtime helpers no call of which returns (`always_traps`).
     trapping: std::collections::HashSet<u32>,
@@ -171,24 +175,6 @@ fn assert_offset(text: &[u8]) -> Option<i64> {
         return None;
     }
     std::str::from_utf8(digits).ok()?.parse().ok()
-}
-
-/// A string of the program's code. An assert's report says where the assert
-/// is, so an edit above it would change every block below. It counts as its
-/// distance from the first one in the function (`first`): moving the function
-/// changes nothing, and neither does it hide an edit of such a text that the
-/// program wrote itself, which moves it against the asserts around it.
-fn put_text(out: &mut Vec<u8>, text: &[u8], first: &mut Option<i64>) {
-    match assert_offset(text) {
-        Some(offset) => {
-            out.push(1);
-            out.extend_from_slice(&(offset - *first.get_or_insert(offset)).to_le_bytes());
-        }
-        None => {
-            out.push(0);
-            put_bytes(out, text);
-        }
-    }
 }
 
 /// Do the bytes of an instruction with this opcode say everything about it?
@@ -277,6 +263,7 @@ impl<'a> TestModule<'a> {
             layout: Vec::new(),
             first_memo: 0,
             independent: Vec::new(),
+            own_report_text: false,
             tests: Vec::new(),
             trapping: Default::default(),
             code: Vec::new(),
@@ -443,6 +430,7 @@ impl<'a> TestModule<'a> {
         for _ in 0..r.read_var_u32().map_err(malformed)? {
             self.independent.push(r.read_u8().map_err(malformed)? == 1);
         }
+        self.own_report_text = r.read_u8().map_err(malformed)? != 0;
         if !r.eof() || self.layout.is_empty() {
             return Err("its static layout does not parse".into());
         }
@@ -546,12 +534,32 @@ impl<'a> TestModule<'a> {
         }
     }
 
+    /// A string of the program's code. An assert's report says where the assert
+    /// is, so an edit above it would change every block below. It counts as its
+    /// distance from the first one in the function (`first`), and moving the
+    /// function changes nothing.
+    fn put_text(&self, out: &mut Vec<u8>, text: &[u8], first: &mut Option<i64>) {
+        match assert_offset(text).filter(|_| !self.own_report_text) {
+            Some(offset) => {
+                out.push(1);
+                out.extend_from_slice(&(offset - *first.get_or_insert(offset)).to_le_bytes());
+            }
+            None => {
+                out.push(0);
+                put_bytes(out, text);
+            }
+        }
+    }
+
     /// The digest and the references of one defined function.
     fn analyze(&self, defined: usize) -> std::result::Result<Code, Refusal> {
         let body = &self.bodies[defined];
         let entry = body.range().start;
         let index = (self.imports.len() + defined) as u32;
         let mut rows = self.rows.get(&index).cloned().unwrap_or_default();
+        if rows.first() == Some(&(0, REF_INLINE_WASM)) {
+            return Err("it runs inline wasm, which can read any address".to_string());
+        }
         let generated = rows.first() == Some(&(0, REF_GENERATED));
         if generated {
             rows.remove(0);
@@ -644,7 +652,7 @@ impl<'a> TestModule<'a> {
                         let text = self
                             .spread_string(&ops[i..], *value)
                             .ok_or("a string reference is not in the static data")?;
-                        put_text(&mut out, text, &mut first_assert);
+                        self.put_text(&mut out, text, &mut first_assert);
                         length_at = Some(i + 3);
                     }
                     (REF_STR_FAT, Operator::I64Const { value }) => {
@@ -652,7 +660,7 @@ impl<'a> TestModule<'a> {
                         let text = self
                             .static_string(*value)
                             .ok_or("a string reference is not in the static data")?;
-                        put_text(&mut out, text, &mut first_assert);
+                        self.put_text(&mut out, text, &mut first_assert);
                     }
                     _ => return Err(format!("a recorded reference is not of kind {kind}")),
                 }
@@ -1228,6 +1236,7 @@ mod tests {
         rows: Vec<(u32, usize, u32)>,
         layout: Vec<u32>,
         independent: Vec<u8>,
+        own_report_text: bool,
         tests: Vec<&'a str>,
     }
 
@@ -1258,7 +1267,7 @@ mod tests {
         let mut section = LINEMAP_MAGIC.to_vec();
         let mut last: Option<(u32, u32)> = None;
         for (function, op, kind) in rows {
-            let offset = if kind == REF_GENERATED {
+            let offset = if kind == REF_GENERATED || kind == REF_INLINE_WASM {
                 0
             } else {
                 // BEHIND_THE_END is no instruction, and an offset past them.
@@ -1284,6 +1293,7 @@ mod tests {
         leb(&mut state, 1);
         leb(&mut state, built.independent.len() as u32);
         state.extend_from_slice(&built.independent);
+        state.push(built.own_report_text as u8);
         custom(&mut wasm, "vibe.teststate", &state);
         let mut tests = Vec::new();
         for name in &built.tests {
@@ -1494,6 +1504,16 @@ mod tests {
         let base = key(&asserts([5, 25]), &rows());
         assert_eq!(base, key(&asserts([95, 115]), &rows()));
         assert_ne!(base, key(&asserts([5, 26]), &rows()));
+        // Not in a program that writes such a text itself: which of the two
+        // this one is cannot be told, and the program may look at its own.
+        let own = || Built {
+            own_report_text: true,
+            ..rows()
+        };
+        assert_ne!(
+            key(&asserts([5, 25]), &own()),
+            key(&asserts([95, 115]), &own())
+        );
         assert_eq!(
             assert_offset(b"assert_eq failed\n  at off=7\n  expected: "),
             Some(7)
@@ -1678,6 +1698,15 @@ mod tests {
         assert_eq!(together.iter().map(|a| a.0).max(), Some(0));
         assert_eq!(apart.iter().map(|a| a.0).max(), Some(0));
         assert_ne!(together[0].1, apart[0].1);
+    }
+
+    #[test]
+    fn a_block_that_runs_inline_wasm_has_no_digest() {
+        // `memory.grow` in one block shows in `memory.size` in the next, and
+        // both depend on how much memory the module starts with.
+        let text = module("", "memory.size i64.extend_i32_u");
+        assert!(refusal(&text, &one(vec![(0, 0, REF_INLINE_WASM)])).contains("inline wasm"));
+        key(&text, &one(vec![]));
     }
 
     #[test]

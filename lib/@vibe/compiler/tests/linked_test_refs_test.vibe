@@ -4,7 +4,7 @@
 //# runtime/viberun/src/test_results.rs.
 
 import @vibe/compiler/codegen/wasi {
-  compile_wasi_module_rc_impl, lc_emit_test_refs, lc_emit_test_state, lc_independent_thunks
+  compile_wasi_module_rc_impl, lc_emit_test_refs, lc_emit_test_state, lc_independent_thunks, lc_inline_wasm_fns
 }
 
 import @vibe/compiler/codegen/reloc {
@@ -69,30 +69,46 @@ test "the state section lists the layout, the first memo global and the flags" {
   lc_emit_test_state(out = out, layout = [200, 8], first_thunk_global = 7, independent = [
     true,
     false
-  ])
+  ], own_report_text = true)
   // id 0, size, name length 14, 14 name bytes, then the fields.
-  inspect(bytes_from(out, start = 17), content = "1 2 200 1 8 7 2 1 0")
+  inspect(bytes_from(out, start = 17), content = "1 2 200 1 8 7 2 1 0 1")
+}
+
+test "a function written in inline wasm is found by its name" {
+  let found = lc_inline_wasm_fns(fn_names = ["a", "b", "c", "b"], num_user_funcs = 3, iw_names = [
+    "c",
+    "b",
+    "gone"
+  ])
+  assert_eq(found, [1, 2])
+  assert_eq(lc_inline_wasm_fns(fn_names = ["a"], num_user_funcs = 1, iw_names = [
+  ]), [])
 }
 
 test "rows are ordered by offset and count from the start of the body" {
   let out = bytebuf_new()
-  // One runtime helper (code index 0) and one user body (code index 1) with
-  // an i64 local, whose two references were recorded out of order.
-  lc_emit_test_refs(out = out, body_count = 2, num_generated = 1, num_imported = 3, lambda_ci_base = 2, owners = [
+  // One runtime helper (code index 0), one user body (code index 1) with an
+  // i64 local, whose two references were recorded out of order, and one body in
+  // inline wasm.
+  lc_emit_test_refs(out = out, body_count = 3, num_generated = 1, num_imported = 3, lambda_ci_base = 3, owners = [
     0,
     0
   ], offsets = [9, 4], kinds = [blind_kind_fn_value, blind_kind_str_fat], meta_i32 = [
     0,
+    0,
     0
-  ], meta_i64 = [0, 1], meta_v128 = [0, 0])
-  inspect(bytes_from(out, start = 16), content = "86 76 77 49 3 0 200 1 0 1 7 104 0 0 5 101 0")
+  ], meta_i64 = [0, 1, 0], meta_v128 = [0, 0, 0], inline_fns = [1])
+  inspect(bytes_from(out, start = 16), content = "86 76 77 49 3 0 200 1 0 1 7 104 0 0 5 101 0 1 0 201 1 0")
 }
 
-/// The names among `vibe_tests`, `vibe.testrefs` and `vibe.teststate` that
-/// `source` compiled without an entry carries as custom sections.
-fn sections(_ source: String) -> String with Exception {
-  let wasm = compile_wasi_module_rc_impl(stmts_in = parse_program(lex(source)), entry_name = "__no_entry__")
-  let found: Array[String] = []
+fn compiled(_ source: String) -> Bytes with Exception {
+  compile_wasi_module_rc_impl(stmts_in = parse_program(lex(source)), entry_name = "__no_entry__")
+}
+
+/// The custom sections of `wasm` among `vibe_tests`, `vibe.testrefs` and
+/// `vibe.teststate`, with the offset each ends at.
+fn test_sections(_ wasm: Bytes) -> Array[(String, Int)] {
+  let found: Array[(String, Int)] = []
   let uleb = (at: Int) -> (Int, Int) {
     let mut value = 0
     let mut shift = 0
@@ -121,16 +137,48 @@ fn sections(_ source: String) -> String with Exception {
       }
       let name = String::join(chars, sep = "")
       if String::starts_with(name, prefix = "vibe_tests") || String::starts_with(name, prefix = "vibe.test") {
-        Array::push(found, value = name)
+        Array::push(found, value = (name, start + size))
       }
     }
     at = start + size
   }
-  String::join(found, sep = " ")
+  found
+}
+
+fn sections(_ source: String) -> String with Exception {
+  String::join(Array::map(test_sections(compiled(source)), f = (s: (String, Int)) -> s.0), sep = " ")
 }
 
 test "only a module with a test block carries the sections" {
   // A command component, a handler and a bench are built without an entry too.
   assert_eq(sections("export fn answer(x: Int) -> Int { x + 1 }\n"), "vibe_tests")
   assert_eq(sections("fn answer(x: Int) -> Int { x + 1 }\ntest \"a\" { assert(answer(1) == 2) }\n"), "vibe_tests vibe.testrefs vibe.teststate")
+}
+
+/// The last field of `vibe.teststate`: does `source`, given a test block, write
+/// a text that reads like a failed assert's report?
+fn own_report(_ source: String) -> Bool with Exception {
+  let wasm = compiled(source + "test \"t\" { assert(true) }\n")
+  let mut answer = -1
+  for section in test_sections(wasm) {
+    if section.0 == "vibe.teststate" {
+      answer = Bytes::get(wasm, at = section.1 - 1)
+    }
+  }
+  assert(answer == 0 || answer == 1)
+  answer == 1
+}
+
+test "a text of the program that reads like an assert's report is told from one" {
+  let report = "assert_eq failed\\n  at off=7\\n  expected: "
+  // What `assert_eq` itself writes, and a text that only begins like it.
+  assert(!own_report("export fn f() -> Unit with Console { assert_eq(1, 2) }\n"))
+  assert(!own_report("export fn f() -> String { \"assert_eq failed\\n  at off=\" }\n"))
+  assert(own_report("export fn f() -> String { \"" + report + "\" }\n"))
+  assert(own_report("export fn f(x: Int) -> () -> String { () -> { if x > 0 { \"" + report + "\" } else { \"\" } } }\n"))
+  assert(own_report("export fn f(x: Option[String]) -> Bool { match x { Some(\"" + report + "\") => true, _ => false } }\n"))
+  assert(own_report("export let m: Map[String, Int] = Map::from_pairs([(\"" + report + "\", 1)])\n"))
+  assert(own_report("export fn f(x: Int) -> String { \"" + report + "\\{x}\" }\n"))
+  // Beside a report of `assert_eq` with the same text.
+  assert(own_report("export fn f() -> String with Console {\n  assert_eq(1, 2)\n  \"" + report + "\"\n}\n"))
 }

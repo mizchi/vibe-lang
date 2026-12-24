@@ -10,11 +10,12 @@
 //#
 //# - `vibe.testrefs`: one row per function value or string address in a
 //#   function body, in the row encoding of `vibe.linemap` (func, offset, kind,
-//#   0), so late DCE renumbers it with the same code. A row of kind
-//#   `test_ref_generated` at offset 0 marks a runtime helper.
-//# - `vibe.teststate`: the addresses the static layout is built from, and
-//#   which module-level values the blocks of one run can change under each
-//#   other.
+//#   0), so late DCE renumbers it with the same code. A row at offset 0 marks
+//#   the whole function: `test_ref_generated` a runtime helper,
+//#   `test_ref_inline_wasm` a function written as `= wasm`.
+//# - `vibe.teststate`: the addresses the static layout is built from, which
+//#   module-level values the blocks of one run can change under each other,
+//#   and whether every text that reads like an assert's report is one.
 //#
 //# Only a test build carries them. The reader is
 //# runtime/viberun/src/test_results.rs; a module without them, or with
@@ -43,6 +44,11 @@ import ./linked_compile_lc_rename_sleep_calls.vibe {
 /// The row kind of a runtime helper. The other kinds are the blind relocation
 /// kinds of `@vibe/compiler/codegen/reloc`, which start at 101.
 let test_ref_generated: Int = 200
+
+/// The row kind of a function written in inline wasm. It can read and write
+/// any address and ask how large the memory is, so the runner cannot tell what
+/// its result depends on: a block that reaches one always runs.
+let test_ref_inline_wasm: Int = 201
 
 /// The format number of `vibe.teststate`. Raise it when a row or a field
 /// changes meaning: a reader that does not know it runs every block.
@@ -100,6 +106,26 @@ export fn lc_independent_thunks(stmts: Array[Stmt], thunk_names: Array[String]) 
   out
 }
 
+/// The user functions whose body is inline wasm, ascending. Codegen finds them
+/// by the same name.
+export fn lc_inline_wasm_fns(fn_names: Array[String], num_user_funcs: Int, iw_names: Array[String]) -> Array[Int] {
+  let out = lc_fresh_int_array()
+  if Array::length(iw_names) > 0 {
+    let inline: MutMap[String, Bool] = MutMap::new_string()
+    for name in iw_names {
+      MutMap::set(inline, k = name, v = true)
+    }
+    let mut i = 0
+    while i < num_user_funcs {
+      if MutMap::has(inline, k = Array::get(fn_names, at = i)) {
+        Array::push(out, value = i)
+      }
+      i = i + 1
+    }
+  }
+  out
+}
+
 fn lc_test_refs_put_name(dst: Bytes, name: String) -> Unit {
   leb128_encode_u32(buf = dst, value = String::length(name))
   let mut i = 0
@@ -137,11 +163,12 @@ fn lc_test_refs_locals_size(n32: Int, n64: Int, n128: Int) -> Int {
 /// module's blind relocations, already checked against the bodies
 /// (`lc_verify_blind_relocs`); the bodies are code indices `[0, body_count)`,
 /// the runtime helpers `[0, num_generated)` and the lambdas from
-/// `lambda_ci_base`. `meta_*` are the bodies' local counts.
+/// `lambda_ci_base`. `inline_fns` are the user functions written in inline
+/// wasm. `meta_*` are the bodies' local counts.
 ///
 /// A constructor tag gets no row: its number is hashed as written, so a tag
 /// that moves costs a run and never hides a change.
-export fn lc_emit_test_refs(out: Bytes, body_count: Int, num_generated: Int, num_imported: Int, lambda_ci_base: Int, owners: Array[Int], offsets: Array[Int], kinds: Array[Int], meta_i32: Array[Int], meta_i64: Array[Int], meta_v128: Array[Int]) -> Unit {
+export fn lc_emit_test_refs(out: Bytes, body_count: Int, num_generated: Int, num_imported: Int, lambda_ci_base: Int, owners: Array[Int], offsets: Array[Int], kinds: Array[Int], meta_i32: Array[Int], meta_i64: Array[Int], meta_v128: Array[Int], inline_fns: Array[Int]) -> Unit {
   // Group the rows by body: `start[ci] .. start[ci + 1]` indexes `rows`.
   let start = lc_fresh_int_array_of_len(n = body_count + 1, fill = 0)
   let row_ci = lc_fresh_int_array()
@@ -193,11 +220,19 @@ export fn lc_emit_test_refs(out: Bytes, body_count: Int, num_generated: Int, num
   let mut prev_f = 0
   let mut prev_o = 0
   let mut have = false
+  let mut next_inline = 0
   ci = 0
   while ci < body_count {
     let func = num_imported + ci
-    if ci < num_generated {
-      let _ = lc_linemap_put_row(dst = content, f = func, o = 0, file_id = test_ref_generated, line = 0, prev_f = prev_f, prev_o = prev_o, have = have, write = true)
+    let inline = next_inline < Array::length(inline_fns) && ci == num_generated + Array::get(inline_fns, at = next_inline)
+    if ci < num_generated || inline {
+      let kind = if inline {
+        next_inline = next_inline + 1
+        test_ref_inline_wasm
+      } else {
+        test_ref_generated
+      }
+      let _ = lc_linemap_put_row(dst = content, f = func, o = 0, file_id = kind, line = 0, prev_f = prev_f, prev_o = prev_o, have = have, write = true)
       prev_f = func
       prev_o = 0
       have = true
@@ -224,8 +259,10 @@ export fn lc_emit_test_refs(out: Bytes, body_count: Int, num_generated: Int, num
 /// end, the free lists behind it, the first heap byte -- in one fixed order;
 /// a runtime helper embeds them, so the reader compares them by position.
 /// Then the first memo global and one flag per module-level value
-/// (`lc_independent_thunks`).
-export fn lc_emit_test_state(out: Bytes, layout: Array[Int], first_thunk_global: Int, independent: Array[Bool]) -> Unit {
+/// (`lc_independent_thunks`), and last whether the program writes a text of its
+/// own that reads like the report of a failed `assert_eq`
+/// (`stmts_write_assert_report`).
+export fn lc_emit_test_state(out: Bytes, layout: Array[Int], first_thunk_global: Int, independent: Array[Bool], own_report_text: Bool) -> Unit {
   let content = bytebuf_new()
   lc_test_refs_put_name(dst = content, name = "vibe.teststate")
   leb128_encode_u32(buf = content, value = test_state_format)
@@ -242,5 +279,10 @@ export fn lc_emit_test_state(out: Bytes, layout: Array[Int], first_thunk_global:
       0
     })
   }
+  bytebuf_push(buf = content, byte = if own_report_text {
+    1
+  } else {
+    0
+  })
   bytebuf_push_section(out = out, section_id = 0, content = content)
 }

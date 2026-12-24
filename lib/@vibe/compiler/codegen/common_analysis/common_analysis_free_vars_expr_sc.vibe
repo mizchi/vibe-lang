@@ -13,6 +13,7 @@ import @vibe/compiler/core {
   bsearch_leftmost,
   bytebuf_push,
   canonical_builtin_name,
+  expr_any_node,
   expr_child_at,
   expr_children,
   expr_children_pop,
@@ -22,6 +23,10 @@ import @vibe/compiler/core {
   is_exception_throw_operation,
   runtime_prelude_dispatched_builtin_name,
   sorted_names_of
+}
+
+import @vibe/ast {
+  builtin_ref_offset
 }
 
 import @vibe/core {
@@ -547,6 +552,58 @@ export fn collect_strings_stmts(_ stmts: Array[Stmt]) -> Array[String] {
     i = i + 1
   }
   out
+}
+
+/// Does `s` read like the report a failed `assert_eq` starts with
+/// (`lower_assert_eq`)?
+fn is_assert_report(_ s: String) -> Bool {
+  let head = "assert_eq failed\n  at off="
+  let tail = "\n  expected: "
+  String::length(s) >= String::length(head) + String::length(tail) && String::starts_with(s, prefix = head) && String::ends_with(s, suffix = tail)
+}
+
+fn any_assert_report(_ texts: Array[String]) -> Bool {
+  for text in texts {
+    if is_assert_report(text) {
+      return true
+    }
+  }
+  false
+}
+
+/// Does the program write a text of its own that reads like the report of a
+/// failed `assert_eq`? The report names the byte offset of its assert. A test
+/// runner that leaves that number out of a comparison (#4291) must not leave it
+/// out of a text the program can look at, and `lower_assert_eq` marks only the
+/// texts it makes itself. Asks every place `collect_strings_expr` takes a text
+/// from.
+export fn stmts_write_assert_report(_ stmts: Array[Stmt]) -> Bool {
+  let own = (e: Expr) -> {
+    match e {
+      EString(s, off) => off != builtin_ref_offset() && is_assert_report(s),
+      EStringInterp(parts) => any_assert_report(parts),
+      EMap(fields) => any_assert_report(Array::map(fields, f = (field: (String, Expr)) -> field.0)),
+      EMatch(_, arms) => {
+        let texts = common_analysis_fresh_string_array()
+        let seen: MutSet[String] = MutSet::new_string()
+        for arm in arms {
+          let _ = collect_strings_pat(pat = arm.0, out = texts, seen = seen)
+        }
+        any_assert_report(texts)
+      },
+      _ => false
+    }
+  }
+  let mut found = false
+  let mut i = 0
+  while !found && i < Array::length(stmts) {
+    found = match Array::get(stmts, at = i) {
+      SLet(_, _, _, _, expr) => expr_any_node(expr = expr, pred = own),
+      _ => false
+    }
+    i = i + 1
+  }
+  found
 }
 
 /// #2158: count how many `ECall` nodes in `e` carry each candidate offset.

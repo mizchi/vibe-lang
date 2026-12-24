@@ -55,6 +55,7 @@ import @vibe/compiler/codegen/common_analysis {
   compute_may_return_view_fns,
   direct_known_fn_params,
   stmts_contain_exceptions,
+  stmts_write_assert_report,
   unique_typed_lowering_offsets_in_stmts
 }
 
@@ -158,7 +159,7 @@ import ./linked_section_facts.vibe {
 }
 
 import ./linked_test_refs.vibe {
-  lc_independent_thunks
+  lc_independent_thunks, lc_inline_wasm_fns
 }
 
 import ./linked_module_preparation.vibe {
@@ -2045,12 +2046,17 @@ export fn lc_prepare_module_with_cache_policy(stmts: Array[Stmt], entry_name_in:
   } else {
     Bytes::new(0)
   }
-  // #4291: only a test build says which module-level values its blocks can
-  // change under each other.
-  let independent_thunks = if entry_name_in == "__no_entry__" {
+  // #4291: what only a test build says about itself (linked_test_refs.vibe).
+  let test_build = entry_name_in == "__no_entry__"
+  let independent_thunks = if test_build {
     lc_independent_thunks(stmts = stmts, thunk_names = thunk_names_list)
   } else {
     lc_fresh_bool_array()
+  }
+  let inline_wasm_fns = if test_build {
+    lc_inline_wasm_fns(fn_names = fn_names_list, num_user_funcs = num_user_funcs, iw_names = iw_names)
+  } else {
+    lc_fresh_int_array()
   }
   let section_facts = lc_prepare_section_facts(stmts = stmts, entry_name = entry_name, entry_user_idx = entry_user_idx, fn_stmt_indices = fn_stmt_indices, num_user_funcs = num_user_funcs, effect_names = effect_names_list, debug_break = debug_break, dbgargs_cap = dbgargs_cap, exports_stripped = exports_stripped)
   let body_input = LinkedBodyInputs::{
@@ -2201,6 +2207,8 @@ export fn lc_prepare_module_with_cache_policy(stmts: Array[Stmt], entry_name_in:
   let function_plan = lc_prepare_function_plan(stmts = body_input.stmts, fn_stmt_indices = body_input.fn_stmt_indices, fn_names_list = body_input.fn_names_list, num_user_funcs = body_input.num_user_funcs, const_int_names_list = body_input.const_int_names_list, ctor_names_list = body_input.ctor_names_list, enable_rc = enable_rc)
   let sections = LinkedSectionPlan::{
     independent_thunks: independent_thunks,
+    inline_wasm_fns: inline_wasm_fns,
+    own_report_text: test_build && stmts_write_assert_report(stmts),
     arr_concat_idx: arr_concat_idx,
     arr_get_idx: arr_get_idx,
     arr_len_idx: arr_len_idx,

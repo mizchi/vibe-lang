@@ -213,8 +213,8 @@ ok   src/parser_test.vibe (11 cached)
   or passes on, and the strings, constants and types they use, through imports
   as well. An edit elsewhere in the file leaves the block's result standing.
 - A block that can reach the host (a file, the environment, the clock, the
-  network, a process) always runs, and so does one that prints or that failed
-  the last time.
+  network, a process) always runs. So does one that can reach a function
+  written in inline wasm, one that prints, and one that failed the last time.
 - Blocks that can reach the same mutable module-level value, such as
   `let table: Array[Int] = []`, are replayed or run together.
 - `--no-cache` runs everything. So do `--update` and a run you observe
