@@ -4613,8 +4613,9 @@ export fn gen() -> Int with Draw {
 
 An implementation file may declare the effect again, or import it from another
 file. A declaration whose operations differ from the contract's is a contract
-violation. A file in a subdirectory does not get the contract's names; import
-the effect there.
+violation. A source file in a subdirectory does not get the contract's names;
+import the effect there. (A test, bench, `_*.vibe` or `*.draft.vibe` file in a
+subdirectory gets them.)
 
 ### `index.vpkg` ヘッダー (#1128)
 

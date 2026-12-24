@@ -1122,8 +1122,9 @@ let ctm_effects_marker: String = "// vibe: contract effects "
 let ctm_effects_end_marker: String = "// vibe: end contract effects\n"
 
 /// Replaced with a per-file suffix, so two implementation files of one
-/// contract never declare the same private name in a merged program.
-let ctm_sibling_slot: String = "SIBLING"
+/// contract never declare the same private name in a merged program. No
+/// declared name can contain it.
+let ctm_sibling_slot: String = "<file>"
 
 /// #4300: the effects and effectsets among `type_defs` (a contract's
 /// classified declarations) as source text for its implementation files, or
@@ -1217,7 +1218,7 @@ export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: S
   }
   let len = String::length(prefix)
   let end = String::index_of(prefix, needle = ctm_effects_end_marker) + String::length(ctm_effects_end_marker)
-  let block = prefix[0: end]
+  let block = String::join(String::split(prefix[0: end], sep = ctm_sibling_slot), sep = ident)
   let rest = prefix[end: len]
   let names = String::split(prefix[String::length(ctm_effects_marker): String::index_of(prefix, needle = "\n")], sep = " ")
   let mut mentioned = false
@@ -1255,7 +1256,7 @@ export fn contract_effects_for_sibling(prefix: String, sibling: String, ident: S
     }
     String::concat(String::join(lines, sep = "\n"), "\n")
   }
-  String::concat(String::join(String::split(fitted, sep = "\{ctm_sibling_slot}__"), sep = "\{ident}__"), rest)
+  String::concat(fitted, rest)
 }
 
 /// The type parameters `from` renamed to `to`, position by position. A name in
@@ -1276,7 +1277,8 @@ fn ctm_type_param_renames(from: Array[String], to: Array[String]) -> Array[(Stri
 }
 
 /// `te` with its names replaced by `renames`, the last row for a name first,
-/// and the labels of each effect row in one order.
+/// the labels of each effect row in one order, and `()` as `Unit`, its other
+/// spelling.
 fn ctm_rename_type_params(te: TypeExpr, renames: Array[(String, String)]) -> TypeExpr {
   let renamed = (name: String) -> {
     let mut out = name
@@ -1288,7 +1290,7 @@ fn ctm_rename_type_params(te: TypeExpr, renames: Array[(String, String)]) -> Typ
     out
   }
   match te {
-    TyUnit => TyUnit,
+    TyUnit => TyName("Unit"),
     TyName(name) => TyName(renamed(name)),
     TyApp(name, args) => TyApp(renamed(name), for arg in args {
       ctm_rename_type_params(te = arg, renames = renames)

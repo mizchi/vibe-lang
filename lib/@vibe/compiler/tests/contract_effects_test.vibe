@@ -204,6 +204,19 @@ test "order and the name of a type parameter make no difference" {
   assert_eq(violation(dir = "v_same", contract_effect = contract_effect, impl_effect = impl_effect), "")
 }
 
+test "`()` and `Unit` are one type" {
+  assert_eq(violation(dir = "unit_same", contract_effect = "effect E {\n  A(Int, Array[Unit]) -> Unit;\n  B((Unit) -> ()) -> (Unit, Int)\n}", impl_effect = "effect E {\n  A(Int, Array[()]) -> ();\n  B((()) -> Unit) -> ((), Int)\n}"), "")
+  // An operation declared `A(())` takes no argument.
+  assert_eq(violation(dir = "unit_none", contract_effect = "effect E {\n  A(Unit) -> ()\n}", impl_effect = "effect E {\n  A(()) -> ()\n}"), "the contract has `A(Unit) -> Unit` and the implementation `A -> Unit`\{edit}")
+}
+
+test "the resource kind of a parameter" {
+  let bucket = "effect E[R: Store::Bucket] {\n  A -> Int\n}"
+  assert_eq(violation(dir = "res_same", contract_effect = bucket, impl_effect = "effect E[Q: Store::Bucket] {\n  A -> Int\n}"), "")
+  assert_eq(violation(dir = "res_other", contract_effect = bucket, impl_effect = "effect E[R: Store::Queue] {\n  A -> Int\n}"), "the contract declares `effect E[R: Store::Bucket]` and the implementation `effect E[R: Store::Queue]`\{edit}")
+  assert_eq(violation(dir = "res_type", contract_effect = bucket, impl_effect = "effect E[R] {\n  A -> Int\n}"), "the contract declares `effect E[R: Store::Bucket]` and the implementation `effect E[R]`\{edit}")
+}
+
 test "an effect row in an operation's type" {
   let contract_effect = "effect E[T] {\n  Run(() -> Int with State[Array[T]] + Log) -> Int\n}"
   assert_eq(violation(dir = "row_same", contract_effect = contract_effect, impl_effect = "effect E[U] {\n  Run(() -> Int with Log + State[Array[U]]) -> Int\n}"), "")
@@ -220,7 +233,7 @@ let two_effects: String = "effect Ask {\n  Get -> Token\n}\neffect Log {\n  Emit
 
 test "the contract's effects as source text" {
   inspect(effects_text("fn f() -> Int { 1 }"), "")
-  let text = "// vibe: contract effects Ask Log Both\nlet __vpkg_deferred_type_names_SIBLING__: String = \"Ask Log Both : Token\"\neffect Ask {\n  Get -> Token\n}\neffect Log {\n  Emit(String) -> Unit\n}\neffectset Both = { Ask::Get, Log::Emit }\n// vibe: end contract effects\n"
+  let text = "// vibe: contract effects Ask Log Both\nlet __vpkg_deferred_type_names_<file>__: String = \"Ask Log Both : Token\"\neffect Ask {\n  Get -> Token\n}\neffect Log {\n  Emit(String) -> Unit\n}\neffectset Both = { Ask::Get, Log::Emit }\n// vibe: end contract effects\n"
   assert_eq(effects_text(two_effects), text)
   // A name inside a function type's effect row may be one the file cannot see.
   assert(String::contains(effects_text("effect S[A] {\n  Run(() -> Int with Exception[Array[Az_09]] + Log[Zed] + Fs) -> Array[A]\n}\n"), needle = "\"S : Exception Az_09 Log Zed Fs\"\n"))
@@ -237,8 +250,17 @@ test "a file that names no contract effect gets none" {
   ]), no_effects)
 }
 
+test "only the private name takes the file's suffix" {
+  let contract = "effect SIBLING__E {\n  Get -> Token\n}\neffect me__E {\n  Get -> Int\n}\n"
+  let names = "// vibe: contract effects SIBLING__E me__E\nlet __vpkg_deferred_type_names_me__: String = \"SIBLING__E me__E : Token\"\n"
+  assert(String::starts_with(fitted(contract = contract, sibling = "SIBLING__E"), prefix = String::concat(names, contract[0: 38])))
+  let one = fitted(contract = contract, sibling = "effect me__E {}")
+  assert(String::starts_with(one, prefix = "let __vpkg_deferred_type_names_me__: String = \"SIBLING__E me__E : Token\"\neffect SIBLING__E {\n"))
+  assert(!String::contains(one, needle = "effect me__E"))
+}
+
 test "a file gets every contract effect but its own" {
-  let all = String::concat(String::join(String::split(effects_text(two_effects), sep = "SIBLING"), sep = "me"), "import @a/b { c }\n")
+  let all = String::concat(String::join(String::split(effects_text(two_effects), sep = "<file>"), sep = "me"), "import @a/b { c }\n")
   let whole = [
     "fn f() -> Int with Ask { 1 }",
     // Neither a comment nor a string declares an effect.
