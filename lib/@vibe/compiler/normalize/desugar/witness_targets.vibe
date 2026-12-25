@@ -67,6 +67,7 @@ import ./equality_aliases.vibe {
   eq_subst_ty,
   expand_aliases_beside,
   expand_recorded_type,
+  mark_declared_names,
   member_type_at,
   readable_array_element,
   written_type
@@ -231,10 +232,10 @@ export fn infer_partial_target_expr(arg: Expr, struct_sets: Array[(String, Array
   match dtd_ascribed_type(arg) {
     Some(ascribed) => Some(ascribed),
     None => match arg {
-      EInt(_) => Some(TyName("Int")),
-      EBool(_) => Some(TyName("Bool")),
-      EString(_, _) => Some(TyName("String")),
-      EFloat(_) => Some(TyName("Float64")),
+      EInt(_) => Some(TyName(declared_row_name("Int"))),
+      EBool(_) => Some(TyName(declared_row_name("Bool"))),
+      EString(_, _) => Some(TyName(declared_row_name("String"))),
+      EFloat(_) => Some(TyName(declared_row_name("Float64"))),
       EArray(items) => if Array::length(items) == 0 {
         None
       } else {
@@ -306,7 +307,10 @@ export fn infer_partial_target_expr(arg: Expr, struct_sets: Array[(String, Array
             Some(key) => impl_target_from_key(key),
             None => match read_element_target(name = name, args = args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
               Some(target) => Some(target),
-              None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+              None => match builtin_scalar_result(name = name, vars = var_types, returns = fn_returns) {
+                Some(target) => Some(target),
+                None => infer_arg_witness_type(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+              }
             }
           }
         }
@@ -693,7 +697,7 @@ export fn formal_positions_read(part: TypeExpr, actual: TypeExpr, formal: String
 /// read by.
 export fn value_part_type(value: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   match value {
-    EUnit => Some(TyName("Unit")),
+    EUnit => Some(TyName(declared_row_name("Unit"))),
     EIdent(name, _) => match recorded_held_type(name = name, var_types = var_types) {
       Some(t) => Some(t),
       None => if name == "None" || name == "Option::None" {
@@ -780,11 +784,11 @@ fn read_part_type(value: Expr, struct_sets: Array[(String, Array[String])], var_
 fn held_type(value: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   match value {
     EIdent(name, _) => recorded_held_type(name = name, var_types = var_types),
-    EUnaryOp("!", _) => Some(TyName("Bool")),
+    EUnaryOp("!", _) => Some(TyName(declared_row_name("Bool"))),
     EUnaryOp(_, operand) => value_part_type(value = operand, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
     EBinOp(op, left, right, _) => if op == "+" || op == "-" || op == "*" || op == "/" {
       match join_values(first = value_part_type(value = left, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), second = value_part_type(value = right, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)) {
-        Some(TyName(name)) => if is_scalar_type_name(name) {
+        Some(TyName(name)) => if is_scalar_type_name(declared_type_name(name)) {
           Some(TyName(name))
         } else {
           None
@@ -861,7 +865,7 @@ fn builtin_result_type(name: String, args: Array[Expr], struct_sets: Array[(Stri
   } else {
     match lookup_registry_builtin(name) {
       Some(CtFn(params, result, _)) => match canonical_trait_arg_type_expr(result) {
-        Some(t) => Some(t),
+        Some(t) => Some(mark_declared_names(t)),
         None => {
           let mut same = -1
           for i, param in params {
@@ -1613,11 +1617,11 @@ fn builtin_scalar_result(name: String, vars: Array[(String, String)], returns: A
   if constructor_binding_is_masked(var_types = vars, name = name) || fn_exists(fn_returns = returns, fname = name) {
     None
   } else if builtin_returns_int(name) {
-    Some(TyName("Int"))
+    Some(TyName(declared_row_name("Int")))
   } else if builtin_returns_bool(name) {
-    Some(TyName("Bool"))
+    Some(TyName(declared_row_name("Bool")))
   } else if builtin_returns_string(name) {
-    Some(TyName("String"))
+    Some(TyName(declared_row_name("String")))
   } else {
     None
   }

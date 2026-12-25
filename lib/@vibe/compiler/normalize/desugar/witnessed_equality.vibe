@@ -197,6 +197,20 @@ fn is_unread_result(e: Expr, struct_sets: Array[(String, Array[String])], var_ty
   }
 }
 
+/// The type of an operand that names no type parameter and is known whole:
+/// `Int` for `pick(1)` with `fn pick[A](a: A) -> A`. The checker files no row
+/// for a `==` on scalars, so the arguments of the call have to tell it.
+fn concrete_operand_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match value_part_type(value = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => if Array::length(formals_in_type(t)) == 0 && !has_missing_arguments(t) && !ty_contains_eq_unknown(t) {
+      Some(t)
+    } else {
+      None
+    },
+    None => None
+  }
+}
+
 fn throw_shadowed_operand(_ f: String) -> Unit with Exception {
   throw("rename the nested type parameter `" + f + "`, or pass the comparison in as a parameter: the `Eq` witness of this operand cannot be identified across binders with the same name, so `==` cannot compare by content")
 }
@@ -321,6 +335,14 @@ export fn dtd_eq_witnessed_compare(op: String, boff: Int, l: Expr, r: Expr, rl: 
         // The rungs below compare such a value with the raw `==` unless the
         // checker's row names its type.
         if String::length(dtd_typed_eq_key_for(boff)) == 0 && (unread(l) || unread(r)) {
+          for e in [l, r] {
+            match concrete_operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+              Some(t) => {
+                return Some(eq_for_typed(fty0 = t, lhs = rl, rhs = rr, known_types = dtd_eq_known_types))
+              },
+              None => ()
+            }
+          }
           for e in [l, r] {
             match held_operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
               Some(t) => for f in formals_in_type(t) {
