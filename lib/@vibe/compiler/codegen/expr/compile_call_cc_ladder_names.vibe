@@ -26,7 +26,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/compiler/codegen/common_analysis {
-  emit_i64_extend_i32_u, md_borrow_mask_of, md_builtin_borrow_mask, proj_root_ident
+  emit_i64_extend_i32_u, md_borrow_mask_of, md_builtin_borrow_mask, md_consume_count_b, proj_root_ident
 }
 
 import @vibe/compiler/perceus {
@@ -556,9 +556,11 @@ fn cc_retain_bound_view_tails(e: Expr, outer: Int, env: Array[(String, TailBinde
     EHandle(body, arms) => EHandle(cc_retain_bound_view_tails(e = body, outer = outer, env = env, local_names = local_names, ctx = ctx), cc_retain_bound_view_arms(arms = arms, outer = outer, env = env, local_names = local_names, ctx = ctx)),
     ELet(n, v, b, off) => {
       let binder = cc_let_tail_binder(v = v, env = env, local_names = local_names, ctx = ctx)
-      // The plan releases a name of a branch as an owner, and a branch may mix
-      // a view with a fresh value: retain the views where the name is bound.
-      let (value, held) = if is_branch_expr(v) || binder is TailOwner {
+      // Retain the views where the name is bound, if the name can own them: a
+      // branch may mix a view with a fresh value, which needs no retain. The
+      // plan gives the name of a branch its own references, but not the name
+      // of a block that ends in one, which can only move into the result.
+      let (value, held) = if is_branch_expr(v) || binder is TailOwner || (rs_has_tail(v) && cc_tail_moves_once(e = b, n = n, ctx = ctx)) {
         (cc_retain_let_value_tails(v = v, env = env, local_names = local_names, ctx = ctx), TailOwner)
       } else {
         (v, binder)
@@ -621,6 +623,23 @@ fn cc_retain_let_value_tails(v: Expr, env: Array[(String, TailBinder)], local_na
   }
 }
 
+/// Is `n` the result of `e` on every path, and does nothing in `e` take
+/// another reference to it?
+fn cc_tail_moves_once(e: Expr, n: String, ctx: CompileCtx) -> Bool {
+  let mut ok = md_consume_count_b(e = e, name = n, bfns = ctx.borrow_param_user, bmasks = ctx.borrow_param_mask) <= 1
+  for lf in cc_rs_leaves(e = e, shadow = array_empty()) {
+    match lf.0 {
+      EIdent(m, _) => if m != n || array_contains_str(arr = lf.1, s = n) {
+        ok = false
+      } else {
+        ()
+      },
+      _ => ok = false
+    }
+  }
+  ok
+}
+
 fn is_branch_expr(_ e: Expr) -> Bool {
   match e {
     EIf(_, _, _) => true,
@@ -678,7 +697,7 @@ fn cc_tail_projects_view(_ binder: TailBinder) -> Bool {
 
 /// Does `let n = v` leave `n` without a reference of its own? The plan
 /// (`pe_let_value_is_view`) says so for a borrow-returning call, for another
-/// name of a view, and for a block that ends in one or in a branch over views.
+/// name of a view, and for a block that ends in one, or in a branch with one.
 /// A name in `heap_binding_names` owns its value, and an alias of
 /// it is retained.
 fn cc_let_tail_binder(v: Expr, env: Array[(String, TailBinder)], local_names: Array[String], ctx: CompileCtx) -> TailBinder {
@@ -708,9 +727,9 @@ fn cc_let_spine_binder(v: Expr, outer: Int, env: Array[(String, TailBinder)], lo
     ESeq(_, b) => cc_let_spine_binder(v = b, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView,
     EAssign(_, _, b, _) => cc_let_spine_binder(v = b, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView,
     EAssignOp(_, _, _, b, _) => cc_let_spine_binder(v = b, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView,
-    EIf(_, t, f) => cc_let_spine_binder(v = t, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView && cc_let_spine_binder(v = f, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView,
+    EIf(_, t, f) => cc_let_spine_binder(v = t, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView || cc_let_spine_binder(v = f, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView,
     EMatch(_, arms) => cc_let_tail_arms_view(arms = arms, outer = outer, env = env, local_names = local_names, ctx = ctx),
-    EHandle(body, arms) => cc_let_spine_binder(v = body, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView && cc_let_tail_arms_view(arms = arms, outer = outer, env = env, local_names = local_names, ctx = ctx),
+    EHandle(body, arms) => cc_let_spine_binder(v = body, outer = outer, env = env, local_names = local_names, ctx = ctx) is TailView || cc_let_tail_arms_view(arms = arms, outer = outer, env = env, local_names = local_names, ctx = ctx),
     EDot(_, _, _, _) => cc_is_borrowed_projection(e = v, ctx = ctx) && {
       let at = cc_tail_binder_at(env = env, n = proj_root_ident(v))
       at < outer || cc_tail_projects_view(Array::get(env, at = at).1)
@@ -724,7 +743,7 @@ fn cc_let_spine_binder(v: Expr, outer: Int, env: Array[(String, TailBinder)], lo
   }
 }
 
-/// Does every arm of a `match` / `handle` bound by a `let` end in a view?
+/// Does an arm of a `match` / `handle` bound by a `let` end in a view?
 fn cc_let_tail_arms_view(arms: Array[(Pat, Expr)], outer: Int, env: Array[(String, TailBinder)], local_names: Array[String], ctx: CompileCtx) -> Bool {
   for arm in arms {
     let binds = array_empty()
@@ -733,11 +752,11 @@ fn cc_let_tail_arms_view(arms: Array[(Pat, Expr)], outer: Int, env: Array[(Strin
     for b in binds {
       inner = cc_tail_env_with(env = inner, n = b, binder = TailPattern)
     }
-    if cc_let_spine_binder(v = arm.1, outer = outer, env = inner, local_names = local_names, ctx = ctx) is TailOwner {
-      return false
+    if cc_let_spine_binder(v = arm.1, outer = outer, env = inner, local_names = local_names, ctx = ctx) is TailView {
+      return true
     }
   }
-  true
+  false
 }
 
 /// The leaf test of `cc_iter_tails_owned` for a leaf no binder on the path
