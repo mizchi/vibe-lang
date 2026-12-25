@@ -1352,6 +1352,77 @@ fn import_kind_article(_ label: String) -> String {
   }
 }
 
+/// The name `item` gives what it imports when that is not its own: `Die` for
+/// `Dice as Die`. A namespaced import (`as d only { Dice }`) stores `d.Dice`,
+/// which renames nothing.
+fn import_item_new_name(_ item: ImportItem) -> Option[String] {
+  match item.alias {
+    Some(alias) => {
+      let dot = String::index_of(alias, needle = ".")
+      let local = if dot < 0 {
+        alias
+      } else {
+        String::substring(alias, start = dot + 1, end = String::length(alias))
+      }
+      if local == item.name {
+        None
+      } else {
+        Some(local)
+      }
+    },
+    None => None
+  }
+}
+
+/// Whether `name` is an effect of the providing module and nothing else. An
+/// item without a kind keyword may name another declaration as well
+/// (`struct State` beside `effect State`): a new name is then that
+/// declaration's, and the effect does not get it
+/// (`engine_dependency_typedef_projection`).
+fn import_name_is_only_effect(name: String, dep_env: TypeEnv) -> Bool {
+  let defs = env_type_defs(dep_env)
+  let mut effect_found = false
+  let mut other_found = trait_defined(env = dep_env, name = name) || env_lookup_flat(bindings = env_flat_bindings(dep_env), name = name) != None
+  let mut at = typedef_index_of_from(defs = defs, name = name, from = 0)
+  while at >= 0 && !other_found {
+    match Array::get(defs, at = at) {
+      TDEffect(_, _, _, _, _) => {
+        effect_found = true
+      },
+      _ => {
+        other_found = true
+      }
+    }
+    at = typedef_index_of_from(defs = defs, name = name, from = at + 1)
+  }
+  effect_found && !other_found
+}
+
+/// #4327: an effect imported or re-exported under another name is refused.
+/// Rows, handler arms and the lowered program know an effect by its own name:
+/// `perform Die::Roll(..)` was lowered as `Dice::Roll` beside a handler that
+/// still said `Die::Roll`, and the program stopped at run time. The name could
+/// not keep two effects apart either, since the program tells them apart by the
+/// name they were declared with. `(from '<path>')` is what
+/// `engine_locate_import_alias_msg` anchors on.
+fn import_item_effect_alias_error(item: ImportItem, dep_env: TypeEnv, builtin_authority: Bool, path: String) -> Option[String] {
+  match import_item_new_name(item) {
+    None => None,
+    Some(local) => {
+      let renames_effect = match item.kind {
+        Some(ImportEffect) => imported_decl_kind(item = item, expected = ImportEffect, initial_env = dep_env, builtin_authority = builtin_authority) == Some("effect"),
+        Some(_) => false,
+        None => import_name_is_only_effect(name = item.name, dep_env = dep_env)
+      }
+      if renames_effect {
+        Some("drop `as \{local}` after the effect `\{item.name}` (from '\{path}') and use the name `\{item.name}`: rows and handlers know an effect by its own name, so an import or a re-export cannot rename it")
+      } else {
+        None
+      }
+    }
+  }
+}
+
 fn check_import_item_kinds(items: Array[ImportItem], initial_env: TypeEnv, builtin_authority: Bool, path: String, errors: Array[String], contract_reexport: Bool) -> Unit {
   let mut i = 0
   while i < Array::length(items) {
@@ -1388,9 +1459,17 @@ fn check_import_item_kinds(items: Array[ImportItem], initial_env: TypeEnv, built
   }
 }
 
+/// The errors of `items` against the environment of the module that provides
+/// them.
 export fn import_item_kind_errors(items: Array[ImportItem], initial_env: TypeEnv, builtin_authority: Bool, path: String, contract_reexport: Bool) -> Array[String] {
   let errors = array_empty()
   check_import_item_kinds(items = items, initial_env = initial_env, builtin_authority = builtin_authority, path = path, errors = errors, contract_reexport = contract_reexport)
+  for item in items {
+    match import_item_effect_alias_error(item = item, dep_env = initial_env, builtin_authority = builtin_authority, path = path) {
+      Some(message) => Array::push(errors, value = message),
+      None => ()
+    }
+  }
   errors
 }
 
@@ -1422,7 +1501,7 @@ fn imported_item_is_value(item: ImportItem, initial_env: TypeEnv, builtin_author
 /// function, and only the providing module's environment says which, so it is
 /// judged here. A type under a builtin's name stays legal (`Record as
 /// Future`, `struct Box as StringMap`). `(from '<path>')` is what
-/// `engine_locate_import_alias_namespace_msg` anchors on.
+/// `engine_locate_import_alias_msg` anchors on.
 export fn import_item_namespace_alias_errors(items: Array[ImportItem], initial_env: TypeEnv, builtin_authority: Bool, path: String) -> Array[String] {
   let errors = array_empty()
   let mut i = 0

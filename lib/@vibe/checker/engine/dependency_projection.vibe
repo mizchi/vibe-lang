@@ -249,8 +249,11 @@ fn engine_dependency_typedef_projection(view: DependencyInterfaceView, names: Ar
     // added it already, directly (`S, S as T`) or as another definition's
     // closure (`Alias as CA, S as T` with `type Alias = S`); the alias `T`
     // then got no definition and was an unknown type.
+    // #4327: the definition a new name is given to is never an effect. An item
+    // that can only mean the effect is refused (`import_item_kind_errors`);
+    // beside another declaration of the name, the new name is that one's.
     let source_def = if contains_str(arr = selectable, target = name) {
-      engine_typedef_projection_find(defs = selected, name = name)
+      engine_typedef_projection_find_renamable(defs = selected, name = name)
     } else {
       None
     }
@@ -303,11 +306,18 @@ fn engine_dependency_typedef_projection(view: DependencyInterfaceView, names: Ar
   }
   selected
 }
-fn engine_typedef_projection_find(defs: Array[TypeDef], name: String) -> Option[TypeDef] {
+/// The first definition named `name` that an import can give another name: any
+/// but an effect.
+fn engine_typedef_projection_find_renamable(defs: Array[TypeDef], name: String) -> Option[TypeDef] {
   let mut found = None
   for def in defs {
     if (found is None) && engine_typedef_projection_name(def) == name {
-      found = Some(def)
+      match def {
+        TDEffect(_, _, _, _, _) => (),
+        _ => {
+          found = Some(def)
+        }
+      }
     } else {
       ()
     }

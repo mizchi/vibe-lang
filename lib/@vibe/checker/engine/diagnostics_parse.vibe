@@ -571,10 +571,13 @@ fn engine_location_shape_at(msg: String, start: Int) -> Bool {
 fn engine_import_path_char(_ c: Int) -> Bool {
   engine_loc_ident_char(c) || c == '/' || c == '.' || c == '@' || c == '-'
 }
+/// The end of an import statement whose path ends at `from`: past the `}` of
+/// its item list, which opens on the path's line (`import p {`, or
+/// `import p as m only {`), else the end of that line.
 fn engine_import_stmt_end(source: String, from: Int) -> Int {
   let slen = String::length(source)
   let mut i = from
-  while i < slen && (String::char_code_at(source, at = i) == ' ' || String::char_code_at(source, at = i) == '\t') {
+  while i < slen && String::char_code_at(source, at = i) != '{' && String::char_code_at(source, at = i) != '\n' {
     i = i + 1
   }
   if i < slen && String::char_code_at(source, at = i) == '{' {
@@ -588,19 +591,16 @@ fn engine_import_stmt_end(source: String, from: Int) -> Int {
       slen
     }
   } else {
-    let mut j = from
-    while j < slen && String::char_code_at(source, at = j) != '\n' {
-      j = j + 1
-    }
-    j
+    i
   }
 }
 /// Name offsets of `kw path` statements that are not inside a comment or a
 /// string. Zero or several means the diagnostic stays unlocated: a comment
 /// that quotes the import, a longer path that only starts with this one, and
 /// an import plus a re-export of the same path are all confident wrong
-/// columns if the first hit wins.
-fn engine_import_kind_name_offs(source: String, kw: String, path: String, sym: String) -> Array[Int] {
+/// columns if the first hit wins. With `alias`, the name is the one the
+/// statement renames to it (`sym as alias`); "" takes the first `sym`.
+fn engine_import_kind_name_offs(source: String, kw: String, path: String, sym: String, alias: String) -> Array[Int] {
   let out: Array[Int] = []
   let slen = String::length(source)
   let klen = String::length(kw)
@@ -640,7 +640,11 @@ fn engine_import_kind_name_offs(source: String, kw: String, path: String, sym: S
       let path_end = path_at + plen
       if path_at + plen <= slen && String::substring(source, start = path_at, end = path_end) == path && (path_end >= slen || !engine_import_path_char(String::char_code_at(source, at = path_end))) {
         let stmt_end = engine_import_stmt_end(source = source, from = path_end)
-        let off = engine_index_word_after(source = source, sym = sym, from = path_end)
+        let off = if alias == "" {
+          engine_index_word_after(source = source, sym = sym, from = path_end)
+        } else {
+          engine_renamed_item_off(source = source, sym = sym, alias = alias, from = path_end)
+        }
         if off >= 0 && off < stmt_end {
           Array::push(out, value = off)
         } else {
@@ -670,8 +674,8 @@ fn engine_locate_import_kind_msg(source: String, msg: String) -> String {
     if sym == "" || path == "" {
       msg
     } else {
-      let imported = engine_import_kind_name_offs(source = source, kw = "import", path = path, sym = sym)
-      let exported = engine_import_kind_name_offs(source = source, kw = "export", path = path, sym = sym)
+      let imported = engine_import_kind_name_offs(source = source, kw = "import", path = path, sym = sym, alias = "")
+      let exported = engine_import_kind_name_offs(source = source, kw = "export", path = path, sym = sym, alias = "")
       let mut offs = imported
       let mut ei = 0
       while ei < Array::length(exported) {
@@ -686,41 +690,41 @@ fn engine_locate_import_kind_msg(source: String, msg: String) -> String {
     }
   }
 }
-/// `choose another name than `Alias` for this import of `Name` (from 'path')`:
-/// the span from `Name` through its `Alias` inside the one `import` /
-/// `export` of that path. The name is found as `engine_locate_import_kind_msg`
-/// finds it, so a comment, a longer path or two statements naming it leave the
-/// message unlocated.
-export fn engine_locate_import_alias_namespace_msg(source: String, msg: String) -> String {
-  let marker = "choose another name than `"
-  if !String::starts_with(msg, prefix = marker) {
+/// The two refusals of an import's `as`:
+///
+/// - `choose another name than `Alias` for this import of `Name` (from 'path')`
+/// - `drop `as Alias` after the effect `Name` (from 'path')`
+///
+/// The position is the span from `Name` through its `Alias` inside the one
+/// `import` / `export` of that path that renames it. Two such statements leave
+/// the message unlocated.
+export fn engine_locate_import_alias_msg(source: String, msg: String) -> String {
+  let namespace_marker = "choose another name than `"
+  let effect_marker = "drop `as "
+  let (alias, sym) = if String::starts_with(msg, prefix = namespace_marker) {
+    (engine_extract_until_code(msg = msg, marker = namespace_marker, end_code = 96), engine_extract_until_code(msg = msg, marker = " for this import of `", end_code = 96))
+  } else if String::starts_with(msg, prefix = effect_marker) {
+    (engine_extract_until_code(msg = msg, marker = effect_marker, end_code = 96), engine_extract_until_code(msg = msg, marker = " after the effect `", end_code = 96))
+  } else {
+    ("", "")
+  }
+  let path = engine_extract_quoted_after(msg = msg, marker = " (from '")
+  if alias == "" || sym == "" || path == "" {
     msg
   } else {
-    let alias = engine_extract_until_code(msg = msg, marker = marker, end_code = 96)
-    let sym = engine_extract_until_code(msg = msg, marker = " for this import of `", end_code = 96)
-    let path = engine_extract_quoted_after(msg = msg, marker = " (from '")
-    if alias == "" || sym == "" || path == "" {
+    let offs = engine_import_kind_name_offs(source = source, kw = "import", path = path, sym = sym, alias = alias)
+    let exported = engine_import_kind_name_offs(source = source, kw = "export", path = path, sym = sym, alias = alias)
+    let mut ei = 0
+    while ei < Array::length(exported) {
+      Array::push(offs, value = Array::get(exported, at = ei))
+      ei = ei + 1
+    }
+    if Array::length(offs) != 1 {
       msg
     } else {
-      let offs = engine_import_kind_name_offs(source = source, kw = "import", path = path, sym = sym)
-      let exported = engine_import_kind_name_offs(source = source, kw = "export", path = path, sym = sym)
-      let mut ei = 0
-      while ei < Array::length(exported) {
-        Array::push(offs, value = Array::get(exported, at = ei))
-        ei = ei + 1
-      }
-      if Array::length(offs) != 1 {
-        msg
-      } else {
-        let start = Array::get(offs, at = 0)
-        let alias_at = engine_index_word_after(source = source, sym = alias, from = start + String::length(sym))
-        let stop = if alias_at < 0 {
-          start + String::length(sym)
-        } else {
-          alias_at + String::length(alias)
-        }
-        String::concat(engine_offset_line_col_range_prefix(source = source, start = start, endo = stop), msg)
-      }
+      let start = Array::get(offs, at = 0)
+      let stop = engine_renamed_item_end(source = source, sym = sym, alias = alias, off = start)
+      String::concat(engine_offset_line_col_range_prefix(source = source, start = start, endo = stop), msg)
     }
   }
 }
@@ -741,6 +745,45 @@ fn engine_extract_until_code(msg: String, marker: String, end_code: Int) -> Stri
       String::substring(msg, start = start, end = i)
     }
   }
+}
+fn engine_skip_ws(source: String, from: Int) -> Int {
+  let is_ws = (c: Int) -> c == ' ' || c == '\t' || c == '\n' || c == '\r'
+  let mut i = from
+  while i < String::length(source) && is_ws(String::char_code_at(source, at = i)) {
+    i = i + 1
+  }
+  i
+}
+/// The offset just past `alias` where the word at `off`, `sym`, is followed by
+/// `as alias`; -1 where it is not.
+fn engine_renamed_item_end(source: String, sym: String, alias: String, off: Int) -> Int {
+  let as_at = engine_skip_ws(source = source, from = off + String::length(sym))
+  let alias_at = engine_skip_ws(source = source, from = as_at + 2)
+  if engine_loc_word_at(source = source, off = as_at, name = "as") && engine_loc_word_at(source = source, off = alias_at, name = alias) {
+    alias_at + String::length(alias)
+  } else {
+    -1
+  }
+}
+/// The first `sym as alias` at or after `from` that no line comment holds, or
+/// -1.
+fn engine_renamed_item_off(source: String, sym: String, alias: String, from: Int) -> Int {
+  let mut off = engine_index_word_after(source = source, sym = sym, from = from)
+  while off >= 0 && (engine_renamed_item_end(source = source, sym = sym, alias = alias, off = off) < 0 || engine_in_line_comment(source = source, off = off, from = from)) {
+    off = engine_index_word_after(source = source, sym = sym, from = off + 1)
+  }
+  off
+}
+/// Whether `//` precedes `off` on its line, looking no further back than
+/// `from`.
+fn engine_in_line_comment(source: String, off: Int, from: Int) -> Bool {
+  let mut i = off - 1
+  let mut found = false
+  while i > from && !found && String::char_code_at(source, at = i) != '\n' {
+    found = String::char_code_at(source, at = i) == '/' && String::char_code_at(source, at = i - 1) == '/'
+    i = i - 1
+  }
+  found
 }
 fn engine_index_word_after(source: String, sym: String, from: Int) -> Int {
   let mut off = engine_index_of_after(source = source, sym = sym, from = from)
