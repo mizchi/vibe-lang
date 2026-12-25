@@ -135,6 +135,10 @@ import ./checker_handler_payload_patterns.vibe {
   reject_handler_arm_payload_patterns
 }
 
+import ./checker_effect_in_reach.vibe {
+  effect_defs_for_operation, undeclared_effect_operation_hint
+}
+
 import ./checker_handle_closure_escape.vibe {
   refuse_handle_bound_escape
 }
@@ -1545,10 +1549,9 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
       // #813: validate handler arms against DECLARED effects (TDEffect).
       // Previously arms were never checked at all: a typo'd op name silently
       // handled a different op, payload binds carried garbage types, and
-      // `resume("oops")` into an Int-returning op compiled. Scope is limited
-      // to declared effects — arms for builtin/imported effects (Error etc.)
-      // keep the pre-#813 behavior (unchecked) so the compiler's ~4k
-      // `with Exception` arms are untouched.
+      // `resume("oops")` into an Int-returning op compiled. The effect may be
+      // one this file does not import, or a standard one (#4306); `Exception`
+      // has its own branch below.
       let mut hs1 = hs
       let mut hc1 = hc
       // #954 (Codex P1): when the body's type is unknown (e.g. a bare
@@ -1566,9 +1569,14 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
         // A split or-pattern arm carries its group stamp around the body.
         let (hpat, hbody_stamped) = Array::get(harms, at = hai)
         let (hgroup, hbody) = handler_or_arm_stamp(hbody_stamped)
+        // #4306: the declaration may be one this file does not import.
+        let hdefs = match hpat {
+          PCtor(hop, _) => effect_defs_for_operation(defs = defs, env = env, qname = hop),
+          _ => defs
+        }
         // The body's substitution gives the actual payload type. Diagnose
         // the pattern before names it failed to bind are read by the arm.
-        reject_handler_arm_payload_patterns(arm_pat = hpat, arm_body = hbody, handle_body = body, env = henv_shared, defs = defs, s = hs1, siblings = harms, errors = errors)
+        reject_handler_arm_payload_patterns(arm_pat = hpat, arm_body = hbody, handle_body = body, env = henv_shared, defs = hdefs, s = hs1, siblings = harms, errors = errors)
         // A handler arm binds its payloads in order, so `E::Op(x, x)` used
         // to let the second payload shadow the first: refused as the `match`
         // arm's `(x, x)` is.
@@ -1584,12 +1592,12 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
         match hpat {
           PCtor(hqname, hbinds) => {
             let hci = String::index_of(hqname, needle = "::")
-            if hci > 0 && effect_is_declared(defs = defs, eff = String::substring(hqname, start = 0, end = hci)) {
-              match effect_op_sig(defs = defs, qname = hqname) {
+            if hci > 0 && effect_is_declared(defs = hdefs, eff = String::substring(hqname, start = 0, end = hci)) {
+              match effect_op_sig(defs = hdefs, qname = hqname) {
                 Some(hsig) => {
                   let (hparams_decl, hret_decl) = hsig
                   let heff_name = String::substring(hqname, start = 0, end = hci)
-                  let hetps = effect_tparams(defs = defs, eff = heff_name)
+                  let hetps = effect_tparams(defs = hdefs, eff = heff_name)
                   let (hparams, hret) = if Array::length(hetps) > 0 {
                     let (htargs, hnc) = effect_instantiate(env = henv_shared, eff = heff_name, etps = hetps, c = hc1)
                     hc1 = hnc
@@ -1770,7 +1778,7 @@ fn check_expr_capture_impl(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Su
                   hs1 = hrv_s
                   hc1 = hrv_c
                 },
-                None => Array::push(errors, value = String::concat("handler arm `", String::concat(String::substring(hqname, start = hci + 2, end = String::length(hqname)), String::concat("` is not an operation of effect ", String::substring(hqname, start = 0, end = hci)))))
+                None => Array::push(errors, value = String::concat("handler arm `", String::concat(String::substring(hqname, start = hci + 2, end = String::length(hqname)), String::concat("` is not an operation of effect ", String::substring(hqname, start = 0, end = hci) + undeclared_effect_operation_hint(defs = defs, eff = String::substring(hqname, start = 0, end = hci), op = String::substring(hqname, start = hci + 2, end = String::length(hqname)))))))
               }
             } else if hci > 0 && is_exception_effect_name(String::substring(hqname, start = 0, end = hci)) {
               // #640 Stage 1: Error arms stay OUT of the #813 arm validation

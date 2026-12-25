@@ -70,6 +70,7 @@ import @vibe/compiler/core {
   has_standard_host_provider,
   impl_param_add32_marker,
   is_exception_effect_name,
+  is_exception_throw_operation,
   is_singleton_resource_kind,
   lookup_registry_builtin,
   predeclared_resources,
@@ -90,6 +91,10 @@ import @vibe/compiler/core {
 
 import @vibe/compiler/checker/type_relations {
   check_assignable_set_type_defs
+}
+
+import ./checker_effect_in_reach.vibe {
+  standard_operations_in_reach
 }
 
 import ./checker_eq_function_operand.vibe {
@@ -1979,8 +1984,10 @@ fn row_names_reserved_mut(_ row: String) -> Bool {
 /// typo (`with Excepton`) became a new effect instead of a diagnostic. The
 /// same for `E::op` where `E` is declared and has no operation `op`, or `E` is
 /// a builtin provider with no such builtin. Checked on top-level declarations'
-/// rows (their own and their function-typed parameters') and on handler arms.
-fn collect_unknown_effect_label_errors(stmts: Array[Stmt], env_sigs: (Array[String], Array[Array[String]], Array[Array[Array[String]]]), es_names: Array[String], ed_names: Array[String], ed_ops: Array[Array[String]], errors: Array[String]) -> Unit {
+/// rows (their own and their function-typed parameters'), and on handler arms
+/// and `perform` in every body (#4306), where `ops_in_reach` names operations
+/// of the standard effects that no builtin answers.
+fn collect_unknown_effect_label_errors(stmts: Array[Stmt], ops_in_reach: Array[String], env_sigs: (Array[String], Array[Array[String]], Array[Array[Array[String]]]), es_names: Array[String], ed_names: Array[String], ed_ops: Array[Array[String]], errors: Array[String]) -> Unit {
   let local_names = array_empty()
   let type_names = array_empty()
   let mut ln = 0
@@ -2002,6 +2009,10 @@ fn collect_unknown_effect_label_errors(stmts: Array[Stmt], env_sigs: (Array[Stri
     ln = ln + 1
   }
   let env_labels = env_row_labels_from(sigs = env_sigs, local_names = local_names)
+  let op_labels = Array::slice(env_labels, start = 0, end = Array::length(env_labels))
+  for o in ops_in_reach {
+    Array::push(op_labels, value = o)
+  }
   let mut reported = false
   let mut di = 0
   while di < Array::length(stmts) && !reported {
@@ -2181,7 +2192,7 @@ fn collect_unknown_effect_label_errors(stmts: Array[Stmt], env_sigs: (Array[Stri
           ri = ri + 1
         }
         if !reported {
-          let arm_msg = unknown_effect_arm_in_expr(expr = body, es_names = es_names, ed_names = ed_names, ed_ops = ed_ops, env_labels = env_labels, type_names = type_names)
+          let arm_msg = unknown_effect_use_in_expr(expr = body, es_names = es_names, ed_names = ed_names, ed_ops = ed_ops, env_labels = op_labels, type_names = type_names)
           if String::length(arm_msg) > 0 {
             reported = true
             Array::push(errors, value = String::concat(arm_msg, String::concat(" [@fn=", String::concat(name, "]"))))
@@ -2192,10 +2203,8 @@ fn collect_unknown_effect_label_errors(stmts: Array[Stmt], env_sigs: (Array[Stri
     }
     i = i + 1
   }
-  // #3045: a closure inside a `test`, a `bench` or a top-level expression
-  // carries a row like one inside a binding (Codex on #3061). Only the
-  // reserved label is reported from these bodies; other unknown labels there
-  // keep their existing handling.
+  // #3045, #4306: a `test`, a `bench` or a top-level expression holds
+  // closures, handlers and performs like a binding does (Codex on #3061).
   let mut bi = 0
   while bi < Array::length(stmts) && !reported {
     let (owner, bbody) = match Array::get(stmts, at = bi) {
@@ -2206,8 +2215,8 @@ fn collect_unknown_effect_label_errors(stmts: Array[Stmt], env_sigs: (Array[Stri
     }
     match bbody {
       Some(b) => {
-        let bmsg = unknown_effect_arm_in_expr(expr = b, es_names = es_names, ed_names = ed_names, ed_ops = ed_ops, env_labels = env_labels, type_names = type_names)
-        if String::starts_with(bmsg, prefix = reserved_mut_row_message) {
+        let bmsg = unknown_effect_use_in_expr(expr = b, es_names = es_names, ed_names = ed_names, ed_ops = ed_ops, env_labels = op_labels, type_names = type_names)
+        if String::length(bmsg) > 0 {
           reported = true
           Array::push(errors, value = String::concat(bmsg, String::concat(" [@fn=", String::concat(owner, "]"))))
         }
@@ -2365,10 +2374,8 @@ fn uel_head(_ raw: String) -> String {
 fn uel_head_known(head: String, es_names: Array[String], ed_names: Array[String], env_labels: Array[String]) -> Bool {
   if uel_contains(xs = ed_names, x = head) || uel_contains(xs = es_names, x = head) {
     true
-  } else if has_standard_effect_policy(head) || head == "AsyncIter" || head == "Random" {
-    // #1963: `Async`, `Exception` and `Error` are standard policy labels, so
-    // the owner above already answers for them; only the two heads with no
-    // standard policy are named here.
+  } else if has_standard_effect_policy(head) {
+    // #1963: `Async`, `Exception` and `Error` included.
     true
   } else {
     let mut i = 0
@@ -2561,8 +2568,9 @@ fn unknown_effect_label_message(label: String, es_names: Array[String], ed_names
   }
 }
 
-/// The first handler arm (`E::Op(..) => ..`) under `expr` whose effect is unknown.
-fn unknown_effect_arm_in_expr(expr: Expr, es_names: Array[String], ed_names: Array[String], ed_ops: Array[Array[String]], env_labels: Array[String], type_names: Array[String]) -> String {
+/// The first handler arm (`E::Op(..) => ..`) or `perform E::Op(..)` under
+/// `expr` whose effect is unknown.
+fn unknown_effect_use_in_expr(expr: Expr, es_names: Array[String], ed_names: Array[String], ed_ops: Array[Array[String]], env_labels: Array[String], type_names: Array[String]) -> String {
   let stack = [expr]
   let mut out = ""
   while Array::length(stack) > 0 && String::length(out) == 0 {
@@ -2583,6 +2591,19 @@ fn unknown_effect_arm_in_expr(expr: Expr, es_names: Array[String], ed_names: Arr
             _ => ()
           }
           ai = ai + 1
+        }
+      },
+      ECall(EIdent(kw, _), pargs, _, _) => if (kw == "perform" || kw == "perform?") && Array::length(pargs) == 1 {
+        let op = match Array::get(pargs, at = 0) {
+          ECall(EIdent(q, _), _, _, _) => q,
+          EIdent(q, _) => q,
+          _ => ""
+        }
+        if String::index_of(op, needle = "::") > 0 && !is_exception_throw_operation(op) {
+          let msg = unknown_effect_label_message(label = op, es_names = es_names, ed_names = ed_names, ed_ops = ed_ops, env_labels = env_labels, type_names = type_names)
+          if String::length(msg) > 0 {
+            out = msg + " (in a `perform`)"
+          }
         }
       },
       // #3045: the reserved `Mut` label is refused on a closure's own row
@@ -2745,7 +2766,7 @@ export fn collect_async_effect_errors(stmts: Array[Stmt], env: TypeEnv, defs: Ar
       // One walk of the env's function rows serves both the label check and
       // the perform pass's two tables (env_fn_sigs).
       let env_sigs = env_fn_sigs(env)
-      collect_unknown_effect_label_errors(stmts = stmts, env_sigs = env_sigs, es_names = known_es, ed_names = known_ed, ed_ops = known_ed_ops, errors = frozen_errors)
+      collect_unknown_effect_label_errors(stmts = stmts, ops_in_reach = standard_operations_in_reach(env), env_sigs = env_sigs, es_names = known_es, ed_names = known_ed, ed_ops = known_ed_ops, errors = frozen_errors)
       let expanded_stmts = es_expand_stmts_effect_rows(stmts = stmts, es_names = perform_es_names, es_members_list = perform_es_members_list)
       let perform_errs = if Array::length(frozen_errors) == 0 {
         check_perform_effects_stmts_env_published_sigs(stmts = expanded_stmts, env = env, written_env_sigs = env_sigs, checked_error_row = checked_error_row)

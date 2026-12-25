@@ -13,7 +13,7 @@ import @vibe/compiler/syntax {
 }
 
 import @vibe/core {
-  array_empty, sorted_names_of
+  array_empty, sorted_names_of, struct MutSet
 }
 
 import ./identity.vibe {
@@ -1527,7 +1527,9 @@ export fn contract_facade_source(decls: Array[(String, String)], opaque_names: A
     }
     tdi = tdi + 1
   }
-  let allocated = array_empty()
+  // The names already given to a source, read once per unit and declaration.
+  let allocated = MutSet::new_string()
+  let mut allocated_count = 0
   // Contract-declared compiler builtins have no implementation sibling. Keep
   // their authority explicit in the generated plain-vibe facade.
   let builtin_exports = array_empty()
@@ -1546,7 +1548,8 @@ export fn contract_facade_source(decls: Array[(String, String)], opaque_names: A
     }
     if is_builtin_type {
       Array::push(builtin_exports, value = oname)
-      Array::push(allocated, value = "type \{oname}")
+      MutSet::add(allocated, x = "type \{oname}")
+      allocated_count = allocated_count + 1
     } else ()
     boi = boi + 1
   }
@@ -1556,11 +1559,13 @@ export fn contract_facade_source(decls: Array[(String, String)], opaque_names: A
     match lookup_registry_builtin(dname) {
       Some(_) => {
         Array::push(builtin_exports, value = dname)
-        Array::push(allocated, value = dname)
+        MutSet::add(allocated, x = dname)
+        allocated_count = allocated_count + 1
       },
       None => if dname == "Int::to_string" {
         Array::push(builtin_exports, value = dname)
-        Array::push(allocated, value = dname)
+        MutSet::add(allocated, x = dname)
+        allocated_count = allocated_count + 1
       } else ()
     }
     bdi = bdi + 1
@@ -1578,34 +1583,24 @@ export fn contract_facade_source(decls: Array[(String, String)], opaque_names: A
     // other impl declaration), so the facade must allocate it here too, or a
     // contract that relies on re-export throws "some declarations have no
     // implementation file" despite passing conformance.
-    let unit_reexported = collect_reexported_names(unit_stmts)
+    let unit_names = MutSet::new_string()
+    for rname in collect_reexported_names(unit_stmts) {
+      MutSet::add(unit_names, x = rname)
+    }
+    let unit_type_names = MutSet::new_string()
+    for unit_type in unit_types {
+      let (tname, _, _) = unit_type
+      MutSet::add(unit_type_names, x = tname)
+    }
     let names = array_empty()
     let mut oi = 0
     while oi < Array::length(opaque_names) {
       let (oname, _) = Array::get(opaque_names, at = oi)
-      // Built once per name: spelled inside the scan below, it allocated a
-      // fresh string per comparison, ~10 MB of the self-compile heap.
       let okey = "type \{oname}"
-      let mut otaken = false
-      let mut oai = 0
-      while oai < Array::length(allocated) {
-        if Array::get(allocated, at = oai) == okey {
-          otaken = true
-        } else ()
-        oai = oai + 1
-      }
-      if otaken {
+      if MutSet::has(allocated, x = okey) {
         ()
       } else {
-        let mut here = array_contains_string(xs = unit_reexported, target = oname)
-        let mut uti = 0
-        while uti < Array::length(unit_types) {
-          let (tname, _, _) = Array::get(unit_types, at = uti)
-          if tname == oname {
-            here = true
-          } else ()
-          uti = uti + 1
-        }
+        let here = MutSet::has(unit_names, x = oname) || MutSet::has(unit_type_names, x = oname)
         if here {
           // The contract owns the seal, including declarations it reaches
           // through one of its implementation units' re-exports.
@@ -1614,42 +1609,38 @@ export fn contract_facade_source(decls: Array[(String, String)], opaque_names: A
           } else {
             oname
           })
-          Array::push(allocated, value = okey)
+          MutSet::add(allocated, x = okey)
+          allocated_count = allocated_count + 1
         } else ()
       }
       oi = oi + 1
     }
+    // The top-level `let`s `collect_impl_fn_defs` lists, read in place: only
+    // the name and the export flag matter here, not the signature text that
+    // collector renders for every definition. Added after the opaque names
+    // above were asked, which a `let` does not implement.
+    // By index: a `for` over `unit_stmts` keeps a reference to the parsed unit.
+    let mut fi = 0
+    while fi < Array::length(unit_stmts) {
+      match Array::get(unit_stmts, at = fi) {
+        SLet(fexp, _, fname, _, _) => if fexp {
+          MutSet::add(unit_names, x = fname)
+        } else (),
+        _ => ()
+      }
+      fi = fi + 1
+    }
     let mut di = 0
     while di < Array::length(decls) {
       let (dname, _) = Array::get(decls, at = di)
-      let mut taken = false
-      let mut ai = 0
-      while ai < Array::length(allocated) {
-        if Array::get(allocated, at = ai) == dname {
-          taken = true
-        } else ()
-        ai = ai + 1
-      }
-      if taken {
+      if MutSet::has(allocated, x = dname) {
         ()
       } else {
-        let mut defined_here = array_contains_string(xs = unit_reexported, target = dname)
-        // The top-level `let`s `collect_impl_fn_defs` lists, read in place:
-        // only the name and the export flag matter here, not the signature
-        // text that collector renders for every definition.
-        let mut fi = 0
-        while fi < Array::length(unit_stmts) {
-          match Array::get(unit_stmts, at = fi) {
-            SLet(fexp, _, fname, _, _) => if fname == dname && fexp {
-              defined_here = true
-            } else (),
-            _ => ()
-          }
-          fi = fi + 1
-        }
+        let defined_here = MutSet::has(unit_names, x = dname)
         if defined_here {
           Array::push(names, value = dname)
-          Array::push(allocated, value = dname)
+          MutSet::add(allocated, x = dname)
+          allocated_count = allocated_count + 1
         } else ()
       }
       di = di + 1
@@ -1668,7 +1659,7 @@ export fn contract_facade_source(decls: Array[(String, String)], opaque_names: A
     }
     ui = ui + 1
   }
-  if Array::length(allocated) != Array::length(decls) + Array::length(opaque_names) {
+  if allocated_count != Array::length(decls) + Array::length(opaque_names) {
     throw("contract facade: some declarations have no implementation file (run check_contract first)")
   } else ()
   String::concat(String::join(lines, sep = "\n"), "\n")

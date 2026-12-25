@@ -1,0 +1,106 @@
+// #4318: a declaration this file repeats is the import's as long as the two
+// say the same, and a name an import does not use is this file's own.
+import ./dep.vibe {
+  Point, Point as Spot, answered, ask, both, effect Cast, effect Dice, load, tick, walk, woods
+}
+
+effect Move {
+  Step(Spot) -> Spot
+}
+
+test "the same operations, over an import alias" {
+  let got = handle {
+    walk()
+  } with { Move::Step(p) => resume(Spot::{ x: p.x + 1 }) }
+  inspect(got, "22")
+}
+
+effect Pair {
+  Right(String) -> String;
+  Left(Int) -> Int
+}
+
+test "the same operations in another order" {
+  let got = handle {
+    both()
+  } with { Pair::Left(n) => resume(n + 1); Pair::Right(s) => resume(s + "!") }
+  inspect(got, "2x!")
+}
+
+effect Ask[U] {
+  Get(U) -> U
+}
+
+test "the same operations over another parameter name" {
+  let got = handle {
+    ask()
+  } with { Ask::Get(n) => resume(n + 1) }
+  inspect(got, "3")
+}
+
+effect Fs {
+  ReadFile(String) -> String
+}
+
+test "some of the operations of a standard effect" {
+  let got = handle {
+    load()
+  } with { Fs::ReadFile(path) => resume(path + "!") }
+  inspect(got, "a!")
+}
+
+effect Dice {
+  Next(String) -> String
+}
+
+test "an effect that no import leaves to this file" {
+  let got = handle {
+    perform Dice::Next("a") + "\{answered()}"
+  } with { Dice::Next(s) => resume(s + "!") }
+  inspect(got, "a!20")
+}
+
+effect Cast {
+  Throw(String) -> Int
+}
+
+effect Hush {
+  Quiet() -> Int
+}
+
+test "an effect that only a replaced import names" {
+  let got = handle {
+    perform Cast::Throw("ab") + perform Hush::Quiet()
+  } with { Cast::Throw(s) => resume(String::length(s)); Hush::Quiet() => resume(5) }
+  inspect(got, "7")
+}
+
+struct Tick {
+  n: Int
+}
+
+test "a type named as an effect" {
+  let own = Tick::{ n: 2 }
+  let got = handle {
+    tick() + own.n
+  } with { Tick::Tock(n) => resume(n + 1) }
+  inspect(got, "4")
+}
+
+enum Tree[U] {
+  Leaf(U);
+  Node(Tree[U], Tree[U])
+}
+
+struct Forest {
+  tree: Tree[Int];
+  grow: (Int) -> Int with Ask[Point]
+}
+
+test "a type repeated with the types it names" {
+  let own: Forest = woods().forest
+  inspect(match own.tree {
+    Tree::Leaf(n) => n;
+    _ => 0
+  }, "3")
+}

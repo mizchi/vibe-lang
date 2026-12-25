@@ -2038,8 +2038,8 @@ echo "[compiler-gate] nested literal sub-pattern discrimination ok"
 echo "[compiler-gate] 26/26 effect-call discipline (perform + builtin)"
 gate_workdir pfdir "_build/_gate_perform"
 cat > "$pfdir/good.vibe" <<'EOF'
-let emit: () -> Unit with Stdout = () -> {
-  perform Stdout::WriteStream("hi")
+let argc: () -> Int with Env = () -> {
+  perform Env::ArgsLen()
 }
 let load: (String) -> String with Fs = (p) -> {
   Fs::read_file(p)
@@ -2047,17 +2047,17 @@ let load: (String) -> String with Fs = (p) -> {
 let pure_use: (Array[Int]) -> Int = (xs) -> {
   Array::length(xs)
 }
-export let _start: () -> Int with Stdout = () -> {
-  emit()
+export let _start: () -> Int with Env = () -> {
+  let _ = argc()
   pure_use(xs = [1, 2, 3]) + 39
 }
 EOF
 cat > "$pfdir/bad_perform.vibe" <<'EOF'
-let emit: () -> Unit = () -> {
-  perform Stdout::WriteStream("hi")
+let argc: () -> Int = () -> {
+  perform Env::ArgsLen()
 }
 export let _start: () -> Int = () -> {
-  emit()
+  let _ = argc()
   42
 }
 EOF

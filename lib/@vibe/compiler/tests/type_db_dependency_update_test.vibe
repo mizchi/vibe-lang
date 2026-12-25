@@ -154,3 +154,29 @@ test "filesystem dependency edits recheck a parent's declared return type" {
   } with { Exception::Throw(message) => message }
   assert(String::contains(retried, needle = "return type mismatch"))
 }
+
+/// #4306: the handler in `main.vibe` imports only `gen_twice`, and the module
+/// it comes from does not import `Dice` either.
+fn unimported_effect_graph(dep: String, arm: String) -> TypeDb {
+  let mut db = db_new(checked_error_row = false)
+  db = db_set_source(db = db, path = "memory_effect/dep.vibe", source = dep)
+  db = db_set_source(db = db, path = "memory_effect/mid.vibe", source = "import ./dep.vibe { gen }\nexport fn gen_twice() -> Int with Dice { gen() + gen() }\n")
+  db_set_source(db = db, path = "memory_effect/main.vibe", source = "import ./mid.vibe { gen_twice }\nexport fn handled() -> Int { handle { gen_twice() } with { " + arm + " } }\n")
+}
+
+fn unimported_effect_error(_ db: TypeDb) -> String with Env {
+  handle {
+    let _ = db_typecheck(db = db, path = "memory_effect/main.vibe")
+    "ok"
+  } with { Exception::Throw(message) => message }
+}
+
+test "a changed operation re-checks a handler that does not import its effect (#4306)" {
+  let before = "effect Dice { Next(Int) -> Int }\nexport fn gen() -> Int with Dice { perform Dice::Next(1) }\n"
+  let after = "effect Dice { Next(String) -> Int }\nexport fn gen() -> Int with Dice { perform Dice::Next(\"1\") }\n"
+  let checked = db_typecheck(db = unimported_effect_graph(dep = before, arm = "Dice::Next(n) => resume(n)"), path = "memory_effect/main.vibe")
+  let changed = db_set_source(db = checked, path = "memory_effect/dep.vibe", source = after)
+  inspect(String::contains(unimported_effect_error(changed), needle = "resume value type mismatch: expected Int, got String"), content = "true")
+  let handled = db_set_source(db = changed, path = "memory_effect/main.vibe", source = "import ./mid.vibe { gen_twice }\nexport fn handled() -> Int { handle { gen_twice() } with { Dice::Next(s) => resume(String::length(s)) } }\n")
+  inspect(unimported_effect_error(handled), content = "ok")
+}

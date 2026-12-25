@@ -1,0 +1,280 @@
+//# The declaration a `perform` or a handler arm is checked against (#4306)
+//
+// A row label may name an effect the file does not import (#2968), so an
+// operation of one can be performed and handled there too. What the operation
+// takes and answers then comes from one of these, in order:
+//
+//   - the module's type-definition table: an effect declared or imported here,
+//     or one an imported signature mentions (`engine_travels_as_declaration`);
+//   - for a standard effect (`Fs`, `Process`, `Async`, ..), the reference
+//     marker of the declaration an imported signature mentions, then the
+//     registry's signature of the host builtin that answers the operation,
+//     then the operations the runtime schedules or reserves.
+//
+// A standard effect is kept out of the definition table because a `handle` may
+// answer one operation of it and leave the rest to the host, while an effect
+// in the table asks for an arm for each.
+
+import @vibe/compiler/core {
+  EffectOwner,
+  Type,
+  TypeDef,
+  TypeEnv,
+  env_lookup,
+  env_type_defs,
+  find_typedef,
+  has_standard_effect_policy,
+  is_exception_effect_name,
+  is_exception_throw_operation,
+  standard_effect_catalog
+}
+
+import @vibe/compiler/checker/diagnostics {
+  off_marker
+}
+
+import @vibe/compiler/checker/builtin_sigs {
+  lookup_builtin
+}
+
+/// Operations of a standard effect that no host builtin answers and no
+/// declaration needs to be in reach for: `Async::Suspend`, which the runtime
+/// schedules, and the `Http` server operations `@vibe/http` performs, which no
+/// runner implements yet.
+let reserved_operations: Array[(String, Array[Type], Type)] = [
+  ("Async::Suspend", [CtInt], CtInt),
+  ("Http::Accept", [CtInt], CtInt),
+  ("Http::Listen", [CtInt], CtInt),
+  ("Http::Respond", [CtInt, CtInt, CtString, CtString], CtUnit),
+  ("Http::RequestUrl", [CtInt], CtString),
+  ("Http::RequestBody", [CtInt], CtString),
+  ("Http::RequestHeader", [CtInt, CtString], CtString),
+  ("Http::RequestMethod", [CtInt], CtString)
+]
+
+/// `defs`, with the definition that operation `qname` (`Eff::Op`) belongs to put
+/// first when `defs` does not hold it. For a standard effect that definition
+/// lists no operation `Op` when neither the host nor a declaration in reach has
+/// one. `defs` alone when nothing in reach says, which leaves an unknown effect
+/// to the label check and `Exception` to its own rules.
+export fn effect_defs_for_operation(defs: Array[TypeDef], env: TypeEnv, qname: String) -> Array[TypeDef] {
+  match undeclared_effect_def(defs = defs, env = env, qname = qname) {
+    Some(d) => {
+      let out: Array[TypeDef] = [d]
+      for known in defs {
+        Array::push(out, value = known)
+      }
+      out
+    },
+    None => defs
+  }
+}
+
+fn undeclared_effect_def(defs: Array[TypeDef], env: TypeEnv, qname: String) -> Option[TypeDef] {
+  let ci = String::index_of(qname, needle = "::")
+  if ci <= 0 {
+    None
+  } else {
+    let eff = String::substring(qname, start = 0, end = ci)
+    let declared = match find_typedef(defs = defs, name = eff) {
+      Some(TDEffect(_, _, _, _, _)) => true,
+      _ => false
+    }
+    if declared || is_exception_effect_name(eff) {
+      None
+    } else if has_standard_effect_policy(eff) {
+      let op = String::substring(qname, start = ci + 2, end = String::length(qname))
+      match referenced_effect(env = env, name = eff) {
+        Some(d) => if effect_has_op(def = d, op = op) {
+          Some(d)
+        } else {
+          Some(standard_effect(eff = eff, op = op, qname = qname))
+        },
+        None => Some(standard_effect(eff = eff, op = op, qname = qname))
+      }
+    } else {
+      // An `extern effect` stays a marker, and a type declared here keeps an
+      // effect of its name out of `defs`.
+      match carried_effect(env = env, name = eff) {
+        Some(d) => Some(d),
+        None => referenced_effect(env = env, name = eff)
+      }
+    }
+  }
+}
+
+/// The operations of standard effects, as `Eff::Op`, that `lookup_builtin`
+/// does not answer for: the reserved ones, and those of a declaration an
+/// imported signature mentions.
+export fn standard_operations_in_reach(_ env: TypeEnv) -> Array[String] {
+  let out: Array[String] = []
+  for entry in reserved_operations {
+    let (qname, _, _) = entry
+    Array::push(out, value = qname)
+  }
+  for row in standard_effect_catalog() {
+    let (eff, _) = row
+    match referenced_effect(env = env, name = eff) {
+      Some(TDEffect(_, ops, _, _, _)) => for op in ops {
+        let (oname, _, _) = op
+        Array::push(out, value = eff + "::" + oname)
+      },
+      _ => ()
+    }
+  }
+  out
+}
+
+/// What to add to a report that effect `eff` has no operation `op`. Of a
+/// standard effect not declared here, the name may be meant for a host function
+/// (`Stdout::write_stream`), or for an operation of a package's declaration,
+/// which is in reach once it is imported.
+export fn undeclared_effect_operation_hint(defs: Array[TypeDef], eff: String, op: String) -> String {
+  let builtin = eff + "::" + function_spelling(op)
+  match find_typedef(defs = defs, name = eff) {
+    Some(TDEffect(_, _, _, _, _)) => "",
+    _ => if lookup_builtin(builtin) is Some(_) {
+      " -- `\{builtin}(..)` is a host function: call it without `perform`; no `handle` answers it"
+    } else {
+      " -- the host provides no operation of that name; if a package declares one, import `effect \{eff}` from it"
+    }
+  }
+}
+
+/// How the function of an operation's name is spelled (`WriteStream` ->
+/// `write_stream`).
+fn function_spelling(_ op: String) -> String {
+  let mut out = ""
+  let mut i = 0
+  while i < String::length(op) {
+    let b = String::byte_at(op, at = i)
+    if b >= 65 && b <= 90 {
+      if i > 0 {
+        out = out + "_"
+      }
+      out = out + String::from_byte(b + 32)
+    } else {
+      out = out + String::from_byte(b)
+    }
+    i = i + 1
+  }
+  out
+}
+
+/// Report a performed operation its effect does not have: no handler arm could
+/// answer it. `op_defs` is what `effect_defs_for_operation` gave for `qname`.
+/// An effect nothing declares is left to the label check.
+export fn report_unknown_operation(defs: Array[TypeDef], op_defs: Array[TypeDef], qname: String, off: Int, errors: Array[String]) -> Unit {
+  let ci = String::index_of(qname, needle = "::")
+  if ci > 0 && !is_exception_throw_operation(qname) {
+    let eff = String::substring(qname, start = 0, end = ci)
+    let op = String::substring(qname, start = ci + 2, end = String::length(qname))
+    let known_effect = match find_typedef(defs = op_defs, name = eff) {
+      Some(TDEffect(_, _, _, _, _)) => true,
+      _ => is_exception_effect_name(eff)
+    }
+    if known_effect {
+      let hint = if is_exception_effect_name(eff) {
+        ""
+      } else {
+        undeclared_effect_operation_hint(defs = defs, eff = eff, op = op)
+      }
+      Array::push(errors, value = "unknown operation `\{op}` of effect \{eff}" + hint + off_marker(off))
+    }
+  }
+}
+
+fn effect_has_op(def: TypeDef, op: String) -> Bool {
+  let mut found = false
+  match def {
+    TDEffect(_, ops, _, _, _) => for entry in ops {
+      let (oname, _, _) = entry
+      if oname == op {
+        found = true
+      }
+    },
+    _ => ()
+  }
+  found
+}
+
+/// Standard effect `eff` as far as `qname` needs it: its one operation, or
+/// none when neither the host nor the runtime has it.
+fn standard_effect(eff: String, op: String, qname: String) -> TypeDef {
+  let ops: Array[(String, Array[Type], Type)] = []
+  match lookup_builtin(qname) {
+    Some(CtFn(params, ret, _)) => Array::push(ops, value = (op, params, ret)),
+    _ => for entry in reserved_operations {
+      let (rname, params, ret) = entry
+      if rname == qname {
+        Array::push(ops, value = (op, params, ret))
+      }
+    }
+  }
+  TDEffect(eff, ops, [], [], ProgramHandled)
+}
+
+fn carried_effect(env: TypeEnv, name: String) -> Option[TypeDef] {
+  let mut found: Option[TypeDef] = None
+  for d in env_type_defs(env) {
+    match d {
+      TDEffect(n, _, _, _, _) => if n == name && found is None {
+        found = Some(d)
+      },
+      _ => ()
+    }
+  }
+  found
+}
+
+/// The effect declaration behind the reference marker the module interface
+/// binds for `name` (`typedef_identity`): `(head, operations, ..)`, the
+/// head carrying the formals by position, then a part for an `extern effect`
+/// and one for the kinds of resource parameters.
+fn referenced_effect(env: TypeEnv, name: String) -> Option[TypeDef] {
+  match env_lookup(env = env, name = "#typeref-def:" + name) {
+    Some(CtTuple(parts)) => if Array::length(parts) >= 2 {
+      match (Array::get(parts, at = 0), Array::get(parts, at = 1)) {
+        (CtNamed(head, formals), CtRecord(items)) => if head == "#typeid.effect." + name {
+          let ops: Array[(String, Array[Type], Type)] = []
+          for item in items {
+            let (oname, sig) = item
+            match sig {
+              CtFn(args, ret, _) => Array::push(ops, value = (oname, args, ret)),
+              _ => ()
+            }
+          }
+          let mut owner = ProgramHandled
+          let mut kinds: Array[String] = []
+          let mut i = 2
+          while i < Array::length(parts) {
+            match Array::get(parts, at = i) {
+              CtNamed("#typeid.effect.host_provided", _) => owner = HostProvided,
+              CtNamed("#typeid.effect.resource_kinds", ks) => kinds = named_heads(ks),
+              _ => ()
+            }
+            i = i + 1
+          }
+          Some(TDEffect(name, ops, named_heads(formals), kinds, owner))
+        } else {
+          None
+        },
+        _ => None
+      }
+    } else {
+      None
+    },
+    _ => None
+  }
+}
+
+fn named_heads(_ types: Array[Type]) -> Array[String] {
+  let out: Array[String] = []
+  for t in types {
+    match t {
+      CtNamed(n, _) => Array::push(out, value = n),
+      _ => ()
+    }
+  }
+  out
+}
