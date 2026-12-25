@@ -8,7 +8,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  type_param_name
+  type_param_arity, type_param_name
 }
 
 import ./equality_aliases.vibe {
@@ -17,6 +17,10 @@ import ./equality_aliases.vibe {
 
 import ./equality_registry.vibe {
   show_generic_enum_decl, show_generic_struct_decl
+}
+
+import ./formal_scope.vibe {
+  constructor_in_scope, is_marked_formal_name, unmark_formal_name
 }
 
 import ./name_encoding.vibe {
@@ -73,6 +77,45 @@ fn without_nested_phantoms(t: TypeExpr, shown: Bool) -> TypeExpr {
       without_nested_phantoms(t = item, shown = shown)
     }),
     _ => t
+  }
+}
+
+/// The type-constructor parameter of the enclosing function that a value the
+/// method of `t` reads is made by: `F` of a `Cell[F[Int]]`, and of a `Kept[F]`
+/// with `struct Kept[F[_]] { v: F[Int] }`. Nothing here says how such a value is
+/// compared or printed. It can have the name of a builtin (`[Option[_]]`).
+export fn erased_constructor(t: TypeExpr, shown: Bool) -> Option[String] {
+  match t {
+    TyApp(head, args) => if is_marked_formal_name(head) || constructor_in_scope(head) {
+      Some(unmark_formal_name(head))
+    } else {
+      let owner = declared_type_name(head)
+      let formals = match derived_method_parts(head = owner, shown = shown) {
+        Some(parts) => parts.0,
+        None => []
+      }
+      let mut found: Option[String] = None
+      for i, arg in args {
+        if (found is None) && reads_argument(head = owner, at = i, shown = shown, visiting = [
+        ]) {
+          found = match arg {
+            TyName(name) => if i < Array::length(formals) && type_param_arity(Array::get(formals, at = i)) > 0 && (is_marked_formal_name(name) || constructor_in_scope(name)) {
+              Some(unmark_formal_name(name))
+            } else {
+              None
+            },
+            _ => erased_constructor(t = arg, shown = shown)
+          }
+        }
+      }
+      found
+    },
+    TyTuple(items) => Array::fold(items, init = None, f = (found, item) -> if found is None {
+      erased_constructor(t = item, shown = shown)
+    } else {
+      found
+    }),
+    _ => None
   }
 }
 
@@ -136,6 +179,17 @@ fn payload_types_of(_ variants: Array[(String, Array[TypeExpr])]) -> Array[TypeE
 export fn renderer_reads_argument(head: String, at: Int) -> Bool {
   reads_argument(head = declared_type_name(head), at = at, shown = true, visiting = [
   ])
+}
+
+/// Whether the derived renderer of `head` prints a value of any of its arguments.
+export fn renderer_reads_arguments(_ head: String) -> Bool {
+  let mut reads = false
+  let mut i = 0
+  while i < derived_arity(head = head, shown = true) && !reads {
+    reads = renderer_reads_argument(head = head, at = i)
+    i = i + 1
+  }
+  reads
 }
 
 /// Whether the method of `head` reads a value of its argument at `at`. `visiting`

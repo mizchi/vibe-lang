@@ -5,7 +5,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  type_param_name
+  type_param_arity, type_param_name
 }
 
 import @vibe/core {
@@ -15,6 +15,7 @@ import @vibe/core {
 import ./state.vibe {
   dtd_eq_type_owners,
   dtd_scope_formal_bounds,
+  dtd_scope_formal_constructors,
   dtd_scope_formal_marks,
   dtd_scope_formal_nested,
   dtd_scope_formals,
@@ -30,6 +31,7 @@ export fn scope_formals_reset() -> Unit {
   Array::truncate(dtd_scope_formals, length = 0)
   Array::truncate(dtd_scope_formal_bounds, length = 0)
   Array::truncate(dtd_scope_formal_nested, length = 0)
+  Array::truncate(dtd_scope_formal_constructors, length = 0)
   Array::truncate(dtd_scope_formal_marks, length = 0)
 }
 
@@ -76,6 +78,7 @@ export fn scope_formals_push(tparams: Array[String], bounds: Array[(String, Arra
     Array::push(dtd_scope_formals, value = type_param_name(raw))
     Array::push(dtd_scope_formal_bounds, value = scope_bound_keys_of(bounds = bounds, tp = raw))
     Array::push(dtd_scope_formal_nested, value = nested)
+    Array::push(dtd_scope_formal_constructors, value = type_param_arity(raw) > 0)
     i = i + 1
   }
 }
@@ -89,11 +92,22 @@ export fn scope_formals_pop() -> Unit {
     Array::truncate(dtd_scope_formals, length = mark)
     Array::truncate(dtd_scope_formal_bounds, length = mark)
     Array::truncate(dtd_scope_formal_nested, length = mark)
+    Array::truncate(dtd_scope_formal_constructors, length = mark)
   }
 }
 
 export fn formal_in_scope(_ n: String) -> Bool {
   str_array_contains(arr = dtd_scope_formals, val = n)
+}
+
+/// Whether `n` is a type constructor of an enclosing function: the innermost type
+/// parameter of that name is a `F[_]`.
+export fn constructor_in_scope(_ n: String) -> Bool {
+  let mut i = Array::length(dtd_scope_formals) - 1
+  while i >= 0 && dtd_scope_formals[i] != n {
+    i = i - 1
+  }
+  i >= 0 && dtd_scope_formal_constructors[i]
 }
 
 export fn mark_formal_name(_ n: String) -> String {

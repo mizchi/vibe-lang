@@ -429,9 +429,14 @@ An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
 Its witness is chosen by the type with its arguments (`array_element_target`,
 `infer_arg_witness_type`): the `Eq` witness of a bare `Cell` compares the field
-of two equal `Cell[Array[Int]]` by identity. A field that applies a constructor
-parameter (`Cell[F[Int]]`) has no such witness, and the call is refused
-(`fixtures/err_eq_erased_constructor_witness_refused.vibe`).
+of two equal `Cell[Array[Int]]` by identity. Where the derived method reads a
+value made by a constructor parameter of the caller (`Cell[F[Int]]`, or a
+`Kept[F]` with `struct Kept[F[_]] { v: F[Int] }`), there is no such witness
+(`erased_constructor`), and the call is refused
+(`fixtures/err_{eq,show}_erased_constructor_witness_refused.vibe`,
+`fixtures/err_eq_erased_constructor_enum_refused.vibe`). A constructor argument
+is its name alone (`Kept[Array]`): it is not a type that lacks its arguments
+(`is_constructor_argument`).
 The arguments of the result of `fn made[A](a: A) -> Cell[A]` are read off the
 arguments of the call (`formal_at_call`), and those of a value without an
 annotation off what it is built from (`value_part_type`): a literal, a branch, a
@@ -519,6 +524,7 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_argument_witness_test.vibe`,
 `fixtures/generic_result_in_generic_test.vibe`,
 `fixtures/phantom_argument_witness_test.vibe`,
+`fixtures/derived_constructor_parameter_test.vibe`,
 `fixtures/inherited_trait_method_slot_test.vibe`,
 `fixtures/derived_show_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,

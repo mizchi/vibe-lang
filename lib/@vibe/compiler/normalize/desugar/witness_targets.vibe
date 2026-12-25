@@ -65,7 +65,7 @@ import ./equality_aliases.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_fn_result_of_name, fn_eq_shape_key, shape_to_eq_ty, ty_contains_eq_unknown
+  eq_fn_result_of_name, fn_eq_shape_key, is_constructor_argument, shape_to_eq_ty, ty_contains_eq_unknown
 }
 
 import ./formal_positions.vibe {
@@ -872,20 +872,32 @@ export fn lacks_written_arguments(_ t: TypeExpr) -> Bool {
   has_unread_arguments(mark_unread_names(t))
 }
 
+/// Whether `t` is a type parameter of a called function.
+fn names_called_formal(_ t: TypeExpr) -> Bool {
+  match t {
+    TyName(n) => is_marked_formal_name(n) && !formal_in_scope(unmark_formal_name(n)),
+    _ => false
+  }
+}
+
 /// `t` with a generic type that stands without its arguments said to: an
 /// `Option` or a `Cell` known by its name only. A type parameter of a called
 /// function, which no argument tells, is not read either.
 fn mark_unread_names(_ t: TypeExpr) -> TypeExpr {
   match t {
-    TyName(n) => if is_marked_formal_name(n) && !formal_in_scope(unmark_formal_name(n)) {
+    TyName(n) => if names_called_formal(t) {
       unread_argument()
     } else if n == "Array" || n == "Option" || n == "Result" || n == "Map" || str_array_contains(arr = dtd_eq_generic_types, val = declared_type_name(n)) {
       type_with_unread_arguments(n)
     } else {
       t
     },
-    TyApp(head, args) => TyApp(head, for arg in args {
-      mark_unread_names(arg)
+    TyApp(head, args) => TyApp(head, for i, arg in args {
+      if is_constructor_argument(head = head, index = i, arg = arg) && !names_called_formal(arg) {
+        arg
+      } else {
+        mark_unread_names(arg)
+      }
     }),
     TyTuple(items) => TyTuple(for item in items {
       mark_unread_names(item)

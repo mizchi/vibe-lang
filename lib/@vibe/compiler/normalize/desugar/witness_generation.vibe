@@ -59,20 +59,20 @@ import ./derive_operations.vibe {
   derived_show_witness
 }
 
-import ./equality_registry.vibe {
-  show_generic_reads_formal
-}
-
 import ./renderer_scope.vibe {
-  has_derived_renderer, interp_missing_show_msg
+  interp_missing_show_msg
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_expand_alias_ty, eq_subst_ty, mark_declared_names
+  declared_type_name, eq_expand_alias_ty, mark_declared_names
 }
 
 import ./formal_scope.vibe {
   formal_in_scope, is_called_formal_name, is_marked_formal_name, rename_type_names, subst_scope_formals_ty, unmark_formal_name
+}
+
+import ./equality_shape_queries.vibe {
+  is_constructor_argument
 }
 
 import ./generic_equality.vibe {
@@ -104,7 +104,7 @@ import ./nested_witness.vibe {
 }
 
 import ./phantom_arguments.vibe {
-  without_phantom_arguments
+  erased_constructor, renderer_reads_arguments, without_phantom_arguments
 }
 
 import ./state.vibe {
@@ -114,7 +114,6 @@ import ./state.vibe {
   dtd_eq_witness_unclosed,
   dtd_show_formal_witnesses,
   dtd_show_witness_calls,
-  dtd_struct_field_decls,
   dtd_witness_call_off
 }
 
@@ -144,7 +143,7 @@ import ./trait_bounds.vibe {
 }
 
 import ./type_names.vibe {
-  dtd_program_fn_name, fn_exists, is_concrete_or_known_type_name
+  dtd_program_fn_name, fn_exists
 }
 
 import ./typed_equality.vibe {
@@ -271,55 +270,18 @@ fn method_witness_slot_closure(slots: Array[(String, String)], arity: Int, field
   ]))
 }
 
-/// The type parameter that `t` applies (`F` of `Array[F[Int]]`), if any.
-fn applied_formal(_ t: TypeExpr) -> Option[String] {
-  match t {
-    TyApp(head, args) => if is_marked_formal_name(head) || (formal_in_scope(head) && !is_concrete_or_known_type_name(t = head, struct_sets = [
-    ])) {
-      Some(unmark_formal_name(head))
+/// Refuse a dictionary whose derived `equals`, or with `shown` whose derived
+/// `to_string`, reads a value that a type-constructor parameter of the enclosing
+/// function makes.
+fn refuse_erased_constructor(target: TypeExpr, trait_name: String, shown: Bool) -> Unit with Exception {
+  match erased_constructor(t = target, shown = shown) {
+    Some(formal) => if is_called_formal_name(formal) {
+      throw(unknown_witness_type_msg(trait_name))
     } else {
-      Array::fold(args, init = None, f = (found, arg) -> if found is None {
-        applied_formal(arg)
-      } else {
-        found
-      })
+      throw(erased_constructor_msg(target = target, formal = formal, shown = shown))
     },
-    TyTuple(items) => Array::fold(items, init = None, f = (found, item) -> if found is None {
-      applied_formal(item)
-    } else {
-      found
-    }),
-    _ => None
+    None => ()
   }
-}
-
-/// The type parameter of the enclosing function that a field of `target`, an
-/// application of the struct `head`, applies: `F` for the field `v: A` of a
-/// `Cell[F[Int]]`. The derived comparison has no comparator for that field.
-fn erased_compared_constructor(target: TypeExpr, head: String) -> Option[String] {
-  let mut found: Option[String] = None
-  match target {
-    TyApp(written, args) => if declared_type_name(written) == head {
-      for decl in dtd_struct_field_decls {
-        let (owner, formals, fields) = decl
-        if owner == head && Array::length(formals) == Array::length(args) {
-          for field in fields {
-            if found is None {
-              found = applied_formal(eq_subst_ty(ty = field.1, params = formals, args = args))
-            } else {
-              ()
-            }
-          }
-        } else {
-          ()
-        }
-      }
-    } else {
-      ()
-    },
-    _ => ()
-  }
-  found
 }
 
 /// `target` as the source spells it, without this pass's marks.
@@ -327,9 +289,14 @@ fn shown_type(_ target: TypeExpr) -> String {
   hk_type_text(rename_type_names(t = target, rename = (n) -> declared_type_name(unmark_formal_name(n))))
 }
 
-fn erased_constructor_msg(target: TypeExpr, formal: String) -> String {
-  let shown = shown_type(target)
-  "compare at a concrete type, or take the comparison as a parameter (`(" + shown + ", " + shown + ") -> Bool`): the type parameter `" + formal + "` is erased here, so there is no `Eq` witness that compares a `" + shown + "` by content" + witness_call_marker()
+fn erased_constructor_msg(target: TypeExpr, formal: String, shown: Bool) -> String {
+  let name = shown_type(target)
+  let (edit, reads) = if shown {
+    ("print at a concrete type, or take the rendering as a parameter (`(" + name + ") -> String`)", "`Show` witness that prints the values in a `" + name + "`")
+  } else {
+    ("compare at a concrete type, or take the comparison as a parameter (`(" + name + ", " + name + ") -> Bool`)", "`Eq` witness that compares a `" + name + "` by content")
+  }
+  edit + ": the type parameter `" + formal + "` is erased here, so there is no " + reads + witness_call_marker()
 }
 
 /// The position of the call whose witness is being built, as a refusal ends
@@ -354,7 +321,15 @@ fn dictionary_compares(_ trait_name: String) -> Bool {
 fn compares_unread_arguments(_ t: TypeExpr) -> Bool {
   match t {
     TyName(name) => eq_derived_comparator_reads_formal(declared_type_name(name)),
-    TyApp(_, args) => Array::any(args, f = compares_unread_arguments),
+    TyApp(head, args) => {
+      let mut unread = false
+      for i, arg in args {
+        if !is_constructor_argument(head = head, index = i, arg = arg) && compares_unread_arguments(arg) {
+          unread = true
+        }
+      }
+      unread
+    },
     TyTuple(items) => Array::any(items, f = compares_unread_arguments),
     _ => false
   }
@@ -534,10 +509,7 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, dict
         let injected_eq_scalar = dtd_eq_was_injected() && trait_ref_name(trait_name) == dtd_eq_witness_trait() && (dtd_scalar_eq_witness(cname = cname, m = m) is Some)
         let specialized_generic_eq = match actual_target {
           TyApp(ghead, gargs) => if m == "equals" && dictionary_compares(trait_name) && Array::length(gargs) > 0 && str_array_contains(arr = dtd_eq_derived_generic, val = declared_type_name(ghead)) && (!names_formal || eq_derived_comparator_reads_formal(declared_type_name(ghead))) {
-            match erased_compared_constructor(target = raw_target, head = declared_type_name(ghead)) {
-              Some(formal) => throw(erased_constructor_msg(target = actual_target, formal = formal)),
-              None => ()
-            }
+            refuse_erased_constructor(target = raw_target, trait_name = trait_name, shown = false)
             // #3008: see `dtd_eq_derived_generic`. The closure body is exactly
             // what a direct `a == b` at this type lowers to.
             let gparams: Array[(String, Option[TypeExpr])] = [
@@ -554,9 +526,10 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, dict
           },
           _ => None
         }
-        let derived_show = if m == "to_string" && qm == String::concat(cname, "::to_string") && has_derived_renderer(cname) && show_generic_reads_formal(cname) {
+        let derived_show = if m == "to_string" && qm == String::concat(cname, "::to_string") && renderer_reads_arguments(cname) {
           match actual_target {
             TyApp(_, _) => {
+              refuse_erased_constructor(target = raw_target, trait_name = trait_name, shown = true)
               let closure = if names_formal {
                 witnessed_show_closure(target = raw_target, dict_binds = dict_binds, traits = traits)
               } else {
