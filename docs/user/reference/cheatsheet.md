@@ -1931,6 +1931,19 @@ are checked against the host builtin (`Fs::ReadFile(path) => resume(5)` is
 refused, since `Fs::read_file` answers a `String`), except that an arm for one of
 them does not ask for the others.
 
+**A name means one declaration in a file and in what it imports** (#3026,
+#4318). Types and effects are told apart by name, so a file that declares its
+own `effect Dice { Next(String) -> String }` and imports `gen() -> Int with Dice`
+from a module with another `Dice` is refused, with the edit: rename one, or
+import `effect Dice` instead of declaring it. The same holds for a `struct`,
+`enum` or `type`, and for one that is only named inside a declaration the import
+uses: a field, a payload, an operation, or a type this file does not import.
+An effect repeated with the same operations is accepted, in any order; for a
+standard effect such as `Fs`, only the operations both files list are compared.
+A type that an imported signature names directly is to be imported, not repeated.
+An effect that the imported function handles itself is not in its row, so it does
+not count.
+
 An exception kind may not name a type parameter of its declaration
 (`with Exception[T]`, #3002): a row is never substituted at a call site, so throw
 the value inside the generic function's own `handle`, or return it as a `Result`.
