@@ -1917,10 +1917,23 @@ without `Async` is refused with the edit to add it.
 `effect`, an `effectset`, a standard provider, `Exception` / `Exception[K]`,
 `Async`, or a row variable. `with Excepton` is refused as an unknown effect that
 suggests `Exception`, `with Fs::no_such_op` names the missing operation, and
-a handler arm for an undeclared effect is refused the same way. An exception
-kind may not name a type parameter of its declaration (`with Exception[T]`,
-#3002): a row is never substituted at a call site, so throw the value inside the
-generic function's own `handle`, or return it as a `Result`.
+a handler arm or a `perform` of an undeclared effect is refused the same way, in
+a `test` or `bench` body too.
+
+**Naming an effect needs no import, and its operations are checked all the
+same** (#4306). A file that calls `gen() -> Int with Dice` may write `with Dice`
+in its own row, `perform Dice::Next(2)` and handle `Dice::Next(n) => ..` without
+`import ./dice.vibe { effect Dice }`: the operations' types come with `gen`,
+also when `Dice` is not exported or is declared several modules away. A wrong
+argument or resumed value, an operation `Dice` does not have, and a missing arm
+are reported as they are with the import. The operations of a standard effect
+are checked against the host builtin (`Fs::ReadFile(path) => resume(5)` is
+refused, since `Fs::read_file` answers a `String`), except that an arm for one of
+them does not ask for the others.
+
+An exception kind may not name a type parameter of its declaration
+(`with Exception[T]`, #3002): a row is never substituted at a call site, so throw
+the value inside the generic function's own `handle`, or return it as a `Result`.
 
 The ordered default and cache-safe owners preserve their existing output.
 At a program entry (`main` or `_start`, and a `test` / `bench` / `example`

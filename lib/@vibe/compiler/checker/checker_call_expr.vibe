@@ -103,7 +103,6 @@ import @vibe/compiler/core {
   is_exception_throw_operation,
   opaque_qualified_name_refusal,
   refine_trait_bounds_from_receiver,
-  registry_builtin_scheme,
   resolved_builtin_operation_from_source,
   resolved_callee_capture_record,
   subst_add_bound,
@@ -175,6 +174,10 @@ import ./checker_builtin_arg_head_rest.vibe {
 
 import ./checker_closure_capture_row.vibe {
   nursery_write_escape_message, railway_ident_lookup_name, tail_expr_off
+}
+
+import ./checker_effect_in_reach.vibe {
+  effect_defs_for_operation, report_unknown_operation
 }
 
 import ./checker_eq_unbounded_formal_msg.vibe {
@@ -469,13 +472,19 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                   // perform against its signature — arity and (ground-gated)
                   // argument types were previously unchecked, so
                   // `perform R::Take("str")` against `Take(Int)` compiled and
-                  // produced garbage. Builtin/imported effects (no TDEffect) skip.
+                  // produced garbage. #4306: the declaration may be one this file
+                  // does not import, or the host builtin that answers a
+                  // standard operation.
+                  let op_defs = match op_callee {
+                    EIdent(op_qname, _) => effect_defs_for_operation(defs = defs, env = env, qname = op_qname),
+                    _ => defs
+                  }
                   // ADR-0124 (#4082): `perform? Kv::get(..)` is how an
                   // optional `extern effect` grade is used -- the call runs
                   // when a provider is bound -- so only a plain `perform` is
                   // a misuse.
                   match op_callee {
-                    EIdent(op_qname, op_off) => if host_effect_operation_misuse(defs = defs, qname = op_qname, use_kind = "perform") is Some(msg) {
+                    EIdent(op_qname, op_off) => if host_effect_operation_misuse(defs = op_defs, qname = op_qname, use_kind = "perform") is Some(msg) {
                       if name == "perform" {
                         Array::push(errors, value = String::concat(msg, off_marker_len(off = op_off, len = String::length(op_qname))))
                       }
@@ -483,7 +492,7 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                     _ => ()
                   }
                   let perform_result = match op_callee {
-                    EIdent(op_qname, op_off) => match effect_op_sig(defs = defs, qname = op_qname) {
+                    EIdent(op_qname, op_off) => match effect_op_sig(defs = op_defs, qname = op_qname) {
                       Some(sig) => {
                         let (sig_params_decl, sig_ret_decl) = sig
                         // #1340 (ADR-0071): a GENERIC effect's signature
@@ -493,7 +502,7 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                         // genuinely checked (`perform State::Get(1,2,3)`
                         // against a 0-arity op used to pass silently).
                         let eff_of_op = String::substring(op_qname, start = 0, end = String::index_of(op_qname, needle = "::"))
-                        let etps = effect_tparams(defs = defs, eff = eff_of_op)
+                        let etps = effect_tparams(defs = op_defs, eff = eff_of_op)
                         let mut c1b = c1
                         let mut unreadable = false
                         let (sig_params, sig_ret, ret_usable) = if Array::length(etps) > 0 {
@@ -537,58 +546,9 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                         }
                       },
                       None => {
-                        // A HOST operation with no source declaration
-                        // (`perform Fs::Exists(p)` without `@vibe/fs`) is
-                        // answered by the entry's provider with a direct call
-                        // to its builtin, synthesized after checking -- so its
-                        // arguments are checked here against the builtin's
-                        // registry signature, or an ill-typed perform would
-                        // first fail in codegen or at run time (Codex on
-                        // #3059). The perform's value is the builtin's result,
-                        // since that is what the provider resumes it with.
-                        let host_canon = canonical_builtin_name(op_qname)
-                        let mut host_ret: Option[Type] = None
-                        if host_canon != op_qname {
-                          match registry_builtin_scheme(host_canon) {
-                            Some(scheme) => {
-                              let (hty, c1h, _) = instantiate(ty = scheme, c = c1)
-                              c1 = c1h
-                              match hty {
-                                CtFn(hparams, hret, _) => {
-                                  host_ret = Some(hret)
-                                  if Array::length(hparams) != oalen {
-                                    Array::push(errors, value = String::concat("perform ", String::concat(op_qname, String::concat(" expects ", String::concat(__to_string(Array::length(hparams)), String::concat(" argument(s), got ", String::concat(__to_string(oalen), off_marker(op_off))))))))
-                                  } else {
-                                    let mut hi = 0
-                                    while hi < oalen {
-                                      s1 = check_assignable_for(expected = subst_apply(s = s1, ty = Array::get(hparams, at = hi)), actual = subst_apply(s = s1, ty = Array::get(oparg_tys, at = hi)), s = s1, errors = errors, what_head = "perform argument type mismatch for ", what_tail = op_qname, off = op_off)
-                                      hi = hi + 1
-                                    }
-                                  }
-                                },
-                                _ => ()
-                              }
-                            },
-                            None => ()
-                          }
-                        } else {
-                          ()
-                        }
-                        // Unknown op of a DECLARED effect: the typo'd op would
-                        // never be matched by any handler arm — report it.
-                        let ci2 = String::index_of(op_qname, needle = "::")
-                        if ci2 > 0 && effect_is_declared(defs = defs, eff = String::substring(op_qname, start = 0, end = ci2)) {
-                          Array::push(errors, value = String::concat("unknown operation `", String::concat(String::substring(op_qname, start = ci2 + 2, end = String::length(op_qname)), String::concat("` of effect ", String::concat(String::substring(op_qname, start = 0, end = ci2), off_marker(op_off))))))
-                        } else {
-                          ()
-                        }
-                        match host_ret {
-                          Some(r) => (r, s1, c1),
-                          None => {
-                            let (tv, c2) = fresh_var(c1)
-                            (tv, s1, c2)
-                          }
-                        }
+                        report_unknown_operation(defs = defs, op_defs = op_defs, qname = op_qname, off = op_off, errors = errors)
+                        let (tv, c2) = fresh_var(c1)
+                        (tv, s1, c2)
                       }
                     },
                     _ => {
@@ -608,15 +568,17 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                 // a usable return type flows out just like the ECall path
                 // (generic effects instantiate their type params with fresh
                 // vars first). ADR-0124: an `extern effect`'s operation is
-                // refused here as in the call form.
-                if host_effect_operation_misuse(defs = defs, qname = bare_qname, use_kind = "perform") is Some(msg) {
+                // refused here as in the call form. `perform?` takes no bare
+                // operation at all, which the row walk reports with the edit.
+                let bare_defs = effect_defs_for_operation(defs = defs, env = env, qname = bare_qname)
+                if host_effect_operation_misuse(defs = bare_defs, qname = bare_qname, use_kind = "perform") is Some(msg) {
                   Array::push(errors, value = String::concat(msg, off_marker_len(off = bare_off, len = String::length(bare_qname))))
                 }
-                match effect_op_sig(defs = defs, qname = bare_qname) {
+                match effect_op_sig(defs = bare_defs, qname = bare_qname) {
                   Some(bare_sig) => {
                     let (bare_params_decl, bare_ret_decl) = bare_sig
                     let bare_eff = String::substring(bare_qname, start = 0, end = String::index_of(bare_qname, needle = "::"))
-                    let betps = effect_tparams(defs = defs, eff = bare_eff)
+                    let betps = effect_tparams(defs = bare_defs, eff = bare_eff)
                     let mut bc1 = c
                     let (bare_ret, bare_ret_usable) = if Array::length(betps) > 0 {
                       let (bftargs, bnc) = effect_instantiate(env = env, eff = bare_eff, etps = betps, c = bc1)
@@ -626,7 +588,7 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                     } else {
                       (bare_ret_decl, type_is_ground(bare_ret_decl))
                     }
-                    if Array::length(bare_params_decl) != 0 {
+                    if Array::length(bare_params_decl) != 0 && name == "perform" {
                       Array::push(errors, value = String::concat("perform ", String::concat(bare_qname, String::concat(" expects ", String::concat(__to_string(Array::length(bare_params_decl)), String::concat(" argument(s), got 0", off_marker(bare_off)))))))
                     } else {
                       ()
@@ -639,37 +601,11 @@ export fn check_call_expr(expr: Expr, env: TypeEnv, defs: Array[TypeDef], s: Sub
                     }
                   },
                   None => {
-                    // An undeclared HOST operation performed bare: the same
-                    // registry check as the call form above (Codex on #3059).
-                    let bare_canon = canonical_builtin_name(bare_qname)
-                    let bare_host = if bare_canon != bare_qname {
-                      registry_builtin_scheme(bare_canon)
-                    } else {
-                      None
+                    if name == "perform" {
+                      report_unknown_operation(defs = defs, op_defs = bare_defs, qname = bare_qname, off = bare_off, errors = errors)
                     }
-                    match bare_host {
-                      Some(scheme) => {
-                        let (hty, c1h, _) = instantiate(ty = scheme, c = c)
-                        match hty {
-                          CtFn(hparams, hret, _) => {
-                            if Array::length(hparams) != 0 {
-                              Array::push(errors, value = String::concat("perform ", String::concat(bare_qname, String::concat(" expects ", String::concat(__to_string(Array::length(hparams)), String::concat(" argument(s), got 0", off_marker(bare_off)))))))
-                            } else {
-                              ()
-                            }
-                            (hret, s, c1h)
-                          },
-                          _ => {
-                            let (tv, c2) = fresh_var(c1h)
-                            (tv, s, c2)
-                          }
-                        }
-                      },
-                      None => {
-                        let (tv, c2) = fresh_var(c)
-                        (tv, s, c2)
-                      }
-                    }
+                    let (tv, c2) = fresh_var(c)
+                    (tv, s, c2)
                   }
                 }
               },

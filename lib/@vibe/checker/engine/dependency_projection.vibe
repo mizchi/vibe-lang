@@ -81,6 +81,7 @@ import @vibe/compiler/core {
   erased_kinds_marker,
   erased_kinds_marker_target,
   find_typedef,
+  has_standard_effect_policy,
   is_alias_constructor,
   is_builtin_iterator_serialized_boundary_path,
   is_erased_kinds_marker,
@@ -1729,8 +1730,8 @@ export fn engine_bind_type_reference_definitions(value_surface: Array[String], p
       match find_typedef(defs = published_defs, name = n) {
         Some(_) => (),
         None => match def {
-          Some(sealed) => if sealed is TDOpaque(_, _, _, _) {
-            out = EnvTypeDefs([sealed], [], out)
+          Some(declared) => if engine_travels_as_declaration(declared) {
+            out = EnvTypeDefs([declared], [], out)
           } else {
             out = EnvBind(engine_type_reference_definition_marker(n), env_value_binding(engine_identity_definition_type(def = def, ty = ty)), out)
           },
@@ -2120,35 +2121,56 @@ fn engine_bind_import_names_from_cache_collecting(acc: TypeEnv, resolved: String
   engine_prepend_type_references(env = bound, carried = carried_references, defs = id_defs)
 }
 
+/// Whether a declaration an exported signature only mentions travels as the
+/// declaration itself, in a node that selects no name, rather than as a
+/// reference marker. An opaque type does (#4115). So does an effect a program
+/// declares (#4306): a row may name one the module does not import (#2968),
+/// and `perform` and a handler arm are checked against its operations. Two
+/// kinds of effect keep the marker, since a declaration in reach says more
+/// than the row does: a standard one (`Fs`), of which a `handle` may answer one
+/// operation and leave the rest to the host, and an `extern effect`, whose
+/// operations are functions and need the import that names them.
+fn engine_travels_as_declaration(_ def: TypeDef) -> Bool {
+  match def {
+    TDOpaque(_, _, _, _) => true,
+    TDEffect(name, _, _, _, ProgramHandled) => !has_standard_effect_policy(name),
+    _ => false
+  }
+}
+/// The kinds `engine_travels_as_declaration` can accept, read off the
+/// identity's head, so the other rows are not looked up by name again.
+fn engine_identity_may_travel_as_declaration(_ identity: Type) -> Bool {
+  match identity {
+    CtTuple(items) => match Array::get(items, at = 0) {
+      CtNamed(tag, _) => String::starts_with(tag, prefix = "#typeid.opaque.") || String::starts_with(tag, prefix = "#typeid.effect."),
+      _ => false
+    },
+    _ => false
+  }
+}
 fn engine_prepend_type_references(env: TypeEnv, carried: Array[(String, Type)], defs: Array[TypeDef]) -> TypeEnv {
   let mut out = env
-  let opaque_defs: Array[TypeDef] = []
+  let declared: Array[TypeDef] = []
   for row in carried {
     let (name, identity) = row
-    let opaque = match identity {
-      CtTuple(items) => if Array::length(items) == 2 {
-        match Array::get(items, at = 0) {
-          CtNamed(tag, _) => String::starts_with(tag, prefix = "#typeid.opaque."),
-          _ => false
-        }
-      } else {
-        false
-      },
-      _ => false
-    }
-    if opaque {
-      match find_typedef(defs = defs, name = name) {
-        Some(def) => Array::push(opaque_defs, value = def),
-        None => out = EnvBind(engine_type_reference_definition_marker(name), env_value_binding(identity), out)
-      }
+    let def = if engine_identity_may_travel_as_declaration(identity) {
+      find_typedef(defs = defs, name = name)
     } else {
-      out = EnvBind(engine_type_reference_definition_marker(name), env_value_binding(identity), out)
+      None
+    }
+    match def {
+      Some(d) => if engine_travels_as_declaration(d) {
+        Array::push(declared, value = d)
+      } else {
+        out = EnvBind(engine_type_reference_definition_marker(name), env_value_binding(identity), out)
+      },
+      None => out = EnvBind(engine_type_reference_definition_marker(name), env_value_binding(identity), out)
     }
   }
-  if Array::length(opaque_defs) == 0 {
+  if Array::length(declared) == 0 {
     out
   } else {
-    EnvTypeDefs(opaque_defs, [], out)
+    EnvTypeDefs(declared, [], out)
   }
 }
 
