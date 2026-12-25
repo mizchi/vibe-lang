@@ -532,7 +532,13 @@ on an operand whose type mentions a formal with no `Eq` bound (bare `T`,
 one lowering a generic body gets would otherwise compare an aggregate
 instantiation by reference identity. Measured before the check, all of
 `lib/` had four such sites, every one a compiler test
-(`lib/@vibe/compiler/tests/eq_unbounded_formal_test.vibe` pins both sides). The cheatsheet's "`==` on `Array` / `Bytes` (#1526)" is
+(`lib/@vibe/compiler/tests/eq_unbounded_formal_test.vibe` pins both sides). A
+formal the body fixes to a type that is still open inside (`el(x)` with `fn
+el[E](a: Array[E])` makes `T` an `Array[_]`, and an `F[E]` parameter makes it
+`_[_]`) mentions no declared formal any more, so it is judged at the end of the
+declaration and refused there (#4290,
+`fixtures/typecheck/err_type_eq_formal_fixed_*.vibe`,
+`fixtures/eq_formal_fixed_controls_test.vibe`). The cheatsheet's "`==` on `Array` / `Bytes` (#1526)" is
 the full contract), eager Array operations plus pull `AsyncIter` as two
 execution layers, each with its own namespace and no shared
 constructor-polymorphic trait (ADR-0099, ADR-0110), and `Exception` as the

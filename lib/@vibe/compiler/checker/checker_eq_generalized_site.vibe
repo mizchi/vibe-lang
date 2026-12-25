@@ -135,6 +135,76 @@ export fn refuse_generalized_eq_sites(val: Expr, vt: Type, gen: Type, s: Subst, 
   }
 }
 
+/// #4290: the variables still open inside the types the body fixed the
+/// declared type parameters to (`T := Array[?e]`, `T := ?f[?e]`), or none when
+/// no `==` / `!=` is pending. A parameter that is still a variable itself is
+/// #2474's.
+export fn fixed_formal_open_vars(tparam_ids: Array[Int], s: Subst) -> Array[Int] {
+  let out: Array[Int] = []
+  if Array::length(deferred_eq_sites) > 0 {
+    for id in tparam_ids {
+      match subst_apply(s = s, ty = CtVar(id)) {
+        CtVar(_) => (),
+        fixed => {
+          for v in collect_tvars(fixed) {
+            Array::push(out, value = v)
+          }
+          ()
+        }
+      }
+    }
+  }
+  out
+}
+
+/// #4290: refuse every pending `==` / `!=` that compares through one of
+/// `vars` (`fixed_formal_open_vars`, less those an enclosing binding owns).
+///
+/// Inside its body a declared type parameter is a unification variable
+/// (#2130), so passing `x: T` to `fn el[E](a: Array[E])` fixes `T` to
+/// `Array[?e]`, and a later `x == y` mentions `?e` alone: no declared
+/// parameter, so #2474 has nothing to refuse, and the row extraction fills a
+/// variable that every caller does put values in. Two equal arrays of arrays
+/// answered `false`.
+export fn refuse_fixed_formal_eq_sites(tparams: Array[String], tparam_ids: Array[Int], vars: Array[Int], s: Subst, defs: Array[TypeDef], errors: Array[String]) -> Unit {
+  let sites = Array::slice(deferred_eq_sites, start = 0, end = Array::length(deferred_eq_sites))
+  Array::truncate(deferred_eq_sites, length = 0)
+  for site in sites {
+    let (off, ty, op) = site
+    let resolved = subst_apply(s = s, ty = ty)
+    let hits: Array[Int] = []
+    eq_quantified_vars_in(ty = resolved, vars = vars, s = s, defs = defs, out = hits)
+    if Array::length(hits) > 0 {
+      Array::push(errors, value = String::concat(fixed_formal_eq_message(op = op, resolved = resolved, hits = hits, tparams = tparams, tparam_ids = tparam_ids, s = s), off_marker(off)))
+    } else {
+      Array::push(deferred_eq_sites, value = site)
+    }
+  }
+  ()
+}
+
+/// The refusal text: the parameter whose fixed type leaves `hits` open, and
+/// the edit.
+fn fixed_formal_eq_message(op: String, resolved: Type, hits: Array[Int], tparams: Array[String], tparam_ids: Array[Int], s: Subst) -> String {
+  let mut name = ""
+  let mut fixed = ""
+  let mut i = 0
+  while i < Array::length(tparam_ids) && i < Array::length(tparams) {
+    let ty = subst_apply(s = s, ty = CtVar(Array::get(tparam_ids, at = i)))
+    if name == "" && eq_type_mentions_any(ty = ty, ids = hits) {
+      name = type_param_name(Array::get(tparams, at = i))
+      fixed = eq_open_display_type(ty)
+    }
+    i = i + 1
+  }
+  let holes = if String::starts_with(fixed, prefix = "_[") {
+    "a concrete type for each `_` of `\{fixed}`"
+  } else {
+    "a concrete type or an `Eq`-bounded type parameter (`[E: Eq]`) for each `_` of `\{fixed}`"
+  }
+  "write the type out in the signature in place of the type parameter `\{name}`, with \{holes}; the body fixes `\{name}` to `\{fixed}` and leaves the rest open for every caller, so `\{op}` cannot compare two values of type `\{eq_open_display_type(resolved)}` by content"
+}
+
 /// Does variable `id` stand for a recorded binder formal under `s`?
 fn eq_var_is_binder_formal(id: Int, s: Subst) -> Bool {
   let mut found = false

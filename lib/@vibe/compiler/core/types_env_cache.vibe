@@ -27,11 +27,14 @@ import ./env_name_index.vibe {
   env_name_index_find,
   env_name_index_has_tail_names,
   env_name_index_is_sorted,
+  env_name_index_is_tail_base,
   env_name_index_length,
+  env_name_index_lookup,
   env_name_index_miss_is_final,
   env_name_index_new,
   env_name_index_note_tail_binding,
   env_name_index_of_sorted,
+  env_name_index_tail_base,
   env_name_index_with_tail_names
 }
 
@@ -287,9 +290,10 @@ export fn env_cached(names: Array[String], bindings: Array[EnvValueBinding], res
 
 /// A canonical snapshot must be discarded when its tail is transformed:
 /// its cached types/provenance may be stale as well as its absence proof.
+/// The mark under it goes too, since it speaks only for that snapshot.
 /// Ordinary partial accelerators preserve their historical behavior.
 export fn env_cached_after_tail_change(names: EnvNameIndex, bindings: Array[EnvValueBinding], rest: TypeEnv) -> TypeEnv {
-  if env_name_index_has_tail_names(names) {
+  if env_name_index_has_tail_names(names) || env_name_index_is_tail_base(names) {
     rest
   } else {
     EnvCached(names, bindings, rest)
@@ -872,7 +876,16 @@ export fn env_cache_complete(_ env: TypeEnv) -> TypeEnv {
     None => env_cache(env_without_complete_prefix(env))
   }
   match cached {
-    EnvCached(names, bindings, rest) => EnvCached(env_name_index_with_tail_names(names), bindings, rest),
+    EnvCached(names, bindings, rest) => {
+      // A lookup that misses the index and reaches the mark is final, so a
+      // name some earlier function bound costs no walk of the whole program.
+      let tail = if env_name_index_length(names) >= 1024 {
+        EnvCached(env_name_index_tail_base(), [], rest)
+      } else {
+        rest
+      }
+      EnvCached(env_name_index_with_tail_names(names), bindings, tail)
+    },
     other => other
   }
 }
@@ -941,7 +954,11 @@ fn env_collect_tucked(index: EnvNameIndex, tail: TypeEnv, seen: MutMap[String, I
       EnvTypeDefs(_, _, rest) => cur = rest,
       EnvShowWrappers(_, _, rest) => cur = rest,
       EnvMutCell(_, _, rest) => cur = rest,
-      EnvCached(_, _, rest) => cur = rest,
+      EnvCached(at, _, rest) => {
+        // Behind the mark every binding already has its row.
+        done = env_name_index_is_tail_base(at)
+        cur = rest
+      },
       EnvEmpty => done = true,
       EnvFlat(flat) => {
         for row in flat {
@@ -1053,15 +1070,42 @@ export fn env_cache_refresh(_ env: TypeEnv) -> TypeEnv {
 /// rebuild sorts and hashes every name, so it is rare; a refresh is one array
 /// copy and keeps the walk in front of the index short. A rebuild is still what
 /// gives a newly bound name its row: one every 2048 statements made the
-/// compiler's own compile 45% slower than one every 512.
+/// compiler's own compile 45% slower than one every 512. Completing the type
+/// declarations rewrites the tail and drops the index, so a missing one is
+/// built at the next step rather than at the next multiple of 512.
 export fn env_cache_at_statement(env: TypeEnv, step: Int) -> TypeEnv {
-  if step % 512 == 0 {
-    env_cache_complete(env)
-  } else if step % 64 == 0 {
-    env_cache_refresh(env)
-  } else {
+  if step % 32 != 0 {
     env
+  } else if step % 512 == 0 || !env_has_complete_index(env) {
+    env_cache_complete(env)
+  } else {
+    env_cache_refresh(env)
   }
+}
+
+fn env_has_complete_index(_ env: TypeEnv) -> Bool {
+  let mut cur = env
+  let mut done = false
+  let mut found = false
+  while !done {
+    match cur {
+      EnvBind(_, _, rest) => cur = rest,
+      EnvTraitDef(_, _, _, _, rest, _, _) => cur = rest,
+      EnvTraitImpl(_, _, rest) => cur = rest,
+      EnvTraitImplGen(_, _, _, _, rest) => cur = rest,
+      EnvTypeDefs(_, _, rest) => cur = rest,
+      EnvShowWrappers(_, _, rest) => cur = rest,
+      EnvMutCell(_, _, rest) => cur = rest,
+      EnvCached(index, _, rest) => {
+        found = env_name_index_has_tail_names(index)
+        done = found
+        cur = rest
+      },
+      EnvEmpty => done = true,
+      EnvFlat(_) => done = true
+    }
+  }
+  found
 }
 
 fn env_read_snapshot_push(name: String, binding: EnvValueBinding, barriers: Array[EnvNameIndex], names: Array[String], bindings: Array[EnvValueBinding]) -> Unit {
@@ -1563,6 +1607,7 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
   let mut cur = env
   let mut result = missing
   let mut done = false
+  let mut behind = false
   while !done {
     match cur {
       EnvEmpty => {
@@ -1626,7 +1671,7 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
         }
       },
       EnvCached(names_sorted, types_sorted, rest) => {
-        let slot = env_name_index_find(index = names_sorted, name = name)
+        let slot = env_name_index_lookup(index = names_sorted, name = name)
         if slot >= 0 {
           let binding = Array::get(types_sorted, at = slot)
           match binding.origin {
@@ -1638,9 +1683,11 @@ fn env_lookup_project[T](env: TypeEnv, name: String, missing: Option[T], project
               done = true
             }
           }
-        } else if env_name_index_miss_is_final(index = names_sorted, name = name) {
+        } else if slot == -2 {
           done = true
         } else {
+          done = behind && env_name_index_is_tail_base(names_sorted)
+          behind = behind || env_name_index_has_tail_names(names_sorted)
           cur = rest
         }
       }
@@ -1657,6 +1704,7 @@ export fn env_lookup_binding_including_surface(env: TypeEnv, name: String) -> Op
   let mut cur = env
   let mut result = None
   let mut done = false
+  let mut behind = false
   while !done {
     match cur {
       EnvEmpty => {
@@ -1700,13 +1748,15 @@ export fn env_lookup_binding_including_surface(env: TypeEnv, name: String) -> Op
         done = true
       },
       EnvCached(names_sorted, types_sorted, rest) => {
-        let slot = env_name_index_find(index = names_sorted, name = name)
+        let slot = env_name_index_lookup(index = names_sorted, name = name)
         if slot >= 0 {
           result = Some(Array::get(types_sorted, at = slot))
           done = true
-        } else if env_name_index_miss_is_final(index = names_sorted, name = name) {
+        } else if slot == -2 {
           done = true
         } else {
+          done = behind && env_name_index_is_tail_base(names_sorted)
+          behind = behind || env_name_index_has_tail_names(names_sorted)
           cur = rest
         }
       }
@@ -1917,7 +1967,68 @@ export fn opaque_qualified_name_refusal(defs: Array[TypeDef], name: String) -> O
   }
 }
 
+/// The declaration table the checker is filling, under an index of its names.
+/// The table only grows, and a slot is only ever replaced by the same
+/// declaration completed, so the first row of a name never moves.
+let typedef_index_table: Array[Array[TypeDef]] = []
+let typedef_index_rows: Array[MutMap[String, Int]] = []
+let typedef_index_count: Array[Int] = [0]
+
+/// Index `defs` from here on. `find_typedef` answers from the index for this
+/// table alone; every other table is scanned.
+export fn typedef_index_begin(_ defs: Array[TypeDef]) -> Unit {
+  Array::truncate(typedef_index_table, length = 0)
+  Array::push(typedef_index_table, value = defs)
+  Array::truncate(typedef_index_rows, length = 0)
+  Array::push(typedef_index_rows, value = MutMap::new_string())
+  Array::set(typedef_index_count, at = 0, value = 0)
+}
+
+/// Whether `defs` is the indexed table itself, not one with equal contents: a
+/// row pushed onto it shows in the other. The row is taken back at once.
+fn typedef_index_covers(_ defs: Array[TypeDef]) -> Bool {
+  let len = Array::length(defs)
+  if Array::length(typedef_index_table) == 0 || Array::length(Array::get(typedef_index_table, at = 0)) != len || len < Array::get(typedef_index_count, at = 0) {
+    false
+  } else {
+    Array::push(defs, value = Array::get(defs, at = 0))
+    let same = Array::length(Array::get(typedef_index_table, at = 0)) != len
+    Array::truncate(defs, length = len)
+    same
+  }
+}
+
+fn typedef_name(_ def: TypeDef) -> String {
+  match def {
+    TDEnum(n, _, _) => n,
+    TDStruct(n, _, _, _) => n,
+    TDAlias(n, _, _) => n,
+    TDEffect(n, _, _, _, _) => n,
+    TDEffectSet(n, _) => n,
+    TDOpaque(n, _, _, _) => n
+  }
+}
+
 export fn find_typedef(defs: Array[TypeDef], name: String) -> Option[TypeDef] {
+  // A short table is cheaper to scan than to look up.
+  if Array::length(defs) < 32 || !typedef_index_covers(defs) {
+    find_typedef_from_start(defs = defs, name = name)
+  } else {
+    let rows = Array::get(typedef_index_rows, at = 0)
+    let mut i = Array::get(typedef_index_count, at = 0)
+    while i < Array::length(defs) {
+      let _first = MutMap::insert_if_absent(rows, k = typedef_name(Array::get(defs, at = i)), v = i)
+      i = i + 1
+    }
+    Array::set(typedef_index_count, at = 0, value = i)
+    match MutMap::get(rows, k = name) {
+      Some(row) => Some(Array::get(defs, at = row)),
+      None => None
+    }
+  }
+}
+
+fn find_typedef_from_start(defs: Array[TypeDef], name: String) -> Option[TypeDef] {
   let len = Array::length(defs)
   let mut i = 0
   let mut result = None
@@ -1953,8 +2064,95 @@ fn subst_read_snapshot_push(key: String, ty: Type, seen: MutMap[String, Int], ro
   }
 }
 
+/// The chain without its value bindings, which the read snapshot in front of
+/// it already answers: a variable nothing binds is then settled without
+/// walking every binding.
+fn subst_without_value_binds(_ s: Subst) -> Subst {
+  let kept: Array[Subst] = []
+  let mut cur = s
+  let mut done = false
+  while !done {
+    match cur {
+      SubstEmpty => done = true,
+      SubstBind(_, _, rest) => cur = rest,
+      SubstValueRange(_, rest) => cur = rest,
+      SubstBound(_, _, rest) => {
+        Array::push(kept, value = cur)
+        cur = rest
+      },
+      SubstEffBind(_, _, rest) => {
+        Array::push(kept, value = cur)
+        cur = rest
+      },
+      SubstCached(_, _, rest) => {
+        Array::push(kept, value = cur)
+        cur = rest
+      }
+    }
+  }
+  let mut out = SubstEmpty
+  let mut i = Array::length(kept) - 1
+  while i >= 0 {
+    out = match Array::get(kept, at = i) {
+      SubstBound(id, bounds, _) => SubstBound(id, bounds, out),
+      SubstEffBind(name, row, _) => SubstEffBind(name, row, out),
+      SubstCached(values, bounds, _) => SubstCached(values, bounds, out),
+      _ => out
+    }
+    i = i - 1
+  }
+  out
+}
+
+/// Which of the variables in `rows` are bound to a type `subst_apply` can
+/// resolve to a variable, from one walk of the chain: another variable, or an
+/// application, which an identity alias constructor reduces to its argument.
+/// A lookup per variable walks the chain once each.
+export fn subst_vars_bound_to_vars(s: Subst, rows: Array[(Int, String)]) -> MutMap[Int, Int] {
+  let pending: MutMap[Int, Int] = MutMap::new_int()
+  for row in rows {
+    MutMap::set(pending, k = row.0, v = 1)
+  }
+  let out: MutMap[Int, Int] = MutMap::new_int()
+  let note = (id: Int, ty: Type) -> Unit {
+    let may_be_var = match ty {
+      CtVar(_) => true,
+      CtApplied(_, _) => true,
+      CtNamed(name, _) => name == hkt_app_name(),
+      _ => false
+    }
+    if MutMap::delete(pending, k = id) && may_be_var {
+      MutMap::set(out, k = id, v = 1)
+    }
+  }
+  let mut cur = s
+  let mut done = false
+  while !done && MutMap::size(pending) > 0 {
+    match cur {
+      SubstEmpty => done = true,
+      SubstBind(id, ty, rest) => {
+        note(id, ty)
+        cur = rest
+      },
+      SubstBound(_, _, rest) => cur = rest,
+      SubstEffBind(_, _, rest) => cur = rest,
+      SubstValueRange(_, rest) => cur = rest,
+      SubstCached(cache, _, rest) => {
+        for id in MutMap::keys(pending) {
+          let key = __to_string(id)
+          if Map::has_key(cache, key = key) {
+            note(id, Map::get(cache, key = key))
+          }
+        }
+        cur = rest
+      }
+    }
+  }
+  out
+}
+
 /// Index current value lookup answers for a completed substitution's read
-/// phase. Keep the original chain for bounds, effects and missing values.
+/// phase. Keep the original chain's bounds and effects.
 /// Bounded map chunks avoid quadratic builder work on a large substitution.
 export fn subst_cache_read_snapshot(_ s: Subst) -> Subst {
   let seen: MutMap[String, Int] = MutMap::new_string()
@@ -1996,7 +2194,7 @@ export fn subst_cache_read_snapshot(_ s: Subst) -> Subst {
     Array::push(caches, value = MapBuilder::freeze(builder))
   }
   let empty_bounds: Map[String, Array[String]] = Map::new()
-  let mut out = s
+  let mut out = subst_without_value_binds(s)
   let mut j = Array::length(caches)
   while j > 0 {
     j = j - 1

@@ -110,6 +110,42 @@ export fn encode_boundary_names(_ names: Array[String]) -> String {
   StringBuilder::freeze(out)
 }
 
+/// Whether `decode_boundary_names` reads `payload`, without building the names.
+/// A merged program asks this of every statement several times, and a payload
+/// lists every name its source binds.
+export fn boundary_payload_is_valid(_ payload: String) -> Bool {
+  let n = String::length(payload)
+  if payload == "z" {
+    return true
+  }
+  if n == 0 {
+    return false
+  }
+  // `at` counts the bytes of the current `n<hex>*` group.
+  let mut at = 0
+  let mut i = 0
+  while i < n {
+    let c = String::byte_at(payload, at = i)
+    if c == 95 {
+      if at < 3 || at % 2 == 0 {
+        return false
+      }
+      at = 0
+    } else {
+      if at == 0 {
+        if c != 110 {
+          return false
+        }
+      } else if boundary_hex_value(c) < 0 {
+        return false
+      }
+      at = at + 1
+    }
+    i = i + 1
+  }
+  at >= 3 && at % 2 == 1
+}
+
 export fn decode_boundary_names(_ payload: String) -> Option[Array[String]] {
   let names = empty_strings()
   if payload == "z" {

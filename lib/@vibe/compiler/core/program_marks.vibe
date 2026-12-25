@@ -1,0 +1,222 @@
+//# Program marks (#3483)
+//
+// Several whole-program passes begin by asking whether the program contains
+// the thing they rewrite, and for most programs the answer is no: each paid a
+// walk over every expression to learn it. One walk answers all of them. A mark
+// says that something with that spelling OCCURS, bound or not, in any position,
+// so a set mark only sends a pass to its own scan, which stays the authority;
+// a clear mark is proof that the scan would find nothing.
+
+import ./ast.vibe {
+  Expr, Pat, Stmt
+}
+
+import ./builtin_name.vibe {
+  canonical_builtin_name
+}
+
+import ./expr_children.vibe {
+  expr_child_at, expr_children_pop, expr_children_push, expr_children_top
+}
+
+/// The identifier `inspect`.
+export fn mark_inspect() -> Int {
+  1
+}
+
+/// The identifier `await`, written or synthesized.
+export fn mark_await() -> Int {
+  2
+}
+
+/// The parser's callee for `perform?`.
+export fn mark_optional_perform() -> Int {
+  4
+}
+
+/// The checker's `__try_none` origin marker.
+export fn mark_try_none() -> Int {
+  8
+}
+
+/// Any `Stdin::` or `StdinStream::` operation.
+export fn mark_stdin_provider() -> Int {
+  16
+}
+
+/// Any `host_future_*` or `host_response_*` builtin.
+export fn mark_host_future() -> Int {
+  32
+}
+
+/// `Process::exit`, or the raw import a flattened module spells it as.
+export fn mark_process_exit() -> Int {
+  64
+}
+
+/// A handler arm with an or-pattern anywhere in its pattern.
+export fn mark_handler_or_arm() -> Int {
+  128
+}
+
+/// What the railway pass (`desugar_railway_binds`) rewrites: the parser's
+/// `let*` / `?` sentinels, an index `m[k]`, and a field read of an anonymous
+/// `record { .. }`. The last is marked by the record expression, the only
+/// thing that tells the pass a name holds one.
+export fn mark_railway() -> Int {
+  256
+}
+
+/// A handler arm that names a host operation by its legacy spelling
+/// (`Fs::ReadFile`), or-pattern alternatives aside.
+export fn mark_host_handler() -> Int {
+  512
+}
+
+/// The union of the marks of every expression `stmts` holds.
+export fn program_marks(_ stmts: Array[Stmt]) -> Int {
+  let mut marks = 0
+  let mut i = 0
+  while i < Array::length(stmts) {
+    marks = marks|stmt_marks(Array::get(stmts, at = i))
+    i = i + 1
+  }
+  marks
+}
+
+fn stmt_marks(_ stmt: Stmt) -> Int {
+  match stmt {
+    SLet(_, _, _, _, body) => expr_marks(body),
+    SLetMut(_, _, body) => expr_marks(body),
+    SLetPat(_, body) => expr_marks(body),
+    SExpr(body) => expr_marks(body),
+    STest(_, body) => expr_marks(body),
+    SBench(_, body) => expr_marks(body),
+    SExample(_, body) => expr_marks(body),
+    SFnDecl(_, _, body, requires, ensures) => expr_marks(body)|exprs_marks(requires)|exprs_marks(ensures),
+    SModule(_, _, inner) => program_marks(inner),
+    _ => 0
+  }
+}
+
+fn exprs_marks(_ exprs: Array[Expr]) -> Int {
+  let mut marks = 0
+  let mut i = 0
+  while i < Array::length(exprs) {
+    marks = marks|expr_marks(Array::get(exprs, at = i))
+    i = i + 1
+  }
+  marks
+}
+
+fn expr_marks(_ expr: Expr) -> Int {
+  match expr {
+    EIdent(name, _) => name_marks(name),
+    EInt(_) => 0,
+    EString(_, _) => 0,
+    _ => {
+      let mut marks = match expr {
+        EHandle(_, arms) => handler_arm_marks(arms),
+        ERecord(head, _, _) => mark_when(hit = String::length(head) == 0, mark = mark_railway()),
+        _ => 0
+      }
+      let mark = expr_children_push(expr)
+      let top = expr_children_top()
+      let mut i = mark
+      while i < top {
+        marks = marks|expr_marks(expr_child_at(i))
+        i = i + 1
+      }
+      expr_children_pop(mark)
+      marks
+    }
+  }
+}
+
+/// The first byte (`S` `P` `a` `h` `i` `p` `v` `_`) rules out almost every
+/// name before a spelling is compared.
+fn name_marks(_ name: String) -> Int {
+  if String::length(name) < 5 {
+    0
+  } else {
+    match String::char_code_at(name, at = 0) {
+      83 => if String::starts_with(name, prefix = "Stdin::") || String::starts_with(name, prefix = "StdinStream::") {
+        mark_stdin_provider()
+      } else {
+        0
+      },
+      80 => mark_when(hit = name == "Process::exit", mark = mark_process_exit()),
+      97 => mark_when(hit = name == "await", mark = mark_await()),
+      104 => mark_when(hit = String::starts_with(name, prefix = "host_future_") || String::starts_with(name, prefix = "host_response_"), mark = mark_host_future()),
+      105 => mark_when(hit = name == "inspect", mark = mark_inspect()),
+      112 => mark_when(hit = name == "perform?", mark = mark_optional_perform()),
+      118 => mark_when(hit = name == "vibe_process_exit_raw", mark = mark_process_exit()),
+      95 => mark_when(hit = name == "__try_none", mark = mark_try_none())|mark_when(hit = name == "__index" || name == "__try_bind" || name == "__try_op", mark = mark_railway()),
+      _ => 0
+    }
+  }
+}
+
+fn mark_when(hit: Bool, mark: Int) -> Int {
+  if hit {
+    mark
+  } else {
+    0
+  }
+}
+
+fn handler_arm_marks(_ arms: Array[(Pat, Expr)]) -> Int {
+  let mut marks = 0
+  let mut i = 0
+  while i < Array::length(arms) {
+    let pat = Array::get(arms, at = i).0
+    marks = marks|mark_when(hit = pat_has_or(pat), mark = mark_handler_or_arm())|mark_when(hit = pat_names_legacy_builtin(pat), mark = mark_host_handler())
+    i = i + 1
+  }
+  marks
+}
+
+/// The parser wraps an arm's pattern as `$source_span(pattern, start, end)`.
+fn pat_names_legacy_builtin(_ pat: Pat) -> Bool {
+  match pat {
+    PCtor(name, args) => if name == "$source_span" {
+      Array::length(args) > 0 && pat_names_legacy_builtin(Array::get(args, at = 0))
+    } else {
+      canonical_builtin_name(name) != name
+    },
+    _ => false
+  }
+}
+
+fn pat_has_or(_ pat: Pat) -> Bool {
+  match pat {
+    POr(_, _) => true,
+    PCtor(_, subs) => pats_have_or(subs),
+    PTuple(subs) => pats_have_or(subs),
+    PStruct(_, fields) => {
+      let mut found = false
+      let mut i = 0
+      while !found && i < Array::length(fields) {
+        found = pat_has_or(Array::get(fields, at = i).1)
+        i = i + 1
+      }
+      found
+    },
+    PWild => false,
+    PBind(_) => false,
+    PInt(_) => false,
+    PFloat(_) => false,
+    PString(_) => false,
+    PBool(_) => false
+  }
+}
+
+fn pats_have_or(_ pats: Array[Pat]) -> Bool {
+  let mut found = false
+  let mut i = 0
+  while !found && i < Array::length(pats) {
+    found = pat_has_or(Array::get(pats, at = i))
+    i = i + 1
+  }
+  found
+}

@@ -952,6 +952,26 @@ test "an annotated lambda compares by content" {
 }
 ```
 
+**And for a type parameter the body fixes to a type that is still open**
+(#4290). Passing `x: T` to a function that takes `Array[E]` makes `T` an
+`Array[_]` whose element every caller picks. The checker rejects an `==` on
+it; write the type out in the signature instead:
+
+```vibe skip
+// rejected: write the type out in the signature in place of the type
+// parameter `T`, with a concrete type or an `Eq`-bounded type parameter
+// (`[E: Eq]`) for each `_` of `Array[_]`; ...
+fn size[E](_ a: Array[E]) -> Int { Array::length(a) }
+fn same_sized[T](x: T, y: T) -> Bool { size(x) == size(y) && x == y }
+```
+
+```vibe
+fn size[E](_ a: Array[E]) -> Int { Array::length(a) }
+fn same_sized[E: Eq](x: Array[E], y: Array[E]) -> Bool {
+  size(x) == size(y) && x == y
+}
+```
+
 **The builtin `Eq` dispatches** (#2523). `builtin_traits.vibe` still spells
 `export trait Eq` with no methods, but the checker registers that trait as
 method-bearing and the lowering injects `equals(Self, Self) -> Bool` when a
@@ -2969,6 +2989,20 @@ vibe test file.vibe
 vibe test dir/            # run all tests in directory (examples run too)
 ```
 
+**Property tests** are in `@vibex/quickcheck` (experimental). It runs a property
+on generated values, shrinks a failure to a simple case, and prints a token
+that replays it. Its [README](../../../lib/@vibex/quickcheck/README.md) shows a
+failure, a replay and a generator of your own.
+
+```vibe
+import @vibex/quickcheck { check_int2, fail_msg }
+
+test "addition commutes" {
+  let result = check_int2(name = "commutes", seed = 1, count = 100, prop = (a, b) -> a + b == b + a)
+  assert_eq(fail_msg(result), "")
+}
+```
+
 ## Key Builtins
 
 The list below is the **index**; the normative one — what 0.1.0 promises SemVer
@@ -4558,6 +4592,32 @@ already have the target type, so there is nothing to withhold. An opaque type
 is imported by its bare name (`import ./pkg { Handle }`) or with the kind its
 implementation declares (`struct Handle`); either way the import brings the
 sealed declaration.
+
+### An effect in a contract (#4300)
+
+A contract may declare an `effect`, an `extern effect` or an `effectset`. The
+implementation files beside it use the name without an import, and their
+`perform`s and handler arms are checked against the contract's operations:
+
+```vpkg
+effect Draw {
+  Next(Int) -> Int
+}
+
+fn gen() -> Int with Draw
+```
+
+```vibe skip — an implementation file: `Draw` comes from the contract above
+export fn gen() -> Int with Draw {
+  perform Draw::Next(2)
+}
+```
+
+An implementation file may declare the effect again, or import it from another
+file. A declaration whose operations differ from the contract's is a contract
+violation. A source file in a subdirectory does not get the contract's names;
+import the effect there. (A test, bench, `_*.vibe` or `*.draft.vibe` file in a
+subdirectory gets them.)
 
 ### `index.vpkg` ヘッダー (#1128)
 

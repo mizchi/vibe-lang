@@ -298,9 +298,8 @@ fn collect_inner_type_param_names(e: Expr, acc: Array[String]) -> Unit {
 /// or lambda — minus any that is also a declared struct/enum name. Called from
 /// `desugar_derives`, which runs before every site that generates an array
 /// helper. (#2136.)
-export fn type_param_names_reset(stmts: Array[Stmt], known_types: Array[String]) -> Unit {
+export fn type_param_names_reset(found: Array[String], known_types: Array[String]) -> Unit {
   Array::truncate(dtd_type_param_names, length = 0)
-  let found = bound_type_param_keys(stmts, inner = empty_str_array())
   let mut j = 0
   while j < Array::length(found) {
     let n = Array::get(found, at = j)
@@ -314,9 +313,10 @@ export fn type_param_names_reset(stmts: Array[Stmt], known_types: Array[String])
 }
 
 /// Every type parameter the statements bind, as its binder writes it
-/// (`type_param_key`), once each. Those a binder inside an expression binds
-/// (a nested lambda's) are pushed to `inner` too.
-fn bound_type_param_keys(_ stmts: Array[Stmt], inner: Array[String]) -> Array[String] {
+/// (`type_param_key`), once each. The second list has those a binder inside an
+/// expression binds (a nested lambda's), which are in the first one too.
+export fn bound_type_param_keys(_ stmts: Array[Stmt]) -> (Array[String], Array[String]) {
+  let inner = empty_str_array()
   let found = empty_str_array()
   let mut i = 0
   while i < Array::length(stmts) {
@@ -340,17 +340,16 @@ fn bound_type_param_keys(_ stmts: Array[Stmt], inner: Array[String]) -> Array[St
     i = i + 1
   }
   push_names_once(acc = found, names = inner)
-  found
+  (found, inner)
 }
 
-/// Every type parameter the program binds, by its source name, and in `inner`
-/// those of `dtd_inner_formal_names`. A trait method's own (`same: [X: Eq](Self,
-/// X, X) -> Bool`) is read from the trait, because the impl's function receives
-/// it only later.
-export fn bound_type_param_names(_ stmts: Array[Stmt], inner: Array[String]) -> Array[String] {
+/// Every type parameter the program binds (`keys`), by its source name, and in
+/// `inner` those of `dtd_inner_formal_names` (`inner_keys`). A trait method's own
+/// (`same: [X: Eq](Self, X, X) -> Bool`) is read from the trait, because the
+/// impl's function receives it only later.
+export fn bound_type_param_names(stmts: Array[Stmt], keys: Array[String], inner_keys: Array[String], inner: Array[String]) -> Array[String] {
   let names = empty_str_array()
-  let inner_keys = empty_str_array()
-  for key in bound_type_param_keys(stmts, inner = inner_keys) {
+  for key in keys {
     push_name_once(acc = names, name = type_param_name(key))
   }
   for key in inner_keys {

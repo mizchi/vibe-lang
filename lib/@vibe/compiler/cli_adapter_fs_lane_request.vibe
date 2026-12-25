@@ -53,7 +53,6 @@ import @vibe/compiler/entry/compiler/file_compile {
   compile_file_fs_mode_rc_body_cached,
   compile_file_fs_mode_rc_heap_marked,
   compile_file_fs_mode_rc_shadow,
-  compile_file_fs_mode_testmeta,
   compile_file_fs_mode_trace
 }
 
@@ -779,7 +778,6 @@ export enum cli_adapter_FsLane {
   FsLaneRcBodyCached(String);
   FsLaneRc;
   FsLaneBumpArtifactInputTrace;
-  FsLaneBumpTestmeta(String);
   FsLaneBumpHeapMarked;
   FsLaneBump
 }
@@ -797,7 +795,6 @@ fn fs_lane_switch(_ lane: cli_adapter_FsLane) -> String {
     FsLaneRcBodyCached(mode) => String::concat("VIBE_CODEGEN_BODY_CACHE=", mode),
     FsLaneRc => "the RC lane",
     FsLaneBumpArtifactInputTrace => "VIBE_ARTIFACT_INPUT_TRACE_OUT",
-    FsLaneBumpTestmeta(_) => "VIBE_TESTMETA_OUT",
     FsLaneBumpHeapMarked => "VIBE_PROFILE_MEMORY_MARKS=1",
     FsLaneBump => "the bump lane (VIBE_RC=0)"
   }
@@ -911,7 +908,7 @@ export fn fs_lane_request(mark_memory: Bool) -> cli_adapter_FsLane with Env {
   // unaffected by the RC cutover. Instrumentation selectors have higher
   // precedence than VIBE_BACKEND. The normal compile then defaults to the
   // Perceus RC backend (#493 cutover, #705 parity) unless VIBE_RC=0 selects
-  // the legacy bump path (which carries the #634 testmeta variant).
+  // the legacy bump path.
   apply_reloc_slot_width_env()
   let coverage_selected = Env::get("VIBE_COVERAGE") == "1"
   let debug_break_selected = !coverage_selected && Env::get("VIBE_DEBUG_BREAK") == "1"
@@ -958,21 +955,13 @@ export fn fs_lane_request(mark_memory: Bool) -> cli_adapter_FsLane with Env {
       }
     }
   } else {
-    // Legacy bump path (VIBE_RC=0). #634 (ADR-0026): only when `vibe test`
-    // requests the pure-test cache verdict (VIBE_TESTMETA_OUT set) do we
-    // route through the variant that ALSO emits the `.testmeta` sidecar
-    // (riding the merged stmts this compile already builds -- no extra
-    // parse). Env is read here (this layer has it), keeping the file_compile
-    // layer Env-free.
-    let testmeta_out = Env::get("VIBE_TESTMETA_OUT")
+    // Legacy bump path (VIBE_RC=0).
     // #2498: the artifact-input trace request is read here rather than
     // threaded through this signature; the lane reads the rest of what it
     // records (nonce, error-row and diagnostics modes, dep-order seed) from the
     // same invocation environment when it compiles.
     if Env::get("VIBE_ARTIFACT_INPUT_TRACE_OUT") != "" {
       FsLaneBumpArtifactInputTrace
-    } else if testmeta_out != "" {
-      FsLaneBumpTestmeta(testmeta_out)
     } else if mark_memory {
       // #1553: bump attribution twin. As with its RC sibling, this is
       // selected only for explicit heap observation; ordinary VIBE_RC=0
@@ -999,8 +988,6 @@ export fn fs_lane_compile_full(lane: cli_adapter_FsLane, input_path: String, ent
     FsLaneRcBodyCached(mode) => (compile_file_fs_mode_rc_body_cached(entry_path = input_path, entry_name = entry_name, cache_mode = mode, exports_stripped = exports_stripped, checked_error_row = checked_error_row), ""),
     FsLaneRc => (compile_file_fs_mode_rc(entry_path = input_path, entry_name = entry_name, exports_stripped = exports_stripped, checked_error_row = checked_error_row), ""),
     FsLaneBumpArtifactInputTrace => input_trace_lane_compile(input_path = input_path, entry_name = entry_name, exports_stripped = exports_stripped, checked_error_row = checked_error_row),
-    FsLaneBumpTestmeta(testmeta_out) => (compile_file_fs_mode_testmeta(entry_path = input_path, entry_name = entry_name, mode = "no-dce", meta_out = testmeta_out, exports_stripped = exports_stripped, checked_error_row = checked_error_row, grants = [
-    ]), ""),
     FsLaneBumpHeapMarked => (compile_file_fs_mode_bump_heap_marked(entry_path = input_path, entry_name = entry_name, exports_stripped = exports_stripped, checked_error_row = checked_error_row), ""),
     FsLaneBump => (compile_file_fs_mode(entry_path = input_path, entry_name = entry_name, mode = "no-dce", exports_stripped = exports_stripped, checked_error_row = checked_error_row), "")
   }

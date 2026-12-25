@@ -11,6 +11,8 @@ import @vibe/compiler/core {
   env_lookup,
   env_mut_escape,
   env_name_index_find,
+  env_name_index_has_tail_names,
+  env_name_index_is_tail_base,
   expr_child_at,
   expr_children_pop,
   expr_children_push,
@@ -730,6 +732,7 @@ export fn env_marker_before(env: TypeEnv, marker: String, name: String) -> Optio
   let mut cur = env
   let mut result = None
   let mut done = false
+  let mut behind = false
   while !done {
     match cur {
       EnvBind(n, binding, rest) => if String::equals(n, marker) {
@@ -762,9 +765,11 @@ export fn env_marker_before(env: TypeEnv, marker: String, name: String) -> Optio
       // are tucked under it unless they shadow one of its names
       // (`env_bind_with_origin`), so it is looked through, and a cached
       // `name` answers "bound, and not by a marked local".
-      EnvCached(index, _, rest) => if env_name_index_find(index = index, name = name) >= 0 {
+      EnvCached(index, _, rest) => if behind && env_name_index_is_tail_base(index) || env_name_index_find(index = index, name = name) >= 0 {
         done = true
       } else {
+        // A complete index with neither name: nothing under it answers.
+        behind = behind || env_name_index_has_tail_names(index) && env_name_index_find(index = index, name = marker) < 0
         cur = rest
       },
       _ => {

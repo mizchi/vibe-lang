@@ -690,40 +690,41 @@ plan_test_record() {
 # both are replayed verbatim; on failure the verdict line comes first, then the
 # condensed trap, then the indented stdout replay (scripts/vibe_test.sh order).
 #
-# Pure-test pass cache (#634, ADR-0026): a file whose `test {}` blocks are all
-# transitively effect-free is a deterministic function of its compiled bytes,
-# so a prior PASS is reused. The compiler's `<wasm>.testmeta` verdict ("1")
-# says whether the file qualifies; the key is sha256 of the wasm (which already
-# folds source, deps and compiler). Only PASS is cached -- a fail always
-# re-runs -- and --no-cache (implied by --update) bypasses it.
+# Per-block result cache (#4291, ADR-0026): the RUNNER decides, from the
+# compiled module, which `test` blocks reach only code it has already seen
+# pass, and calls the others (runtime/viberun/src/test_results.rs). This side
+# names the directory the results live in and reads back how many were
+# replayed. A runner that does not know the two variables runs every block and
+# writes no report. Only a PASS is kept -- a fail always re-runs -- and
+# --no-cache (implied by --update) names no directory.
 # $1 = src as the plan spelled it, $2 = compiled test wasm, $3 = --update (0|1),
 # $4 = --no-cache (0|1), $5 = the compiler's test-count label for the wasm,
 # $6 / $7 = the line to print when the file passes / fails (plan_test_record).
 host_run_test() {
-  local src="$1" wasm="$2" update="$3" no_cache="${4:-0}" tests="${5:-}" pass_line="${6:-}" fail_line="${7:-}" tout terr rc=0 src_abs="$1" key="" pre_abort
-  local patches="${VIBE_TEST_UPDATE_PATCHES:-0}" depth="${VIBE_TEST_UPDATE_DEPTH:-0}" tcache="$VIBE_HOME/cache/test"
+  local src="$1" wasm="$2" update="$3" no_cache="${4:-0}" tests="${5:-}" pass_line="${6:-}" fail_line="${7:-}" tout terr rc=0 src_abs="$1" replay=() replayed=0 blocks=0 pre_abort
+  local patches="${VIBE_TEST_UPDATE_PATCHES:-0}" depth="${VIBE_TEST_UPDATE_DEPTH:-0}"
   case "$src_abs" in /*) ;; *) src_abs="$PROJECT_ROOT/$src_abs" ;; esac
   # An empty wasm path is the dispatcher's record of a file that did not
   # compile (its diagnostic already went to stderr): one FAILED file whose
   # test count is unknown, so the summary degrades to files-only.
   if [ -z "$wasm" ]; then printf '%s\n' "${fail_line:-FAIL (compile) $src}"; host_test_record fail ""; return 1; fi
   # The lines carry the #948 `(no tests found)` note and the --update patch
-  # count; this function adds only ` (cached)`, which no other runner has.
+  # count; this function adds only the ` (cached)` / ` (N cached)` note, which
+  # no other runner has.
   [ -n "$pass_line" ] || pass_line="ok   $src"
   [ -n "$fail_line" ] || fail_line="FAIL $src"
-  if [ "$no_cache" = 0 ] && [ -s "$wasm.testmeta" ] && [ "$(cat "$wasm.testmeta" 2>/dev/null)" = "1" ]; then
-    key="$(_sha256_file "$wasm")"
-    if [ -n "$key" ] && [ -f "$tcache/$key.pass" ]; then
-      printf '%s (cached)\n' "$pass_line"; host_test_record ok "$tests"; return 0
-    fi
-  fi
   tout="$(mktemp -t vibe-test-out-XXXXXX)"; terr="$(mktemp -t vibe-test-err-XXXXXX)"
-  ( cd "$INVOKE_DIR" && exec "$RUNNER" "$wasm" ) >"$tout" 2>"$terr" || rc=1
+  if [ "$no_cache" = 0 ] && [ "$update" = 0 ]; then
+    replay=("VIBE_TEST_RESULT_CACHE=$VIBE_HOME/cache/test" "VIBE_TEST_RESULT_REPORT=$tout.replayed")
+  fi
+  ( cd "$INVOKE_DIR" && exec env ${replay[@]+"${replay[@]}"} "$RUNNER" "$wasm" ) >"$tout" 2>"$terr" || rc=1
+  if [ -s "$tout.replayed" ]; then read -r replayed blocks <"$tout.replayed" || true; rm -f "$tout.replayed"; fi
   if [ "$rc" = 0 ]; then
     [ -s "$tout" ] && cat "$tout"
     [ -s "$terr" ] && cat "$terr" >&2
-    printf '%s\n' "$pass_line"
-    [ -n "$key" ] && mkdir -p "$tcache" && : > "$tcache/$key.pass"
+    if [ "$replayed" = 0 ]; then printf '%s\n' "$pass_line"
+    elif [ "$replayed" = "$blocks" ]; then printf '%s (cached)\n' "$pass_line"
+    else printf '%s (%s cached)\n' "$pass_line" "$replayed"; fi
     host_test_record ok "$tests"
     rm -f "$tout" "$terr"; return 0
   fi
@@ -1157,7 +1158,7 @@ ADAPTER_MODE_CLEARS="-u VIBE_FS_COMPILE -u VIBE_CHECK_ONLY -u VIBE_LSP -u VIBE_H
   -u VIBE_DEPS -u VIBE_DEPS_DIRECT -u VIBE_GREP -u VIBE_GREP_LIST_FILES -u VIBE_GREP_JSON -u VIBE_RC_CLASSIFY -u VIBE_RC_PLAN -u VIBE_RC_PLAN_FN
   -u VIBE_RC_VALIDATE -u VIBE_RC_VALIDATE_FN -u VIBE_DIAGNOSTICS -u VIBE_DIAGNOSTICS_JSON -u VIBE_EMIT_COVERAGE_DRIVER_SOURCE -u VIBE_EMIT_MERGED_SOURCE
   -u VIBE_EMIT_WIT -u VIBE_SERVE_COMPONENT -u VIBE_BUILD_COMPONENT -u VIBE_EMIT_MODULE_SOURCE -u VIBE_COVERAGE -u VIBE_DEBUG -u VIBE_DEBUG_BREAK
-  -u VIBE_TESTMETA_OUT -u VIBE_ENTRY_TESTMETA_OUT -u VIBE_ARTIFACT_INPUT_TRACE_OUT -u VIBE_ARTIFACT_INPUT_TRACE_NONCE"
+  -u VIBE_ENTRY_TESTMETA_OUT -u VIBE_ARTIFACT_INPUT_TRACE_OUT -u VIBE_ARTIFACT_INPUT_TRACE_NONCE"
 invoke_cli() {
   local plan cli status=0 verb="${1:-}" json=0 arg
   cli="$(pick_cli)"; plan="$(mktemp -t vibe-host-action-XXXXXX)"

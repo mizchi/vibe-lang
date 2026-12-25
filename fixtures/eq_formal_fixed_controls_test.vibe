@@ -1,0 +1,52 @@
+// #4290: what the refusal of an `==` on a type parameter the body fixed to an
+// open type leaves alone. The refused side is
+// fixtures/typecheck/err_type_eq_formal_fixed_*.vibe.
+
+struct Tagged[E] {
+  n: Int
+}
+
+fn ints(_ a: Array[Int]) -> Bool {
+  Array::length(a) >= 0
+}
+
+fn elems[E](_ a: Array[E]) -> Bool {
+  Array::length(a) >= 0
+}
+
+fn tagged[E](_ a: Tagged[E]) -> Bool {
+  a.n >= 0
+}
+
+// Fixed to a type with nothing left open: the comparison has a type.
+fn same_ints[T](x: T, y: T) -> Bool {
+  ints(x) && x == y
+}
+
+// The edit the refusal names.
+fn same_elems[E: Eq](x: Array[E], y: Array[E]) -> Bool {
+  elems(x) && x == y
+}
+
+// The comparator of `Tagged` never reads a value of its parameter.
+fn same_tagged[T](x: T, y: T) -> Bool {
+  tagged(x) && x == y
+}
+
+test "a parameter fixed to a concrete type compares by content" {
+  assert_eq(same_ints(x = [1, 2], y = [1, 2]), true)
+  assert_eq(same_ints(x = [1, 2], y = [1, 3]), false)
+}
+
+test "the written-out element type compares through its witness" {
+  let a = String::concat("a", "b")
+  assert_eq(same_elems(x = ["ab"], y = [a]), true)
+  assert_eq(same_elems(x = [1.5], y = [1.5]), true)
+  assert_eq(same_elems(x = ["ab"], y = ["b"]), false)
+}
+
+test "a phantom parameter is no reason to refuse" {
+  let a: Tagged[String] = Tagged::{ n: 1 }
+  let b: Tagged[String] = Tagged::{ n: 1 }
+  assert_eq(same_tagged(x = a, y = b), true)
+}

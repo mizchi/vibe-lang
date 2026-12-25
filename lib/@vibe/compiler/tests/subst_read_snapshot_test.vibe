@@ -1,5 +1,9 @@
+import @vibe/core {
+  struct MutMap
+}
+
 import @vibe/compiler/core {
-  Subst, Type, subst_apply, subst_bounds_for, subst_cache_read_snapshot, subst_lookup, types_equal
+  Subst, Type, subst_apply, subst_bounds_for, subst_cache_read_snapshot, subst_lookup, subst_vars_bound_to_vars, types_equal
 }
 
 fn assert_subst_type(s: Subst, id: Int, expected: Type) -> Unit {
@@ -113,4 +117,43 @@ test "read snapshot preserves transitive aliases open variables and cycles" {
   for ty in [CtVar(0), CtVar(1), CtVar(2), CtVar(4), CtArray(CtVar(2))] {
     assert_true(types_equal(a = subst_apply(s = s, ty = ty), b = subst_apply(s = snapshot, ty = ty)))
   }
+}
+
+test "variables bound to variables are read at their nearest binding" {
+  let cached: Map[String, Type] = Map::from_pairs([
+    ("4", CtVar(9)),
+    ("5", CtVar(9))
+  ])
+  let s = SubstBind(1, CtVar(9), SubstBind(1, CtInt, SubstBind(2, CtInt, SubstBind(2, CtVar(9), SubstValueRange(5, SubstBind(3, CtVar(9), SubstBind(5, CtInt, SubstCached(cached, Map::new(), SubstEmpty))))))))
+  let rows = [(1, "A"), (2, "B"), (3, "C"), (4, "D"), (5, "E"), (6, "F")]
+  let linked = subst_vars_bound_to_vars(s = s, rows = rows)
+  let found = for row in rows {
+    MutMap::has(linked, k = row.0)
+  }
+  assert_eq(found, [true, false, true, true, false, false])
+}
+
+test "an indexed snapshot keeps effect bindings and bounds in order" {
+  let s = SubstBound(7, ["New"], SubstBind(7, CtInt, SubstEffBind("e", "IO", SubstBound(7, [
+    "Old"
+  ], SubstEffBind("e", "Old", SubstEmpty)))))
+  let snapshot = subst_cache_read_snapshot(s)
+  assert_eq(subst_bounds_for(s = snapshot, id = 7), subst_bounds_for(s = s, id = 7))
+  let f = CtFn([], CtUnit, Some("e"))
+  assert_true(types_equal(a = subst_apply(s = snapshot, ty = f), b = subst_apply(s = s, ty = f)))
+}
+
+test "a variable bound to an application may still resolve to a variable" {
+  let cached: Map[String, Type] = Map::from_pairs([
+    ("7", CtApplied(CtVar(2), [CtVar(3)]))
+  ])
+  let s = SubstBind(1, CtApplied(CtVar(2), [CtVar(3)]), SubstBind(4, CtArray(CtVar(3)), SubstBind(5, CtNamed("Box", [
+    CtVar(3)
+  ]), SubstBind(6, CtNamed("#hkt", [CtVar(3)]), SubstCached(cached, Map::new(), SubstEmpty)))))
+  let rows = [(1, "A"), (4, "B"), (5, "C"), (6, "D"), (7, "E")]
+  let linked = subst_vars_bound_to_vars(s = s, rows = rows)
+  let found = for row in rows {
+    MutMap::has(linked, k = row.0)
+  }
+  assert_eq(found, [true, false, false, true, true])
 }

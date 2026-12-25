@@ -5,7 +5,7 @@
 # (lib/@vibe/compiler/cli_adapter.vibe) instead of `main`. Its lane tables
 # name only the two production allocator lanes (RC, and bump under VIBE_RC=0),
 # so the gc backend, the coverage / trace / break instrumentation compiles,
-# the rc-shadow lane and the body-cache / heap-marked / testmeta twins are
+# the rc-shadow lane and the body-cache / heap-marked twins are
 # unreachable at module-source emission and absent from the wasm -- not merely
 # skipped at run time. A request for one of them (VIBE_BACKEND=gc,
 # VIBE_DEBUG_BREAK=1, VIBE_RC=shadow, ...) is refused by name; it never falls
@@ -119,7 +119,7 @@ if ! (
     VIBE_WASM_PRE_GROW_PAGES="${VIBE_GENERATION_WASM_PRE_GROW_PAGES:-0}" \
     VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_GENERATION_DISABLE_PERSISTENT_ARTIFACT_CACHE:-1}" \
     VIBE_SKIP_RUN_INIT="${VIBE_GENERATION_SKIP_RUN_INIT:-1}" \
-    VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}" \
+    VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}" \
     VIBE_WASM_NAMES="$([ "$NAMES" = 1 ] && echo 1 || echo 0)" \
     bash "$ROOT_DIR/scripts/run_wasm_vibe_host_runner.sh" --invoke cli_main \
       "$COMPILER" "$MODULE_SOURCE" "$OUT" cli_main_compile_only >"$STEM.compile.log" 2>&1

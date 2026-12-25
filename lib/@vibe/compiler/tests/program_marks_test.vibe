@@ -1,0 +1,134 @@
+import @vibe/compiler/core {
+  Expr,
+  Pat,
+  Stmt,
+  mark_await,
+  mark_handler_or_arm,
+  mark_host_future,
+  mark_host_handler,
+  mark_inspect,
+  mark_optional_perform,
+  mark_process_exit,
+  mark_railway,
+  mark_stdin_provider,
+  mark_try_none,
+  program_marks
+}
+
+import @vibe/parser {
+  lex, parse_program
+}
+
+fn marks_of_name(_ name: String) -> Int {
+  program_marks([SExpr(EIdent(name, 0))])
+}
+
+test "each spelling a pass looks for sets its own mark" {
+  for name in ["inspect"] {
+    assert_eq(marks_of_name(name), mark_inspect())
+  }
+  assert_eq(marks_of_name("await"), mark_await())
+  assert_eq(marks_of_name("perform?"), mark_optional_perform())
+  assert_eq(marks_of_name("__try_none"), mark_try_none())
+  for name in ["__index", "__try_bind", "__try_op"] {
+    assert_eq(marks_of_name(name), mark_railway())
+  }
+  for name in [
+    "Stdin::read_via_stream",
+    "StdinStream::next",
+    "StdinStream::close",
+    "StdinStream::read_chunk"
+  ] {
+    assert_eq(marks_of_name(name), mark_stdin_provider())
+  }
+  for name in [
+    "host_future_get",
+    "host_future_named",
+    "host_response_named",
+    "host_response_named_with"
+  ] {
+    assert_eq(marks_of_name(name), mark_host_future())
+  }
+  for name in ["Process::exit", "vibe_process_exit_raw"] {
+    assert_eq(marks_of_name(name), mark_process_exit())
+  }
+  for name in [
+    "x",
+    "Some",
+    "String::concat",
+    "awaits",
+    "host",
+    "print",
+    "value",
+    "__try"
+  ] {
+    assert_eq(marks_of_name(name), 0)
+  }
+}
+
+test "a mark is found under every statement and any nesting" {
+  let deep = EFn([], [], [], None, None, ELet("a", EArray([
+    EIf(EBool(true), EIdent("await", 0), EUnit)
+  ]), EMatch(EUnit, [(PWild, ECall(EIdent("inspect", 0), [], 0, []))]), 0))
+  let wanted = mark_await()|mark_inspect()
+  assert_eq(program_marks([SLet(false, false, "f", None, deep)]), wanted)
+  assert_eq(program_marks([SLetMut("f", None, deep)]), wanted)
+  assert_eq(program_marks([SLetPat(PWild, deep)]), wanted)
+  assert_eq(program_marks([STest("t", deep)]), wanted)
+  assert_eq(program_marks([SBench("b", deep)]), wanted)
+  assert_eq(program_marks([SExample("e", deep)]), wanted)
+  assert_eq(program_marks([SModule(false, "M", [SExpr(deep)])]), wanted)
+  assert_eq(program_marks([SExpr(EUnit)]), 0)
+}
+
+test "a handler arm with an or-pattern is marked, a match arm is not" {
+  let or_pat = POr(PCtor("Log::A", []), PCtor("Log::B", []))
+  assert_eq(program_marks([SExpr(EHandle(EUnit, [(or_pat, EUnit)]))]), mark_handler_or_arm())
+  assert_eq(program_marks([
+    SExpr(EHandle(EUnit, [(PCtor("Log::A", [or_pat]), EUnit)]))
+  ]), mark_handler_or_arm())
+  assert_eq(program_marks([
+    SExpr(EHandle(EUnit, [(PCtor("Log::A", [PWild]), EUnit)]))
+  ]), 0)
+  assert_eq(program_marks([SExpr(EMatch(EUnit, [(or_pat, EUnit)]))]), 0)
+}
+
+test "the parser's optional perform is marked" {
+  let src = "fn f() -> Int { match perform? Fs::read_file(\"a\") { _ => 1 } }"
+  assert_eq(program_marks(parse_program(lex(src)))&mark_optional_perform(), mark_optional_perform())
+}
+
+fn marks_of_source(_ src: String) -> Int with Exception {
+  program_marks(parse_program(lex(src)))
+}
+
+test "what the railway pass rewrites is marked" {
+  let railway = mark_railway()
+  for src in [
+    "fn f(m: Map[String, Int]) -> Int { m[\"a\"] }",
+    "fn f(r: Option[Int]) -> Option[Int] { let* x = r; Some(x) }",
+    "fn f(r: Option[Int]) -> Option[Int] { Some(r? + 1) }",
+    "fn f() -> Int { let r = record { a: 1 }; r.a }",
+    "let r = record { a: 1 }\nfn f() -> Int { r.a }"
+  ] {
+    assert_eq(marks_of_source(src)&railway, railway)
+  }
+  for src in [
+    "fn f(xs: Array[Int]) -> Int { Array::get(xs, at = 0) }",
+    "struct P { a: Int }\nfn f() -> Int { let p = P::{ a: 1 }; p.a }"
+  ] {
+    assert_eq(marks_of_source(src), 0)
+  }
+}
+
+test "a handler arm that names a host operation is marked, spans or not" {
+  let host = mark_host_handler()
+  let legacy = PCtor("Fs::ReadFile", [PBind("p")])
+  let arm = (pat: Pat) -> program_marks([SExpr(EHandle(EUnit, [(pat, EUnit)]))])
+  assert_eq(arm(legacy), host)
+  assert_eq(arm(PCtor("$source_span", [legacy, PInt(0), PInt(9)])), host)
+  assert_eq(arm(PCtor("Log::Emit", [PBind("p")])), 0)
+  assert_eq(arm(PCtor("Fs::read_file", [PBind("p")])), 0)
+  assert_eq(program_marks([SExpr(EMatch(EUnit, [(legacy, EUnit)]))]), 0)
+  assert_eq(marks_of_source("fn f() -> String { handle { Fs::read_file(\"a\") } with { Fs::ReadFile(p) => resume(p) } }")&host, host)
+}

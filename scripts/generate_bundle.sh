@@ -1061,7 +1061,7 @@ bootstrap_merge_flatten_tool() {
     return 0
   fi
   rm -f "$stamp"
-  local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
+  local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
   local tool_log="$PROJECT_ROOT/_build/merge_flatten_compiler.log"
   local seed_merged seed_modsrc
   seed_merged="$(mktemp "$PROJECT_ROOT/_build/seed_merged_source.XXXXXX")"
@@ -1133,7 +1133,7 @@ build_exact_adapter_merged_source() {
   mkdir -p "$PROJECT_ROOT/_build"
   merged_path="$(mktemp "$PROJECT_ROOT/_build/cli_adapter_merged_source.XXXXXX")"
   local flatten_wasm="$BOOTSTRAP_WASM"
-  local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
+  local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
   local tool_log="$PROJECT_ROOT/_build/merge_flatten_compiler.log"
   bootstrap_merge_flatten_tool "$flatten_wasm"
   if [ ! -s "$flatten_wasm" ]; then
@@ -1233,7 +1233,7 @@ validate_module_source_compiles() {
   local check_request="$check_wasm.request.json"
   local validation_entry="${VIBE_MODULE_SOURCE_ENTRY_NAME:-cli_main}"
   rm -f "$check_wasm"
-  local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
+  local tool_node_flags="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}"
   local ok=0
   # This is a FULL compile of the candidate module source -- structurally
   # the same work as a stage hop, not bundle bookkeeping. It gets its own span
@@ -1312,7 +1312,7 @@ if [ -n "$ADAPTER_MODULE_SOURCE_OUT" ]; then
       cd "$PROJECT_ROOT"
       VIBE_RC=0 VIBE_MEM=1 VIBE_PREOPEN_DIR="$PROJECT_ROOT" \
         VIBE_IMPORT_ABI="${VIBE_IMPORT_ABI:-raw}" \
-        VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}" \
+        VIBE_NODE_WASM_FLAGS="${VIBE_NODE_WASM_FLAGS:---experimental-wasm-exnref --experimental-wasm-inlining --stack-size=${VIBE_GENERATION_NODE_STACK_SIZE:-131072}}" \
         VIBE_WASM_PRE_GROW_PAGES="${VIBE_WASM_PRE_GROW_PAGES:-${VIBE_GENERATION_WASM_PRE_GROW_PAGES:-0}}" \
         VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE="${VIBE_DISABLE_PERSISTENT_ARTIFACT_CACHE:-${VIBE_GENERATION_DISABLE_PERSISTENT_ARTIFACT_CACHE:-1}}" \
         VIBE_SKIP_RUN_INIT="${VIBE_SKIP_RUN_INIT:-${VIBE_GENERATION_SKIP_RUN_INIT:-1}}" \

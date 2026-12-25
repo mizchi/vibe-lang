@@ -1110,40 +1110,68 @@ export fn gen_compact_fingerprint_hash_body(_ enable_rc: Bool) -> Bytes {
 /// every step; reducing modulo 2^53 commutes with i64 wraparound (2^53 divides
 /// 2^64), so masking once at the end yields the same value, and MutMap's slot
 /// order -- which its iteration order is -- does not move.
-/// local0 = s (param). Extra i32: local1=base_ptr, local2=len, local3=cur.
-/// Extra i64: local4=h. meta=(3,1).
+///
+/// Eight bytes `a..h` at a time, folded in place: neighbours into `a*31 + b`,
+/// those into fours with 31^2, those into one value with 31^4, which is what
+/// eight steps of the recurrence add to `h * 31^8`. No lane carries into the
+/// next (255 * 32 fits 16 bits, 8160 * 962 fits 32), and only the last fold
+/// waits for the previous `h`. The byte loop finishes the last seven or fewer.
+/// local0 = s (param). Extra i32: local1=cur, local2=end.
+/// Extra i64: local3=h, local4=x. meta=(2,2).
 export fn gen_hash_string31_body(_ enable_rc: Bool) -> Bytes {
   let b = bytebuf_new()
-  let base_l = 1
-  let len_l = 2
-  let cur_l = 3
-  let h_l = 4
+  let cur_l = 1
+  let end_l = 2
+  let h_l = 3
+  let x_l = 4
   emit_local_get(buf = b, idx = 0)
   emit_i64_const(buf = b, value = 32)
   emit_i64_shr_s(b)
   emit_i32_wrap_i64(b)
-  emit_local_set(buf = b, idx = base_l)
+  emit_local_tee(buf = b, idx = cur_l)
   emit_local_get(buf = b, idx = 0)
-  emit_i64_const(buf = b, value = 4294967295)
-  emit_i64_and(b)
   emit_i32_wrap_i64(b)
-  emit_local_set(buf = b, idx = len_l)
-  emit_i32_const(buf = b, value = 0)
-  emit_local_set(buf = b, idx = cur_l)
+  emit_i32_add(b)
+  emit_local_set(buf = b, idx = end_l)
   emit_i64_const(buf = b, value = 5381)
   emit_local_set(buf = b, idx = h_l)
   emit_block_void(b)
   emit_loop_void(b)
+  emit_i32_const(buf = b, value = 8)
+  emit_local_get(buf = b, idx = end_l)
   emit_local_get(buf = b, idx = cur_l)
-  emit_local_get(buf = b, idx = len_l)
+  emit_i32_sub(b)
+  emit_i32_gt_u(b)
+  emit_br_if(buf = b, label = 1)
+  emit_local_get(buf = b, idx = cur_l)
+  emit_i64_load(buf = b, align = 0, offset = 0)
+  emit_local_set(buf = b, idx = x_l)
+  hash31_fold_lanes(b = b, x_l = x_l, mask = 71777214294589695, width = 8, factor = 31)
+  hash31_fold_lanes(b = b, x_l = x_l, mask = 281470681808895, width = 16, factor = 961)
+  hash31_fold_lanes(b = b, x_l = x_l, mask = 4294967295, width = 32, factor = 923521)
+  emit_local_get(buf = b, idx = h_l)
+  emit_i64_const(buf = b, value = 852891037441)
+  emit_i64_mul(b)
+  emit_local_get(buf = b, idx = x_l)
+  emit_i64_add(b)
+  emit_local_set(buf = b, idx = h_l)
+  emit_local_get(buf = b, idx = cur_l)
+  emit_i32_const(buf = b, value = 8)
+  emit_i32_add(b)
+  emit_local_set(buf = b, idx = cur_l)
+  emit_br(buf = b, label = 0)
+  emit_end(b)
+  emit_end(b)
+  emit_block_void(b)
+  emit_loop_void(b)
+  emit_local_get(buf = b, idx = cur_l)
+  emit_local_get(buf = b, idx = end_l)
   emit_i32_ge_u(b)
   emit_br_if(buf = b, label = 1)
   emit_local_get(buf = b, idx = h_l)
   emit_i64_const(buf = b, value = 31)
   emit_i64_mul(b)
-  emit_local_get(buf = b, idx = base_l)
   emit_local_get(buf = b, idx = cur_l)
-  emit_i32_add(b)
   emit_i32_load8_u(buf = b, align = 0, offset = 0)
   emit_i64_extend_i32_u(b)
   emit_i64_add(b)
@@ -1163,6 +1191,24 @@ export fn gen_hash_string31_body(_ enable_rc: Bool) -> Bytes {
     emit_i64_shl(b)
   }
   b
+}
+
+/// `x = (x & mask) * factor + ((x >> width) & mask)`: join each lane of
+/// `width` bits with its upper neighbour. The lower lane holds the earlier
+/// byte (loads are little-endian), so it is the one that is multiplied.
+fn hash31_fold_lanes(b: Bytes, x_l: Int, mask: Int, width: Int, factor: Int) -> Unit {
+  emit_local_get(buf = b, idx = x_l)
+  emit_i64_const(buf = b, value = mask)
+  emit_i64_and(b)
+  emit_i64_const(buf = b, value = factor)
+  emit_i64_mul(b)
+  emit_local_get(buf = b, idx = x_l)
+  emit_i64_const(buf = b, value = width)
+  emit_i64_shr_u(b)
+  emit_i64_const(buf = b, value = mask)
+  emit_i64_and(b)
+  emit_i64_add(b)
+  emit_local_set(buf = b, idx = x_l)
 }
 
 /// __rt_map_cap_for(count: Int) -> Int  [type 3: (i64) -> i64]

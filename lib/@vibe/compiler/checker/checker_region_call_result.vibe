@@ -32,7 +32,18 @@
 //# that spelling.
 
 import @vibe/compiler/core {
-  BindingOrigin, Expr, Type, TypeEnv, TypeExpr, env_bind, env_lookup, env_lookup_binding, env_name_index_find, expr_children
+  BindingOrigin,
+  Expr,
+  Type,
+  TypeEnv,
+  TypeExpr,
+  env_bind,
+  env_lookup,
+  env_lookup_binding,
+  env_name_index_find,
+  env_name_index_has_tail_names,
+  env_name_index_is_tail_base,
+  expr_children
 }
 
 import @vibe/compiler/checker/builtin_sigs {
@@ -400,6 +411,7 @@ export fn retention_name_scope(env: TypeEnv, name: String) -> Int {
   let mut found = false
   let mut scope = 0
   let mut done = false
+  let mut behind = false
   while !done {
     match cur {
       EnvBind(n, _, rest) => {
@@ -440,10 +452,14 @@ export fn retention_name_scope(env: TypeEnv, name: String) -> Int {
       },
       // A name in an accelerator index is a module-level or imported one;
       // the index is otherwise looked through (see `env_marker_before`).
-      EnvCached(index, _, rest) => if !found && env_name_index_find(index = index, name = name) >= 0 {
+      EnvCached(index, _, rest) => if env_name_index_is_tail_base(index) && (found || behind) {
+        // Only module-level bindings are left, and no function boundary.
+        done = true
+      } else if !found && env_name_index_find(index = index, name = name) >= 0 {
         scope = 2
         done = true
       } else {
+        behind = behind || env_name_index_has_tail_names(index)
         cur = rest
       },
       _ => {
