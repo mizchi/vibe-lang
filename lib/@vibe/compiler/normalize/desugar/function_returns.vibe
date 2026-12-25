@@ -4,10 +4,6 @@ import @vibe/compiler/core {
   Expr, Stmt, TypeExpr, __to_string, collect_top_level_fn_alias_renames, sort_perm_by_names
 }
 
-import @vibe/ast {
-  impl_target_key
-}
-
 import @vibe/core {
   array_empty, struct MutMap
 }
@@ -40,8 +36,16 @@ import ./equality_type_shapes.vibe {
   ty_to_row_shape
 }
 
+import ./formal_positions.vibe {
+  mentions_any_formal
+}
+
 import ./formal_scope.vibe {
-  mark_called_formal_name, mark_formal_names
+  mark_called_formal_name
+}
+
+import ./state.vibe {
+  dtd_generic_signatures
 }
 
 import ./type_name_occurrences.vibe {
@@ -76,27 +80,15 @@ fn collect_fn_eq_return_shape(out: Array[(String, String)], fname: String, tpara
   }
 }
 
-/// The signature of a function whose result mentions its own type parameters:
-/// a call of it reads them from its arguments (`-> Cell[A]` for `made(1)`).
+/// Record a function whose result mentions its own type parameters: a call of
+/// it reads them from its arguments (`-> Cell[A]` for `made(1)`).
 fn collect_fn_generic_signature(out: Array[(String, String)], fname: String, tparams: Array[String], fparams: Array[(String, Option[TypeExpr])], ret: Option[TypeExpr], read_aliases: Bool) -> Unit {
   match ret {
-    Some(result) => {
-      let marked = mark_formal_names(t = result, formals = tparams)
-      if impl_target_key(marked) != impl_target_key(result) {
-        let params = for param in fparams {
-          match param.1 {
-            Some(t) => mark_formal_names(t = if read_aliases {
-              expand_aliases_beside(t = t, formals = tparams)
-            } else {
-              t
-            }, formals = tparams),
-            None => TyUnit
-          }
-        }
-        Array::push(out, value = (generic_signature_key(fname), impl_target_key(TyFn(params, marked, None))))
-      } else {
-        ()
-      }
+    Some(result) => if mentions_any_formal(t = result, formals = tparams) {
+      Array::push(out, value = (generic_signature_key(fname), __to_string(Array::length(dtd_generic_signatures))))
+      Array::push(dtd_generic_signatures, value = (tparams, fparams, result, read_aliases))
+    } else {
+      ()
     },
     None => ()
   }
@@ -139,6 +131,7 @@ fn collect_fn_return_rows(out: Array[(String, String)], fname: String, tparams: 
 /// types as they are written.
 export fn collect_fn_returns(_ stmts: Array[Stmt], read_aliases: Bool) -> Array[(String, String)] {
   let out = array_empty()
+  Array::truncate(dtd_generic_signatures, length = 0)
   let mut i = 0
   while i < Array::length(stmts) {
     match Array::get(stmts, at = i) {

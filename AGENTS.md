@@ -524,6 +524,7 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_argument_witness_test.vibe`,
 `fixtures/generic_result_in_generic_test.vibe`,
 `fixtures/phantom_argument_witness_test.vibe`,
+`fixtures/phantom_argument_container_test.vibe`,
 `fixtures/derived_constructor_parameter_test.vibe`,
 `fixtures/inherited_trait_method_slot_test.vibe`,
 `fixtures/derived_show_witness_test.vibe`,

@@ -61,7 +61,14 @@ import ./callable_names.vibe {
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_expand_alias_ty, eq_subst_ty, expand_recorded_type, member_type_at, readable_array_element, written_type
+  declared_type_name,
+  eq_expand_alias_ty,
+  eq_subst_ty,
+  expand_aliases_beside,
+  expand_recorded_type,
+  member_type_at,
+  readable_array_element,
+  written_type
 }
 
 import ./equality_shape_queries.vibe {
@@ -100,7 +107,13 @@ import ./renderer_scope.vibe {
 }
 
 import ./state.vibe {
-  dtd_eq_enum_decls, dtd_eq_generic_structs, dtd_eq_generic_types, dtd_eq_injected, dtd_mutable_generic_structs, dtd_struct_field_decls
+  dtd_eq_enum_decls,
+  dtd_eq_generic_structs,
+  dtd_eq_generic_types,
+  dtd_eq_injected,
+  dtd_generic_signatures,
+  dtd_mutable_generic_structs,
+  dtd_struct_field_decls
 }
 
 import ./trait_bounds.vibe {
@@ -1408,12 +1421,8 @@ export fn dtd_scalar_float_show_witness(cname: String, m: String, sigs: Array[(S
 /// that none of them tells is not read (`unread_argument`). None where that is
 /// all of them.
 fn signature_call_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
-  let signature = match called_fn_fact(name = name, key_of = generic_signature_key, var_types = vars, fn_returns = returns) {
-    Some(key) => impl_target_from_key(key),
-    None => None
-  }
-  match signature {
-    Some(TyFn(params, result, _)) => {
+  match called_generic_signature(name = name, vars = vars, returns = returns) {
+    Some((params, result)) => {
       let formals = marked_formals_of(result)
       let mut told = false
       let found = for formal in formals {
@@ -1437,6 +1446,33 @@ fn signature_call_target(name: String, args: Array[Expr], structs: Array[(String
       }
     },
     _ => None
+  }
+}
+
+/// The parameter types and the result of the function that a call of `name`
+/// reaches, with its type parameters marked (`mark_formal_name`). None where the
+/// result mentions none of them.
+fn called_generic_signature(name: String, vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[(Array[TypeExpr], TypeExpr)] {
+  let at = match called_fn_fact(name = name, key_of = generic_signature_key, var_types = vars, fn_returns = returns) {
+    Some(position) => dtd_tuple_index_of(position),
+    None => None
+  }
+  match at {
+    Some(i) => {
+      let (formals, params, result, read_aliases) = Array::get(dtd_generic_signatures, at = i)
+      let types = for param in params {
+        match param.1 {
+          Some(t) => mark_formal_names(t = if read_aliases {
+            expand_aliases_beside(t = t, formals = formals)
+          } else {
+            t
+          }, formals = formals),
+          None => TyUnit
+        }
+      }
+      Some((types, mark_formal_names(t = result, formals = formals)))
+    },
+    None => None
   }
 }
 
