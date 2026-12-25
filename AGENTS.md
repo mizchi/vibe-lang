@@ -459,7 +459,8 @@ a type parameter of the caller (`same(a, b)` for `a: Cell[T]` inside `[T: Eq]`,
 (`witnessed_equals_closure`, `witnessed_show_closure`), and is refused where `T`
 has none. An argument that the derived method reads no value of needs nothing:
 `B` of `struct Pair[A, B] { value: A }` can have no bound, and no argument of
-the call has to tell it (`without_phantom_arguments`). A written method is taken
+the call has to tell it (`without_phantom_arguments`). An alias in a field is
+expanded first (`type Drop[X] = Int`). A written method is taken
 to read every argument. The bare `A` that `fn made[A](..) -> A` returns is no
 type parameter of the caller, whatever its spelling, so it has a mark of its own
 (`mark_called_formal_name`, #4315). Inside a generic body such a result is

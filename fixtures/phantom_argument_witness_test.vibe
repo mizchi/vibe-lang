@@ -24,6 +24,22 @@ enum Loop[A, B] {
   Next(Loop[A, B])
 } derive (Eq, Show)
 
+// An alias can drop an argument, or give its arguments in another order.
+type Drop[X] = Int
+
+type Swap[X, Y] = Pair[Y, X]
+
+struct Aliased[A, B] {
+  value: A;
+  tag: Drop[B];
+  p: Swap[B, A]
+} derive (Eq, Show)
+
+enum Choice[A, B] {
+  One(Swap[B, A]);
+  Two(A, Array[Drop[B]])
+} derive (Eq, Show)
+
 struct Both[A, B] {
   a: A;
   b: Pair[B, A]
@@ -43,7 +59,7 @@ impl [A, B] Key for Pair[A, B] {
   }
 }
 
-// The derived methods of a recursive type are reached through a trait that
+// The derived methods of a generic enum are reached through a trait that
 // extends `Eq` or `Show`.
 impl [A, B] Key for Loop[A, B] {
   key(self: Loop[A, B]) -> Int {
@@ -51,8 +67,20 @@ impl [A, B] Key for Loop[A, B] {
   }
 }
 
+impl [A, B] Key for Choice[A, B] {
+  key(self: Choice[A, B]) -> Int {
+    2
+  }
+}
+
 trait Disp: Show {
   disp(Self) -> Int
+}
+
+impl [A, B] Disp for Choice[A, B] {
+  disp(self: Choice[A, B]) -> Int {
+    3
+  }
 }
 
 impl [A, B] Disp for Loop[A, B] {
@@ -113,6 +141,22 @@ fn wrap_show[A: Show, B](_ x: Wrap[A, B]) -> String {
   show(x)
 }
 
+fn aliased_same[B](_ x: Aliased[Float64, B], _ y: Aliased[Float64, B]) -> Bool {
+  same(x, y)
+}
+
+fn aliased_show[B](_ x: Aliased[Float64, B]) -> String {
+  show(x)
+}
+
+fn choice_same[A: Eq, B](_ x: Choice[A, B], _ y: Choice[A, B]) -> Bool {
+  same_key(x, y)
+}
+
+fn choice_show[A: Show, B](_ x: Choice[A, B]) -> String {
+  show_disp(x)
+}
+
 fn rebound[B: Eq](_ x: Pair[Float64, B], _ y: Pair[Float64, B]) -> Bool {
   let inner = [B: Eq](k: B) -> Bool {
     k == k && same(x, y)
@@ -136,6 +180,10 @@ fn pair_of(_ v: Float64) -> Pair[Float64, String] {
   Pair::{ value: v }
 }
 
+fn aliased_of(_ v: Float64) -> Aliased[Float64, String] {
+  Aliased::{ value: 1.5, tag: 3, p: Pair::{ value: v } }
+}
+
 fn wrap_of(_ v: Float64) -> Wrap[Float64, Bool] {
   Wrap::{ p: Pair::{ value: v }, o: Some(Rev::{ value: v }) }
 }
@@ -155,6 +203,23 @@ test "an unbounded argument that no field holds" {
 test "inside a type and an `Option`" {
   assert_eq(wrap_same(wrap_of(1.5), wrap_of(1.5)), true)
   assert_eq(wrap_same(wrap_of(1.5), wrap_of(2.5)), false)
+}
+
+test "that an alias drops" {
+  assert_eq(aliased_same(aliased_of(1.5), aliased_of(1.5)), true)
+  assert_eq(aliased_same(aliased_of(1.5), aliased_of(2.5)), false)
+  assert_eq(aliased_show(aliased_of(2.5)), "<Aliased { value: 1.5, tag: 3, p: Pair { value: 2.5 } }>")
+  let a: Choice[Float64, String] = Two(1.5, [3])
+  let b: Choice[Float64, String] = Two(1.5, [3])
+  let c: Choice[Float64, String] = Two(2.5, [3])
+  let d: Choice[Float64, String] = One(Pair::{ value: 1.5 })
+  let e: Choice[Float64, String] = One(Pair::{ value: 1.5 })
+  assert_eq(choice_same(a, b), true)
+  assert_eq(choice_same(a, c), false)
+  assert_eq(choice_same(d, e), true)
+  assert_eq(choice_same(a, d), false)
+  assert_eq(choice_show(a), "<Two(1.5, [3])>")
+  assert_eq(choice_show(d), "<One(Pair { value: 1.5 })>")
 }
 
 test "in a recursive type" {
