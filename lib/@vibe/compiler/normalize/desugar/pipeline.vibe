@@ -81,7 +81,7 @@ import ./derive_operations.vibe {
 }
 
 import ./derive_pass.vibe {
-  desugar_derives
+  desugar_derives_with
 }
 
 import ./equality_content_types.vibe {
@@ -112,8 +112,12 @@ import ./int32.vibe {
   program_mentions_int32, refuse_int32_owned_decls, refuse_rowless_int32_program, rewrite_int32_stmts_vouched
 }
 
+import ./pass_marks.vibe {
+  desugar_pass_marks, pass_mark_call_placement, pass_mark_int32, pass_mark_ordering, pass_mark_spread
+}
+
 import ./formal_scope.vibe {
-  scope_formals_reset
+  bound_type_param_keys, scope_formals_reset
 }
 
 import ./function_returns.vibe {
@@ -430,11 +434,11 @@ fn desugar_trait_dicts_module_impl(own: Array[Stmt], ctx: Array[Stmt], module_ta
 /// `to_string` for them. A declaration written without those derives gains
 /// them here; one that defines such an operation by hand instead is refused,
 /// since its signature need not be the one the importers were checked against.
-fn dtd_append_prelude_ordering(_ stmts: Array[Stmt]) -> Unit with Exception {
+fn dtd_append_prelude_ordering(stmts: Array[Stmt], may_use: Bool) -> Unit with Exception {
   if dtd_stmts_derive_ord(stmts) && dtd_ordering_foreign_shadow(stmts) {
     throw("`derive (Ord)` generates `compare` returning the prelude `Ordering` (`Less` / `Equal` / `Greater`), but a module in this program declares its own `Ordering` or one of those constructors; rename that declaration")
   } else if !stmts_shadow_prelude_ordering(stmts) {
-    if stmts_use_prelude_ordering(stmts) {
+    if may_use && stmts_use_prelude_ordering(stmts) {
       Array::push(stmts, value = prelude_ordering_stmt())
     }
   } else {
@@ -841,7 +845,13 @@ fn dtd_run(stmts: Array[Stmt], rows: DtdTypedRows, ctx_int32_free: Bool, report:
   // Compare source calls before optimizers can replace their callees or add
   // hoisted capture arguments. Their subsequent positional calls are already
   // canonical and must not be interpreted as fresh written arguments.
-  lower_checked_call_placements(stmts = stmts, require_checked = true)
+  //
+  // #3483: this pass, the 32-bit one, the spread one and the prelude
+  // `Ordering` each run only when the program holds what they look for.
+  let marks = desugar_pass_marks(stmts)
+  if (marks&pass_mark_call_placement()) != 0 {
+    lower_checked_call_placements(stmts = stmts, require_checked = true)
+  }
   // #3543: round every `Float` arithmetic result to f32 before any pass
   // below copies or hoists the expressions that hold one. #3629: and mark
   // every float operation's operands, before the `+` / `<` rewrite below
@@ -852,12 +862,16 @@ fn dtd_run(stmts: Array[Stmt], rows: DtdTypedRows, ctx_int32_free: Bool, report:
   // #3976: a module's context sits at own_limit .. own_limit + ctx_len until
   // the trait namespace operations below grow the own region.
   let own_lim = Array::get(dtd_own_limit, at = 0)
-  let i32_free_from = if ctx_int32_free && own_lim >= 0 {
+  // Where nothing spells either type, every statement is vouched for.
+  let i32_absent = (marks&pass_mark_int32()) == 0
+  let i32_free_from = if ctx_int32_free && own_lim >= 0 && !i32_absent {
     own_lim
   } else {
     0
   }
-  let i32_free_to = if ctx_int32_free && own_lim >= 0 {
+  let i32_free_to = if i32_absent {
+    Array::length(stmts)
+  } else if ctx_int32_free && own_lim >= 0 {
     own_lim + Array::get(dtd_ctx_len, at = 0)
   } else {
     0
@@ -868,10 +882,12 @@ fn dtd_run(stmts: Array[Stmt], rows: DtdTypedRows, ctx_int32_free: Bool, report:
   rewrite_map_scalar_key_stmts(stmts = stmts, offs = map_scalar_offs, dynamic = map_dynamic_offs)
   // #790: lower array-literal spreads first, so no downstream pass or codegen
   // ever sees a raw ESpread.
-  desugar_array_spread(stmts)
+  if (marks&pass_mark_spread()) != 0 {
+    desugar_array_spread(stmts)
+  }
   // #3042: the prelude `Ordering` joins a program that builds one, before
   // any pass below collects the program's declared types.
-  dtd_append_prelude_ordering(stmts)
+  dtd_append_prelude_ordering(stmts = stmts, may_use = (marks&pass_mark_ordering()) != 0)
   // #1070 (narrow slice): inline a trivial pass-through wrapper
   // (`let apply = (f) -> { f() }`, body EXACTLY a same-arity direct call to
   // its own sole parameter, nothing else) at each matching call site
@@ -923,14 +939,17 @@ fn dtd_run(stmts: Array[Stmt], rows: DtdTypedRows, ctx_int32_free: Bool, report:
   user_assert_eq_reset(stmts)
   dtd_builtin_iterator_reset(stmts)
   eq_tuple_uid_reset()
-  eq_known_types_reset(stmts)
+  // Read once for the two passes below: nothing between them binds or drops a
+  // type parameter.
+  let type_param_keys = bound_type_param_keys(stmts)
+  eq_known_types_reset(stmts = stmts, type_param_keys = type_param_keys)
   // #3947: one spelling for every applied trait key, as the checker gave its
   // modules, before any collector reads an impl's key or a bound.
   let key_errors = canonicalize_trait_ref_aliases(stmts)
   if Array::length(key_errors) > 0 {
     throw(Array::get(key_errors, at = 0))
   }
-  desugar_derives(stmts)
+  desugar_derives_with(stmts = stmts, type_param_keys = type_param_keys)
   // #2205's reset used to be HERE and is now at the LANE boundary
   // (`desugar_trait_dicts_with_typed_eq`, and the per-module driver after its
   // last module). Its purpose is unchanged -- the derive generators above are

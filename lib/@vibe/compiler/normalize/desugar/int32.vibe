@@ -121,7 +121,13 @@ fn i32_name(_ n: String) -> Bool {
 }
 
 fn i32_qualified(_ n: String) -> Bool {
-  String::starts_with(n, prefix = "Int32::") || String::starts_with(n, prefix = "UInt32::") || n == "Int::to_int32" || n == "Int::to_uint32" || n == "Int::wrap_int32" || n == "Int::wrap_uint32"
+  // The first byte (`I` or `U`) rules out almost every identifier.
+  if String::length(n) == 0 {
+    false
+  } else {
+    let first = String::char_code_at(n, at = 0)
+    (first == 73 || first == 85) && (String::starts_with(n, prefix = "Int32::") || String::starts_with(n, prefix = "UInt32::") || n == "Int::to_int32" || n == "Int::to_uint32" || n == "Int::wrap_int32" || n == "Int::wrap_uint32")
+  }
 }
 
 fn i32_ty_mentions(_ t: TypeExpr) -> Bool {
@@ -152,7 +158,12 @@ fn i32_opt_ty_mentions(_ t: Option[TypeExpr]) -> Bool {
 }
 
 fn i32_expr_mentions(_ e: Expr) -> Bool {
-  expr_any_node(expr = e, pred = (n) -> match n {
+  expr_any_node(expr = e, pred = node_spells_int32)
+}
+
+/// Whether this node alone, not one below it, spells `Int32` or `UInt32`.
+export fn node_spells_int32(_ e: Expr) -> Bool {
+  match e {
     EIdent(name, _) => i32_qualified(name),
     EFn(_, _, params, ret, _, _) => {
       let mut hit = i32_opt_ty_mentions(ret)
@@ -166,7 +177,7 @@ fn i32_expr_mentions(_ e: Expr) -> Bool {
     },
     ERecord(_, _, targs) => i32_tys_mention(targs),
     _ => false
-  })
+  }
 }
 
 fn i32_variants_mention(_ variants: Array[(String, Array[TypeExpr])]) -> Bool {
@@ -192,9 +203,9 @@ fn i32_sigs_mention(_ sigs: Array[(String, Array[TypeExpr], TypeExpr)]) -> Bool 
 }
 
 fn i32_stmt_mentions(_ stmt: Stmt) -> Bool {
-  match stmt {
-    SLet(_, _, _, ty, body) => i32_opt_ty_mentions(ty) || i32_expr_mentions(body),
-    SLetMut(_, ty, body) => i32_opt_ty_mentions(ty) || i32_expr_mentions(body),
+  stmt_types_spell_int32(stmt) || match stmt {
+    SLet(_, _, _, _, body) => i32_expr_mentions(body),
+    SLetMut(_, _, body) => i32_expr_mentions(body),
     SLetPat(_, body) => i32_expr_mentions(body),
     STest(_, body) => i32_expr_mentions(body),
     SBench(_, body) => i32_expr_mentions(body),
@@ -214,6 +225,17 @@ fn i32_stmt_mentions(_ stmt: Stmt) -> Bool {
       }
       found
     },
+    SModule(_, _, inner) => program_mentions_int32(inner),
+    _ => false
+  }
+}
+
+/// Whether a type `stmt` itself declares or is annotated with spells `Int32`
+/// or `UInt32`. The expressions it holds are not read, nor is a nested module.
+export fn stmt_types_spell_int32(_ stmt: Stmt) -> Bool {
+  match stmt {
+    SLet(_, _, _, ty, _) => i32_opt_ty_mentions(ty),
+    SLetMut(_, ty, _) => i32_opt_ty_mentions(ty),
     SStruct(_, _, fields, _, _, _) => {
       let mut found = false
       for f in fields {
@@ -235,7 +257,6 @@ fn i32_stmt_mentions(_ stmt: Stmt) -> Bool {
     // spells the type one this lane must refuse.
     SImpl(_, _, _, _) => false,
     SExternLet(_, ty) => i32_ty_mentions(ty),
-    SModule(_, _, inner) => program_mentions_int32(inner),
     _ => false
   }
 }

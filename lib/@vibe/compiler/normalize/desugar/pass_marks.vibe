@@ -1,0 +1,129 @@
+//# Pass marks (#3483)
+//
+// Four passes at the start of the trait-dict desugar rewrite something few
+// programs hold, and each used to walk every expression to learn that. One
+// walk answers all four, with the passes' own node tests. A set mark only
+// sends a pass to its own scan, which stays the authority; a clear mark is
+// proof that the scan would find nothing. No pass before the last of the four
+// introduces what a later one looks for, so one answer holds for all.
+
+import @vibe/compiler/core {
+  Expr,
+  Stmt,
+  expr_child_at,
+  expr_children_pop,
+  expr_children_push,
+  expr_children_top,
+  node_names_prelude_ordering,
+  stmt_declares_prelude_ordering_use
+}
+
+import ./call_placement_lowering.vibe {
+  node_needs_call_placement
+}
+
+import ./int32.vibe {
+  node_spells_int32, stmt_types_spell_int32
+}
+
+/// What `lower_checked_call_placements` rewrites: a placement not applied yet,
+/// or a labeled argument.
+export fn pass_mark_call_placement() -> Int {
+  1
+}
+
+/// An array spread (`desugar_array_spread`).
+export fn pass_mark_spread() -> Int {
+  2
+}
+
+/// `Int32` / `UInt32`, in a type or a qualified name (`program_mentions_int32`).
+export fn pass_mark_int32() -> Int {
+  4
+}
+
+/// A use of the prelude `Ordering` (`stmts_use_prelude_ordering`).
+export fn pass_mark_ordering() -> Int {
+  8
+}
+
+/// The union of the marks of everything `stmts` holds.
+export fn desugar_pass_marks(_ stmts: Array[Stmt]) -> Int {
+  let mut marks = 0
+  let mut i = 0
+  while i < Array::length(stmts) {
+    let stmt = Array::get(stmts, at = i)
+    marks = marks|mark_when(hit = stmt_types_spell_int32(stmt), mark = pass_mark_int32())|mark_when(hit = stmt_declares_prelude_ordering_use(stmt), mark = pass_mark_ordering())|stmt_body_marks(stmt)
+    i = i + 1
+  }
+  marks
+}
+
+fn stmt_body_marks(_ stmt: Stmt) -> Int {
+  match stmt {
+    SLet(_, _, _, _, body) => expr_marks(body),
+    SLetMut(_, _, body) => expr_marks(body),
+    SLetPat(_, body) => expr_marks(body),
+    SExpr(body) => expr_marks(body),
+    STest(_, body) => expr_marks(body),
+    SBench(_, body) => expr_marks(body),
+    SExample(_, body) => expr_marks(body),
+    SFnDecl(_, _, body, requires, ensures) => expr_marks(body)|exprs_marks(requires)|exprs_marks(ensures),
+    SModule(_, _, inner) => desugar_pass_marks(inner),
+    _ => 0
+  }
+}
+
+fn exprs_marks(_ exprs: Array[Expr]) -> Int {
+  let mut marks = 0
+  let mut i = 0
+  while i < Array::length(exprs) {
+    marks = marks|expr_marks(Array::get(exprs, at = i))
+    i = i + 1
+  }
+  marks
+}
+
+fn expr_marks(_ expr: Expr) -> Int {
+  match expr {
+    EIdent(_, _) => type_name_marks(expr)|ordering_marks(expr),
+    EInt(_) => 0,
+    EString(_, _) => 0,
+    _ => {
+      let mut marks = match expr {
+        EFn(_, _, _, _, _, _) => type_name_marks(expr),
+        ERecord(_, _, _) => type_name_marks(expr),
+        EMatch(_, _) => ordering_marks(expr),
+        ECall(_, _, _, _) => mark_when(hit = node_needs_call_placement(expr), mark = pass_mark_call_placement()),
+        ELabeledArg(_, _, _) => pass_mark_call_placement(),
+        ESpread(_) => pass_mark_spread(),
+        _ => 0
+      }
+      let mark = expr_children_push(expr)
+      let top = expr_children_top()
+      let mut i = mark
+      while i < top {
+        marks = marks|expr_marks(expr_child_at(i))
+        i = i + 1
+      }
+      expr_children_pop(mark)
+      marks
+    }
+  }
+}
+
+fn type_name_marks(_ expr: Expr) -> Int {
+  mark_when(hit = node_spells_int32(expr), mark = pass_mark_int32())
+}
+
+fn ordering_marks(_ expr: Expr) -> Int {
+  mark_when(hit = node_names_prelude_ordering(expr), mark = pass_mark_ordering())
+}
+
+fn mark_when(hit: Bool, mark: Int) -> Int {
+  if hit {
+    mark
+  } else {
+    0
+  }
+}
