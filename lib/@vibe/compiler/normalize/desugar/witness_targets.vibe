@@ -363,9 +363,10 @@ fn ending_target(arg: Expr, held: Bool, struct_sets: Array[(String, Array[String
     EAssignOp(_, _, _, body, _) => read_target(arg = body, held = held, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
     EIf(_, yes, no) => join_values(first = read_target(arg = yes, held = held, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), second = read_target(arg = no, held = held, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)),
     EMatch(scrut, arms) => {
+      let scrutinee = scrutinee_held_type(scrut = scrut, arms = arms, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       let mut joined: Option[TypeExpr] = None
       for i, arm in arms {
-        let t = read_target(arg = arm.1, held = held, struct_sets = struct_sets, var_types = arm_environment(scrut = scrut, p = arm.0, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns)
+        let t = read_target(arg = arm.1, held = held, struct_sets = struct_sets, var_types = arm_environment(scrutinee = scrutinee, p = arm.0, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns)
         joined = if i == 0 {
           t
         } else {
@@ -424,29 +425,48 @@ export fn element_held_type_into(rows: Array[(String, String)], name: String, it
   }
 }
 
-/// What the body of an arm `p => ..` over `scrut` reads its type from.
-fn arm_environment(scrut: Expr, p: Pat, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+/// What the body of an arm `p => ..` reads its type from; `scrutinee` is
+/// `scrutinee_held_type`.
+fn arm_environment(scrutinee: Option[TypeExpr], p: Pat, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
   let bound: Array[String] = []
   collect_pat_binders(p = p, out = bound)
   if Array::length(bound) == 0 {
     var_types
   } else {
     let rows: Array[(String, String)] = []
-    pattern_held_types_into(rows = rows, scrut = scrut, p = p, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    match scrutinee {
+      Some(t) => pattern_part_types_into(rows = rows, p = p, t = t),
+      None => ()
+    }
     binder_scope(env = var_types, names = bound, rows = rows, fn_returns = fn_returns)
   }
 }
 
-/// The types of the names that the pattern `p` binds in a value `scrut`, for a
-/// value that holds one of them.
-export fn pattern_held_types_into(rows: Array[(String, String)], scrut: Expr, p: Pat, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit {
-  match value_part_type(value = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(t) => pattern_part_types_into(rows = rows, p = p, t = bound_type(t = expand_recorded_type(t), mutable = true)),
-    None => ()
+/// The type of `scrut`, the value that `arms` match, for a value that holds a
+/// part of it; None where no arm binds one. It is one type for every arm.
+export fn scrutinee_held_type(scrut: Expr, arms: Array[(Pat, Expr)], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  if Array::any(arms, f = (arm) -> binds_part(arm.0)) {
+    match value_part_type(value = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(t) => Some(bound_type(t = expand_recorded_type(t), mutable = true)),
+      None => None
+    }
+  } else {
+    None
   }
 }
 
-fn pattern_part_types_into(rows: Array[(String, String)], p: Pat, t: TypeExpr) -> Unit {
+fn binds_part(_ p: Pat) -> Bool {
+  match p {
+    PBind(_) => true,
+    PCtor(_, parts) => Array::any(parts, f = binds_part),
+    PTuple(parts) => Array::any(parts, f = binds_part),
+    _ => false
+  }
+}
+
+/// The types of the names that the pattern `p` binds in a value of the type
+/// `t`, for a value that holds one of them.
+export fn pattern_part_types_into(rows: Array[(String, String)], p: Pat, t: TypeExpr) -> Unit {
   match p {
     PBind(name) => held_type_into(rows = rows, name = name, t = t),
     PCtor(ctor, parts) => part_types_into(rows = rows, parts = parts, types = payload_types(ctor = ctor, t = t)),
@@ -1372,8 +1392,9 @@ export fn dtd_scalar_float_show_witness(cname: String, m: String, sigs: Array[(S
 }
 
 /// The type of a call of `name`, whose declared result mentions its own type
-/// parameters: each is read from the arguments the signature puts it in. None
-/// where one of them is not readable there.
+/// parameters: each is read from the arguments the signature puts it in. One
+/// that none of them tells is not read (`unread_argument`). None where that is
+/// all of them.
 fn signature_call_target(name: String, args: Array[Expr], structs: Array[(String, Array[String])], vars: Array[(String, String)], returns: Array[(String, String)]) -> Option[TypeExpr] {
   let signature = match called_fn_fact(name = name, key_of = generic_signature_key, var_types = vars, fn_returns = returns) {
     Some(key) => impl_target_from_key(key),
@@ -1382,14 +1403,17 @@ fn signature_call_target(name: String, args: Array[Expr], structs: Array[(String
   match signature {
     Some(TyFn(params, result, _)) => {
       let formals = marked_formals_of(result)
-      let found: Array[TypeExpr] = []
-      for formal in formals {
+      let mut told = false
+      let found = for formal in formals {
         match formal_at_call(formal = formal, params = params, args = args, structs = structs, vars = vars, returns = returns) {
-          Some(t) => Array::push(found, value = t),
-          None => ()
+          Some(t) => {
+            told = true
+            t
+          },
+          None => unread_argument()
         }
       }
-      if Array::length(found) == Array::length(formals) {
+      if told {
         // A bare type parameter of this scope is named as it is written, like
         // a parameter's own type.
         match eq_subst_ty(ty = result, params = formals, args = found) {

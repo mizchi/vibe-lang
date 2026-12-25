@@ -1,0 +1,199 @@
+// A type argument that a derived method reads no value of needs no witness:
+// the comparator and the renderer of a `Pair[Int, B]` look at its `Int` alone.
+// So it is through nested and recursive types; a type argument whose value is
+// read keeps its witness.
+struct Pt {
+  n: Int
+} derive (Eq, Show)
+
+struct Pair[A, B] {
+  value: A
+} derive (Eq, Show)
+
+struct Rev[B, A] {
+  value: A
+} derive (Eq, Show)
+
+struct Wrap[A, B] {
+  p: Pair[A, B];
+  o: Option[Rev[B, A]]
+} derive (Eq, Show)
+
+enum Loop[A, B] {
+  End(A);
+  Next(Loop[A, B])
+} derive (Eq, Show)
+
+struct Both[A, B] {
+  a: A;
+  b: Pair[B, A]
+} derive (Eq)
+
+trait Show {
+  to_string(Self) -> String
+}
+
+trait Key: Eq {
+  key(Self) -> Int
+}
+
+impl [A, B] Key for Pair[A, B] {
+  key(self: Pair[A, B]) -> Int {
+    1
+  }
+}
+
+// The derived methods of a recursive type are reached through a trait that
+// extends `Eq` or `Show`.
+impl [A, B] Key for Loop[A, B] {
+  key(self: Loop[A, B]) -> Int {
+    2
+  }
+}
+
+trait Disp: Show {
+  disp(Self) -> Int
+}
+
+impl [A, B] Disp for Loop[A, B] {
+  disp(self: Loop[A, B]) -> Int {
+    3
+  }
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn same_key[T: Key](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn show[T: Show](_ x: T) -> String {
+  "<\{x}>"
+}
+
+fn show_disp[T: Disp](_ x: T) -> String {
+  "<\{x}>"
+}
+
+fn pair_same[B](_ x: Pair[Float64, B], _ y: Pair[Float64, B]) -> Bool {
+  same(x, y)
+}
+
+fn pair_same_key[B](_ x: Pair[Float64, B], _ y: Pair[Float64, B]) -> Bool {
+  same_key(x, y)
+}
+
+fn rev_same[B](_ x: Rev[B, Array[Int]], _ y: Rev[B, Array[Int]]) -> Bool {
+  same(x, y)
+}
+
+fn wrap_same[A: Eq, B](_ x: Wrap[A, B], _ y: Wrap[A, B]) -> Bool {
+  same(x, y)
+}
+
+fn loop_same[A: Eq, B](_ x: Loop[A, B], _ y: Loop[A, B]) -> Bool {
+  same_key(x, y)
+}
+
+fn loop_show[B](_ x: Loop[Int, B]) -> String {
+  show_disp(x)
+}
+
+fn both_same[A: Eq, B: Eq](_ x: Both[A, B], _ y: Both[A, B]) -> Bool {
+  same(x, y)
+}
+
+fn pair_show[B](_ x: Pair[Float64, B]) -> String {
+  show(x)
+}
+
+fn wrap_show[A: Show, B](_ x: Wrap[A, B]) -> String {
+  show(x)
+}
+
+fn rebound[B: Eq](_ x: Pair[Float64, B], _ y: Pair[Float64, B]) -> Bool {
+  let inner = [B: Eq](k: B) -> Bool {
+    k == k && same(x, y)
+  }
+  inner(1)
+}
+
+fn make_pair[A, B](_ a: A) -> Pair[A, B] {
+  Pair::{ value: a }
+}
+
+fn make_rev[A, B](_ a: A) -> Rev[B, A] {
+  Rev::{ value: a }
+}
+
+fn made_same[A: Eq](_ a: A, _ b: A) -> Bool {
+  same(make_pair(a), make_pair(b)) && same(make_rev(a), make_rev(b))
+}
+
+fn pair_of(_ v: Float64) -> Pair[Float64, String] {
+  Pair::{ value: v }
+}
+
+fn wrap_of(_ v: Float64) -> Wrap[Float64, Bool] {
+  Wrap::{ p: Pair::{ value: v }, o: Some(Rev::{ value: v }) }
+}
+
+test "an unbounded argument that no field holds" {
+  assert_eq(pair_same(pair_of(1.5), pair_of(1.5)), true)
+  assert_eq(pair_same(pair_of(1.5), pair_of(2.5)), false)
+  assert_eq(pair_same_key(pair_of(1.5), pair_of(1.5)), true)
+  assert_eq(pair_same_key(pair_of(1.5), pair_of(2.5)), false)
+  let r: Rev[String, Array[Int]] = Rev::{ value: [1, 2] }
+  let s: Rev[String, Array[Int]] = Rev::{ value: [1, 2] }
+  let t: Rev[String, Array[Int]] = Rev::{ value: [1, 3] }
+  assert_eq(rev_same(r, s), true)
+  assert_eq(rev_same(r, t), false)
+}
+
+test "inside a type and an `Option`" {
+  assert_eq(wrap_same(wrap_of(1.5), wrap_of(1.5)), true)
+  assert_eq(wrap_same(wrap_of(1.5), wrap_of(2.5)), false)
+}
+
+test "in a recursive type" {
+  let a: Loop[Pt, String] = Next(End(Pt::{ n: 1 }))
+  let b: Loop[Pt, String] = Next(End(Pt::{ n: 1 }))
+  let c: Loop[Pt, String] = Next(End(Pt::{ n: 2 }))
+  assert_eq(loop_same(a, b), true)
+  assert_eq(loop_same(a, c), false)
+  let n: Loop[Int, Float64] = Next(End(7))
+  assert_eq(show_disp(n), "<Next(End(7))>")
+  assert_eq(loop_show(n), "<Next(End(7))>")
+}
+
+test "one that a nested type reads keeps its witness" {
+  let a: Both[Pt, Float64] = Both::{ a: Pt::{ n: 1 }, b: Pair::{ value: 1.5 } }
+  let b: Both[Pt, Float64] = Both::{ a: Pt::{ n: 1 }, b: Pair::{ value: 1.5 } }
+  let c: Both[Pt, Float64] = Both::{ a: Pt::{ n: 1 }, b: Pair::{ value: 2.5 } }
+  let d: Both[Pt, Float64] = Both::{ a: Pt::{ n: 2 }, b: Pair::{ value: 1.5 } }
+  assert_eq(both_same(a, b), true)
+  assert_eq(both_same(a, c), false)
+  assert_eq(both_same(a, d), false)
+}
+
+test "printed" {
+  assert_eq(pair_show(pair_of(1.5)), "<Pair { value: 1.5 }>")
+  assert_eq(wrap_show(wrap_of(1.5)), "<Wrap { p: Pair { value: 1.5 }, o: Some(Rev { value: 1.5 }) }>")
+}
+
+test "under a binder that takes its name again" {
+  assert_eq(rebound(pair_of(1.5), pair_of(1.5)), true)
+  assert_eq(rebound(pair_of(1.5), pair_of(2.5)), false)
+}
+
+test "that no argument of a call tells" {
+  assert_eq(same(make_pair(1.5), make_pair(1.5)), true)
+  assert_eq(same(make_pair(1.5), make_pair(2.5)), false)
+  assert_eq(same(make_rev([1]), make_rev([1])), true)
+  assert_eq(same(make_rev([1]), make_rev([2])), false)
+  assert_eq(made_same(1.5, 1.5), true)
+  assert_eq(made_same(1.5, 2.5), false)
+  assert_eq(show(make_pair(1.5)), "<Pair { value: 1.5 }>")
+}

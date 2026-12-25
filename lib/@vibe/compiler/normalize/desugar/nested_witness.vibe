@@ -423,16 +423,19 @@ fn constructor_formals(_ type_params: Array[String]) -> Array[String] {
 /// every argument that can bring a value of `formal` in. A type argument that
 /// none of them has a value of is `Unit`, because nothing can read it. None
 /// where one of the arguments is not readable or has a value of an unread type.
-export fn joined_argument_type(formal: String, type_params: Array[String], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+/// `read` answers a type without the arguments that the caller does not need.
+export fn joined_argument_type(formal: String, read: (TypeExpr) -> TypeExpr, type_params: Array[String], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   let constructors = constructor_formals(type_params)
   let marked = mark_formal_name(formal)
-  let read: Array[Option[TypeExpr]] = []
+  let brought: Array[Option[TypeExpr]] = []
   let mut taken = false
   for i, param in param_types {
     match param {
-      Some(written) if i < Array::length(orig_args) => {
+      Some(written) => {
         let ann = carrier_annotation(ann = written, type_params = type_params)
-        if only_takes(t = ann, name = marked) {
+        if i >= Array::length(orig_args) {
+          ()
+        } else if only_takes(t = ann, name = marked) {
           taken = true
         } else if ty_mentions_name(t = ann, name = marked) {
           let actual = match value_part_type(value = Array::get(orig_args, at = i), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
@@ -440,17 +443,17 @@ export fn joined_argument_type(formal: String, type_params: Array[String], param
             None => unread_argument()
           }
           for t in formal_positions_read(part = ann, actual = actual, formal = marked, constructors = constructors) {
-            Array::push(read, value = Some(t))
+            Array::push(brought, value = Some(t))
           }
         } else {
           ()
         }
       },
-      _ => ()
+      None => ()
     }
   }
   let mut joined: Option[TypeExpr] = None
-  for i, t in read {
+  for i, t in brought {
     joined = if i == 0 {
       t
     } else {
@@ -460,11 +463,11 @@ export fn joined_argument_type(formal: String, type_params: Array[String], param
   match joined {
     Some(written) => {
       // A function that takes the value can store into what is empty now.
-      let t = if taken {
+      let t = read(if taken {
         bound_type(t = written, mutable = false)
       } else {
         written
-      }
+      })
       if has_unread_arguments(t) {
         None
       } else {

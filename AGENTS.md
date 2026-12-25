@@ -457,8 +457,11 @@ where the bound is a subtrait (`trait Key: Eq`, #4299, #4310). A type that names
 a type parameter of the caller (`same(a, b)` for `a: Cell[T]` inside `[T: Eq]`,
 #4298) gets one that reads the `T` in it through the dictionary of `T`
 (`witnessed_equals_closure`, `witnessed_show_closure`), and is refused where `T`
-has none. The bare `A` that `fn made[A](..) -> A` returns is no type parameter of
-the caller, whatever its spelling, so it has a mark of its own
+has none. An argument that the derived method reads no value of needs nothing:
+`B` of `struct Pair[A, B] { value: A }` can have no bound, and no argument of
+the call has to tell it (`without_phantom_arguments`). A written method is taken
+to read every argument. The bare `A` that `fn made[A](..) -> A` returns is no
+type parameter of the caller, whatever its spelling, so it has a mark of its own
 (`mark_called_formal_name`, #4315). Inside a generic body such a result is
 compared, printed and dispatched at the type that the arguments of the call tell
 (`value_part_type`), and `==` and an interpolation are refused where they tell
@@ -513,6 +516,7 @@ of an open one has no type to file. Pinned by
 `fixtures/eq_pattern_bound_witness_test.vibe`,
 `fixtures/formal_argument_witness_test.vibe`,
 `fixtures/generic_result_in_generic_test.vibe`,
+`fixtures/phantom_argument_witness_test.vibe`,
 `fixtures/inherited_trait_method_slot_test.vibe`,
 `fixtures/derived_show_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,

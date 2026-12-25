@@ -314,6 +314,10 @@ import ./utilities.vibe {
   concat_expr_arrays, dict_struct_name, empty_str_array, empty_type_exprs, method_names_of_sigs, split_qualified, str_array_contains
 }
 
+import ./witness_targets.vibe {
+  scrutinee_held_type
+}
+
 import ./witness_generation.vibe {
   dict_binds_trait, method_witness_call_dicts, synth_dicts
 }
@@ -2001,12 +2005,13 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
     ESeq(a, b) => ESeq(rewrite_expr(expr = a, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns), rewrite_expr(expr = b, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)),
     EMatch(scrut, arms) => {
       let out = array_empty()
+      let held = scrutinee_held_type(scrut = scrut, arms = arms, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       let mut i = 0
       while i < Array::length(arms) {
         let (p, b) = Array::get(arms, at = i)
         // #1445 cause 3, #4265: the arm's binders get the types the scrutinee
         // gives them, and hide the outer rows of their names.
-        let arm_vars = match_arm_var_types(scrut = scrut, pat = p, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        let arm_vars = match_arm_var_types(scrut = scrut, held = held, pat = p, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         // A pattern binder of a generic's spelling is the arm's own value
         // (Codex on #3299), in the gens as in `var_types`.
         Array::push(out, value = (p, rewrite_under_binders(names = dtd_pat_binder_names(p), expr = b, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = arm_vars, fn_returns = fn_returns)))

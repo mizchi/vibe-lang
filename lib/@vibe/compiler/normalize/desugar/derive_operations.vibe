@@ -40,6 +40,10 @@ import ./name_encoding.vibe {
   concat2, idx_str
 }
 
+import ./phantom_arguments.vibe {
+  renderer_reads_argument
+}
+
 import ./renderer_scope.vibe {
   char_render_expr, show_tmp_name, unit_render_expr
 }
@@ -635,19 +639,19 @@ fn show_generic_inline(n: String, targs: Array[TypeExpr], val: Expr, known_types
     si = si + 1
   }
   if str_array_contains(arr = dtd_show_inline_stack, val = key) || same_head >= 8 {
-    // Recursive. The erased renderer is exact only at `Int` / `String`.
+    // Recursive. The erased renderer is exact only at `Int` / `String`, and at
+    // an argument it prints no value of.
     let mut safe = true
     let mut ai = 0
     while ai < Array::length(targs) {
-      match Array::get(targs, at = ai) {
-        TyName(a) => if a != "Int" && a != "String" {
-          safe = false
-        } else {
-          ()
-        },
-        _ => {
-          safe = false
-        }
+      let exact = match Array::get(targs, at = ai) {
+        TyName(a) => a == "Int" || a == "String",
+        _ => false
+      }
+      if !exact && renderer_reads_argument(head = n, at = ai) {
+        safe = false
+      } else {
+        ()
       }
       ai = ai + 1
     }

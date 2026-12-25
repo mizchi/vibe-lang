@@ -103,6 +103,10 @@ import ./nested_witness.vibe {
   NestedBinding, joined_argument_type, nested_recv_binding
 }
 
+import ./phantom_arguments.vibe {
+  without_phantom_arguments
+}
+
 import ./state.vibe {
   dtd_eq_derived_generic,
   dtd_eq_formal_witnesses,
@@ -397,13 +401,14 @@ fn nested_target_dict(target: TypeExpr, trait_name: String, dict_binds: Array[(S
 
 /// The dictionaries through which the derived method of `trait_name` for `target`
 /// reads the values in it, one for each type parameter of the enclosing function
-/// that `target` names. `witness_of` finds the one of a type parameter. Refused
-/// where one has none: the derived function sees such a value erased.
-fn formal_witnesses(target: TypeExpr, trait_name: String, witness_of: (String) -> Option[String]) -> Array[(String, String)] with Exception {
+/// that `read` names: `target` without the arguments the method does not read.
+/// `witness_of` finds the one of a type parameter. Refused where one has none:
+/// the derived function sees such a value erased.
+fn formal_witnesses(target: TypeExpr, trait_name: String, read: TypeExpr, witness_of: (String) -> Option[String]) -> Array[(String, String)] with Exception {
   let out: Array[(String, String)] = []
   let wanted = trait_ref_name(trait_name)
   let shown = hk_type_text(rename_type_names(t = target, rename = unmark_formal_name))
-  for formal in formals_in_type(target) {
+  for formal in formals_in_type(read) {
     if is_called_formal_name(formal) {
       throw(unknown_witness_type_msg(trait_name))
     }
@@ -422,13 +427,14 @@ fn formal_witnesses(target: TypeExpr, trait_name: String, witness_of: (String) -
 /// that names a type parameter of the enclosing function: `Cell[T]` compares its
 /// field through the witness of `T`, as `a == b` does there.
 fn witnessed_equals_closure(target: TypeExpr, dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Expr with Exception {
-  let witnesses = formal_witnesses(target = target, trait_name = dtd_eq_witness_trait(), witness_of = (formal) -> dtd_eq_witness_dict(dict_binds = dict_binds, traits = traits, t = formal))
+  let read = without_phantom_arguments(t = target, shown = false)
+  let witnesses = formal_witnesses(target = target, trait_name = dtd_eq_witness_trait(), read = read, witness_of = (formal) -> dtd_eq_witness_dict(dict_binds = dict_binds, traits = traits, t = formal))
   let saved = Array::length(dtd_eq_formal_witnesses)
   for witness in witnesses {
     Array::push(dtd_eq_formal_witnesses, value = witness)
   }
   let unclosed = Array::get(dtd_eq_witness_unclosed, at = 0)
-  let body = eq_for_typed(fty0 = target, lhs = EIdent("__geq_a", -1), rhs = EIdent("__geq_b", -1), known_types = dtd_eq_known_types)
+  let body = eq_for_typed(fty0 = read, lhs = EIdent("__geq_a", -1), rhs = EIdent("__geq_b", -1), known_types = dtd_eq_known_types)
   Array::truncate(dtd_eq_formal_witnesses, length = saved)
   if Array::get(dtd_eq_witness_unclosed, at = 0) > unclosed {
     let shown = hk_type_text(rename_type_names(t = target, rename = unmark_formal_name))
@@ -439,11 +445,12 @@ fn witnessed_equals_closure(target: TypeExpr, dict_binds: Array[(String, String,
 
 /// The `to_string` of a dictionary for such a `target`.
 fn witnessed_show_closure(target: TypeExpr, dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Expr with Exception {
-  let witnesses = formal_witnesses(target = target, trait_name = "Show", witness_of = (formal) -> dtd_show_witness_dict(dict_binds = dict_binds, traits = traits, head = formal))
+  let read = without_phantom_arguments(t = target, shown = true)
+  let witnesses = formal_witnesses(target = target, trait_name = "Show", read = read, witness_of = (formal) -> dtd_show_witness_dict(dict_binds = dict_binds, traits = traits, head = formal))
   for witness in witnesses {
     Array::push(dtd_show_formal_witnesses, value = witness)
   }
-  let closure = derived_show_witness(target = subst_scope_formals_ty(target), known_types = dtd_eq_known_types)
+  let closure = derived_show_witness(target = subst_scope_formals_ty(read), known_types = dtd_eq_known_types)
   Array::truncate(dtd_show_formal_witnesses, length = 0)
   closure
 }
@@ -795,6 +802,25 @@ fn dict_for_trait_in_scope(dict_binds: Array[(String, String, String, Array[Stri
   }
 }
 
+/// `t` without the arguments that the dictionary of `trait_name` for it does not
+/// read, which need not be known. Any argument can choose the impl of a trait
+/// with a method of its own.
+fn read_by_witness(t: TypeExpr, trait_name: String, traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> TypeExpr {
+  let methods = match lookup_trait_sigs(traits = traits, name = trait_ref_name(trait_name)) {
+    Some(sigs) => method_names_of_sigs(sigs),
+    None => []
+  }
+  if Array::length(methods) != 1 {
+    t
+  } else if dictionary_compares(trait_name) {
+    without_phantom_arguments(t = t, shown = false)
+  } else if trait_method_declaring_owner(trait_name = trait_name, method = "to_string") == "Show" {
+    without_phantom_arguments(t = t, shown = true)
+  } else {
+    t
+  }
+}
+
 /// The refusal of a call on a value whose type is not known here, or is known
 /// without its arguments where the `Eq` witness reads them.
 fn unknown_witness_type_msg(_ trait_name: String) -> String {
@@ -826,7 +852,7 @@ fn unread_receiver_msg(type_param: String, trait_name: String, constructor: Bool
 /// short its dictionary, which fails wasm validation.
 fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params: Array[String], constructor_recvs: Array[(String, Int)], nested_recvs: Array[(String, Int, TypeExpr)], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], fn_returns: Array[(String, String)], gens: Array[DictGen]) -> Option[Expr] with Exception {
   let binding = match nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, heads = false, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    NestedUnknown => match joined_argument_type(formal = type_param, type_params = callee_type_params, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    NestedUnknown => match joined_argument_type(formal = type_param, read = (t) -> read_by_witness(t = t, trait_name = trait_name, traits = traits), type_params = callee_type_params, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
       Some(t) => NestedFound(t),
       None => match nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, heads = true, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         NestedFound(t) => if dictionary_compares(trait_name) && compares_unread_arguments(t) {
@@ -1144,7 +1170,7 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
         infer_impl_target_expr(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
       let joined = if !is_constructor_recv && lacks_arguments(infer_partial_target_expr(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)) {
-        joined_argument_type(formal = type_param, type_params = callee_type_params, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        joined_argument_type(formal = type_param, read = (t) -> read_by_witness(t = t, trait_name = trait_name, traits = traits), type_params = callee_type_params, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       } else {
         None
       }

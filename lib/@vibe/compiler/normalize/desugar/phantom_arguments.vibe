@@ -1,0 +1,180 @@
+// The type arguments that a derived method reads no value of.
+//
+// `B` of `struct Pair[A, B] { value: A } derive (Eq)`: the comparator of a
+// `Pair[Int, B]` needs nothing of `B`, so a witness of it does not either.
+
+import @vibe/compiler/core {
+  TypeExpr
+}
+
+import @vibe/ast {
+  type_param_name
+}
+
+import ./equality_aliases.vibe {
+  declared_type_name
+}
+
+import ./equality_registry.vibe {
+  show_generic_enum_decl, show_generic_struct_decl
+}
+
+import ./name_encoding.vibe {
+  idx_str
+}
+
+import ./renderer_scope.vibe {
+  has_derived_renderer
+}
+
+import ./state.vibe {
+  dtd_eq_derived_generic, dtd_eq_enum_decls, dtd_struct_field_decls
+}
+
+import ./utilities.vibe {
+  str_array_contains
+}
+
+/// `t`, the type of a value whose `equals`, or with `shown` whose `to_string`,
+/// is called, with `Unit` for each argument that the method reads no value of.
+/// Only a derived method is known to: a written one, that of `t` or of a type
+/// inside it, can be chosen by any argument. A type that is known by its name
+/// alone (`type_with_unread_arguments`) stays as it is.
+export fn without_phantom_arguments(t: TypeExpr, shown: Bool) -> TypeExpr {
+  match t {
+    TyApp(head, args) => if derived_arity(head = declared_type_name(head), shown = shown) == Array::length(args) {
+      TyApp(head, for i, arg in args {
+        if reads_argument(head = declared_type_name(head), at = i, shown = shown, visiting = [
+        ]) {
+          without_nested_phantoms(t = arg, shown = shown)
+        } else {
+          TyName("Unit")
+        }
+      })
+    } else {
+      t
+    },
+    _ => t
+  }
+}
+
+/// `without_phantom_arguments` of an argument of a type with a derived method,
+/// which compares or renders a builtin container by its parts.
+fn without_nested_phantoms(t: TypeExpr, shown: Bool) -> TypeExpr {
+  match t {
+    TyApp(head, args) => if head == "Array" || head == "Option" || head == "Result" || head == "Map" {
+      TyApp(head, for arg in args {
+        without_nested_phantoms(t = arg, shown = shown)
+      })
+    } else {
+      without_phantom_arguments(t = t, shown = shown)
+    },
+    TyTuple(items) => TyTuple(for item in items {
+      without_nested_phantoms(t = item, shown = shown)
+    }),
+    _ => t
+  }
+}
+
+/// How many type arguments the generic type `head` takes, where its method is a
+/// derived one; otherwise 0.
+fn derived_arity(head: String, shown: Bool) -> Int {
+  match derived_method_parts(head = head, shown = shown) {
+    Some(parts) => Array::length(parts.0),
+    None => 0
+  }
+}
+
+/// The type parameters of the generic type `head` and the types of what its
+/// values hold, where its method is a derived one.
+fn derived_method_parts(head: String, shown: Bool) -> Option[(Array[String], Array[TypeExpr])] {
+  if shown {
+    if has_derived_renderer(head) {
+      match (show_generic_struct_decl(head), show_generic_enum_decl(head)) {
+        (Some((_, formals, fields)), _) => Some((formals, field_types(fields))),
+        (_, Some((_, formals, variants))) => Some((formals, payload_types_of(variants))),
+        _ => None
+      }
+    } else {
+      None
+    }
+  } else if str_array_contains(arr = dtd_eq_derived_generic, val = head) {
+    for decl in dtd_struct_field_decls {
+      if decl.0 == head {
+        return Some((decl.1, field_types(decl.2)))
+      }
+    }
+    for decl in dtd_eq_enum_decls {
+      if decl.0 == head {
+        return Some((decl.1, payload_types_of(decl.2)))
+      }
+    }
+    None
+  } else {
+    None
+  }
+}
+
+fn field_types(_ fields: Array[(String, TypeExpr)]) -> Array[TypeExpr] {
+  for field in fields {
+    field.1
+  }
+}
+
+fn payload_types_of(_ variants: Array[(String, Array[TypeExpr])]) -> Array[TypeExpr] {
+  let out: Array[TypeExpr] = []
+  for variant in variants {
+    for part in variant.1 {
+      Array::push(out, value = part)
+    }
+  }
+  out
+}
+
+/// Whether the renderer of the generic type `head` prints a value of its
+/// argument at `at`.
+export fn renderer_reads_argument(head: String, at: Int) -> Bool {
+  reads_argument(head = declared_type_name(head), at = at, shown = true, visiting = [
+  ])
+}
+
+/// Whether the method of `head` reads a value of its argument at `at`. `visiting`
+/// holds the arguments being asked about: a recursive type reads one only if
+/// another part of it does.
+fn reads_argument(head: String, at: Int, shown: Bool, visiting: Array[String]) -> Bool {
+  match derived_method_parts(head = head, shown = shown) {
+    Some((formals, parts)) => {
+      let key = head + ":" + idx_str(at)
+      if at >= Array::length(formals) {
+        true
+      } else if str_array_contains(arr = visiting, val = key) {
+        false
+      } else {
+        Array::push(visiting, value = key)
+        let name = type_param_name(Array::get(formals, at = at))
+        let reads = Array::any(parts, f = (part) -> reads_name(t = part, name = name, shown = shown, visiting = visiting))
+        Array::truncate(visiting, length = Array::length(visiting) - 1)
+        reads
+      }
+    },
+    None => true
+  }
+}
+
+fn reads_name(t: TypeExpr, name: String, shown: Bool, visiting: Array[String]) -> Bool {
+  match t {
+    TyName(n) => type_param_name(n) == name,
+    TyApp(head, args) => {
+      let mut reads = type_param_name(head) == name
+      for i, arg in args {
+        if !reads && reads_name(t = arg, name = name, shown = shown, visiting = visiting) {
+          reads = reads_argument(head = declared_type_name(head), at = i, shown = shown, visiting = visiting)
+        }
+      }
+      reads
+    },
+    TyTuple(items) => Array::any(items, f = (item) -> reads_name(t = item, name = name, shown = shown, visiting = visiting)),
+    TyFn(params, result, _) => Array::any(params, f = (param) -> reads_name(t = param, name = name, shown = shown, visiting = visiting)) || reads_name(t = result, name = name, shown = shown, visiting = visiting),
+    TyUnit => false
+  }
+}
