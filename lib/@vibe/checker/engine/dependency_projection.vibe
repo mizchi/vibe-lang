@@ -34,7 +34,7 @@ import ./type_members.vibe {
   env_flat_param_rows
 }
 import @vibe/ast {
-  TypeExpr, TypeExpr::is_array_of_int, trait_ref_args, trait_ref_name, type_param_arity, type_param_name
+  TypeExpr, TypeExpr::is_array_of_int, trait_ref_args, trait_ref_name
 }
 import @vibe/compiler/cache {
   compact_source_fingerprint_memo, compact_string_fingerprint, typing_module_fingerprint
@@ -45,6 +45,9 @@ import @vibe/compiler/checker {
   builtin_alias_marker,
   builtin_type_alias_any_marker,
   builtin_type_alias_marker,
+  env_bind_foreign_declarations,
+  foreign_declaration,
+  identity_formal_index,
   import_item_kind_errors,
   import_item_namespace_alias_errors,
   import_keeps_builtin_signature,
@@ -52,7 +55,9 @@ import @vibe/compiler/checker {
   param_names_marker,
   retention_summary_marker,
   retention_summary_marker_target,
-  retention_summary_skips_path
+  retention_summary_skips_path,
+  same_type_identity,
+  typedef_identity
 }
 import @vibe/compiler/contract {
   vpkg_path_escape_one_line, vpkg_types_contract_of_source, vpkg_types_decl_pos_for_line
@@ -933,7 +938,7 @@ fn engine_identity_definition(defs: Array[TypeDef], markers: Array[(String, Type
 }
 fn engine_identity_definition_type(def: Option[TypeDef], ty: Type) -> Type {
   match def {
-    Some(d) => engine_typedef_identity(d),
+    Some(d) => typedef_identity(d),
     None => ty
   }
 }
@@ -943,250 +948,13 @@ fn engine_same_type_definition(a_def: Option[TypeDef], a_ty: Type, b_def: Option
       // Structural equality first (no allocation); two declarations that
       // differ only in their formals' spellings (`Box[T]` / `Box[U]`) are
       // the same declaration, which the positional identity sees.
-      Some(b) => a == b || engine_typedef_identity(a) == engine_typedef_identity(b),
-      None => engine_typedef_identity(a) == b_ty
+      Some(b) => a == b || same_type_identity(a = typedef_identity(a), b = typedef_identity(b)),
+      None => same_type_identity(a = typedef_identity(a), b = b_ty)
     },
     None => match b_def {
-      Some(b) => a_ty == engine_typedef_identity(b),
-      None => a_ty == b_ty
+      Some(b) => same_type_identity(a = a_ty, b = typedef_identity(b)),
+      None => same_type_identity(a = a_ty, b = b_ty)
     }
-  }
-}
-/// A declaration's formals by POSITION: a binder's spelling is not part of
-/// its identity (`Box[T]` and `Box[U]` are one declaration).
-fn engine_identity_formals(_ params: Array[String]) -> Array[Type] {
-  let out: Array[Type] = []
-  let mut i = 0
-  while i < Array::length(params) {
-    // A constructor binder (`F[_]`) keeps its arity: `Box[F[_]]` and
-    // `Box[T]` are different declarations even with one formal each.
-    let arity = type_param_arity(Array::get(params, at = i))
-    let name = if arity > 0 {
-      String::concat(engine_identity_formal_name(i), String::concat("/", Int::to_string(arity)))
-    } else {
-      engine_identity_formal_name(i)
-    }
-    Array::push(out, value = CtNamed(name, array_empty()))
-    i = i + 1
-  }
-  out
-}
-fn engine_identity_formal_name(_ i: Int) -> String {
-  String::concat("#formal.", Int::to_string(i))
-}
-/// The position of the formal that `n` spells, or -1. A formal is stored as
-/// its `type_param_key` (a constructor binder's arity is encoded in it), and
-/// an occurrence spells the bare name or its constructor tag (`#ctor.F`).
-fn engine_identity_formal_index(params: Array[String], n: String) -> Int {
-  let mut hit = 0 - 1
-  let mut i = 0
-  while i < Array::length(params) {
-    let pn = type_param_name(Array::get(params, at = i))
-    if hit < 0 && (n == pn || n == String::concat("#ctor.", pn)) {
-      hit = i
-    }
-    i = i + 1
-  }
-  hit
-}
-/// `ty` with every occurrence of a formal in `params` replaced by its
-/// positional placeholder (`identity_formal`).
-fn engine_identity_rename_formals(ty: Type, params: Array[String]) -> Type {
-  // No early exit on an empty `params`: an alias constructor below carries a
-  // binder scope of its own, even inside a declaration with no formals.
-  match ty {
-    CtNamed(n, args) => {
-      let renamed = for a in args {
-        engine_identity_rename_formals(ty = a, params = params)
-      }
-      let hit = engine_identity_formal_index(params = params, n = n)
-      if hit >= 0 {
-        // Applied or not (`F[Int]` keeps its arguments), only the head is
-        // the binder.
-        CtNamed(engine_identity_formal_name(hit), renamed)
-      } else {
-        CtNamed(n, renamed)
-      }
-    },
-    CtTuple(items) => CtTuple(for t in items {
-      engine_identity_rename_formals(ty = t, params = params)
-    }),
-    CtArray(t) => CtArray(engine_identity_rename_formals(ty = t, params = params)),
-    CtOption(t) => CtOption(engine_identity_rename_formals(ty = t, params = params)),
-    CtFn(args, ret, label) => CtFn(for t in args {
-      engine_identity_rename_formals(ty = t, params = params)
-    }, engine_identity_rename_formals(ty = ret, params = params), match label {
-      Some(row) => Some(engine_identity_rename_row(row = row, params = params)),
-      None => None
-    }),
-    CtApplied(head, args) => if is_alias_constructor(ty) {
-      // A bare parameterized alias in a constructor slot carries its body
-      // and its OWN binder names, a scope apart from `params`: normalize
-      // that scope by position on its own (`Inner[X]` = `Inner[Y]`).
-      let own: Array[String] = []
-      let mut ai = 1
-      while ai < Array::length(args) {
-        match Array::get(args, at = ai) {
-          CtNamed(b, _) => Array::push(own, value = b),
-          _ => ()
-        }
-        ai = ai + 1
-      }
-      let meta: Array[Type] = [
-        engine_identity_rename_formals(ty = Array::get(args, at = 0), params = own)
-      ]
-      for f in engine_identity_formals(own) {
-        Array::push(meta, value = f)
-      }
-      CtApplied(head, meta)
-    } else {
-      CtApplied(engine_identity_rename_formals(ty = head, params = params), for t in args {
-        engine_identity_rename_formals(ty = t, params = params)
-      })
-    },
-    CtForAll(ids, bounds, body) => CtForAll(ids, bounds, engine_identity_rename_formals(ty = body, params = params)),
-    CtRecord(fields) => CtRecord(for f in fields {
-      let (fname, fty) = f
-      (fname, engine_identity_rename_formals(ty = fty, params = params))
-    }),
-    _ => ty
-  }
-}
-/// A function type's effect row is carried as its spelling (`Probe[T]`,
-/// `Log + Probe[T]`): every identifier in it that names a formal becomes that
-/// formal's positional placeholder, the rest is kept as written.
-fn engine_identity_rename_row(row: String, params: Array[String]) -> String {
-  let len = String::length(row)
-  let mut out = ""
-  let mut start = 0 - 1
-  let mut i = 0
-  while i <= len {
-    let c = if i < len {
-      String::char_code_at(row, at = i)
-    } else {
-      32
-    }
-    let ident = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
-    if ident {
-      if start < 0 {
-        start = i
-      }
-    } else {
-      if start >= 0 {
-        let word = String::substring(row, start = start, end = i)
-        let hit = engine_identity_formal_index(params = params, n = word)
-        out = String::concat(out, if hit >= 0 {
-          engine_identity_formal_name(hit)
-        } else {
-          word
-        })
-        start = 0 - 1
-      }
-      if i < len {
-        out = String::concat(out, String::substring(row, start = i, end = i + 1))
-      }
-    }
-    i = i + 1
-  }
-  engine_identity_canonical_row(out)
-}
-/// A row is a set (Codex on #3076): `Fs + Env` and `Env + Fs + Env` are one
-/// row, so its members -- split at a top-level `,` or `+`, outside brackets --
-/// are sorted and deduplicated, the way effect-row equality treats them.
-fn engine_identity_canonical_row(_ row: String) -> String {
-  let members: Array[String] = []
-  let len = String::length(row)
-  let mut depth = 0
-  let mut start = 0
-  let mut i = 0
-  while i <= len {
-    let c = if i < len {
-      String::char_code_at(row, at = i)
-    } else {
-      44
-    }
-    if c == 91 || c == 40 {
-      depth = depth + 1
-    } else if c == 93 || c == 41 {
-      depth = depth - 1
-    } else if (c == 44 || c == 43) && depth == 0 {
-      let m = String::trim(String::substring(row, start = start, end = i))
-      if String::length(m) > 0 {
-        Array::push(members, value = m)
-      }
-      start = i + 1
-    }
-    i = i + 1
-  }
-  String::join(engine_interface_sorted_unique(members), sep = ", ")
-}
-fn engine_identity_rename_all(tys: Array[Type], params: Array[String]) -> Array[Type] {
-  for t in tys {
-    engine_identity_rename_formals(ty = t, params = params)
-  }
-}
-/// #3036: a TypeDef as a `Type`, so a definition can travel in an ordinary
-/// value binding (the reference marker below) through publication and the
-/// persistent cache. Injective over what distinguishes two declarations'
-/// layouts: the kind, the name, the formals, and every field, variant,
-/// operation or member with its type, in declaration order. A field's type
-/// names a nested declaration by its bare spelling only; the nested
-/// declaration's own definition is compared under ITS name, because every
-/// route that brings a type in also brings the closure of declarations it
-/// names (`identity_closure`).
-fn engine_typedef_identity(_ def: TypeDef) -> Type {
-  match def {
-    TDEnum(name, params, variants) => CtTuple([
-      CtNamed(String::concat("#typeid.enum.", name), engine_identity_formals(params)),
-      CtRecord(for v in variants {
-        let (vname, payload) = v
-        (vname, CtTuple(engine_identity_rename_all(tys = payload, params = params)))
-      })
-    ]),
-    TDStruct(name, fields, muts, params) => CtTuple([
-      CtNamed(String::concat("#typeid.struct.", name), engine_identity_formals(params)),
-      engine_identity_rename_formals(ty = CtRecord(fields), params = params),
-      CtTuple(for m in muts {
-        CtNamed(m, array_empty())
-      })
-    ]),
-    TDAlias(name, params, target) => CtTuple([
-      CtNamed(String::concat("#typeid.type.", name), engine_identity_formals(params)),
-      engine_identity_rename_formals(ty = target, params = params)
-    ]),
-    TDEffect(name, ops, params, kinds, owner) => {
-      let parts = [
-        CtNamed(String::concat("#typeid.effect.", name), engine_identity_formals(params)),
-        CtRecord(for op in ops {
-          let (oname, args, ret) = op
-          (oname, CtFn(engine_identity_rename_all(tys = args, params = params), engine_identity_rename_formals(ty = ret, params = params), None))
-        })
-      ]
-      // ADR-0094: a resource parameter's kind is part of the declaration, so
-      // `Kv[R: A::B]` and `Kv[R: C::D]` are different identities. An effect
-      // without one keeps its earlier identity.
-      match owner {
-        HostProvided => Array::push(parts, value = CtNamed("#typeid.effect.host_provided", array_empty())),
-        ProgramHandled => ()
-      }
-      if engine_identity_has_kind(kinds) {
-        Array::push(parts, value = CtNamed("#typeid.effect.resource_kinds", for k in kinds {
-          CtNamed(k, array_empty())
-        }))
-      } else {
-        ()
-      }
-      CtTuple(parts)
-    },
-    // An effect set is a set: `{ Read, Write }` and `{ Write, Read }` are one
-    // declaration, as the interface fingerprint already treats them.
-    TDEffectSet(name, members) => CtNamed(String::concat("#typeid.effectset.", name), for m in engine_interface_sorted_unique(members) {
-      CtNamed(m, array_empty())
-    }),
-    TDOpaque(name, params, _, origin) => CtTuple([
-      CtNamed("#typeid.opaque." + name, engine_identity_formals(params)),
-      CtNamed(origin, [])
-    ])
   }
 }
 /// The bare names `ty` may refer to a declaration by: every nominal head, and
@@ -1210,7 +978,7 @@ fn engine_push_reference_names(ty: Type, binders: Array[String], out: Array[Stri
   let mut j = 0
   while j < Array::length(named) {
     let n = Array::get(named, at = j)
-    if engine_identity_formal_index(params = binders, n = n) < 0 && !contains_str(arr = out, target = n) {
+    if identity_formal_index(params = binders, n = n) < 0 && !contains_str(arr = out, target = n) {
       Array::push(out, value = n)
     } else {
       ()
@@ -1492,7 +1260,7 @@ fn engine_trait_method_reference_names(methods: Array[(String, Array[TypeExpr], 
 fn engine_push_reference_name(name: String, binders: Array[String], out: Array[String]) -> Unit {
   // Binders are `type_param_key`s: a kinded one (`F[_]`) is encoded, while
   // the source spells it `F`.
-  if engine_identity_formal_index(params = binders, n = name) < 0 && !contains_str(arr = out, target = name) {
+  if identity_formal_index(params = binders, n = name) < 0 && !contains_str(arr = out, target = name) {
     Array::push(out, value = name)
   } else {
     ()
@@ -1578,50 +1346,167 @@ fn engine_trait_impl_reference_names(name: String, params: Array[String], bounds
 /// each retained trait's method signatures and each retained implementation
 /// target join the identity table, closures included.
 fn engine_note_trait_identities(dep_env: TypeEnv, mappings: Array[(String, String)], raw_path: String, defs: Array[TypeDef], markers: Array[(String, Type)], walked: Array[String], keep: Array[String], carried: Array[(String, Type)], seen: Array[(String, Option[TypeDef], Type, String)], unresolved: Array[String]) -> Unit {
-  if Array::length(mappings) > 0 {
-    let mut cur = dep_env
-    let mut done = false
-    while !done {
-      let (roots, route, next) = match cur {
-        EnvEmpty => (array_empty(), "", EnvEmpty),
-        EnvTraitDef(name, _, _, methods, rest, params, method_gens) => match engine_trait_projection_mapping(mappings = mappings, canonical = name) {
-          Some(_) => (engine_trait_method_reference_names(methods = methods, params = params, method_gens = method_gens), String::concat("(in the method signatures of `", String::concat(name, String::concat("` from '", String::concat(raw_path, "')")))), rest),
-          None => (array_empty(), "", rest)
-        },
-        EnvTraitImpl(name, target, rest) => match engine_trait_projection_mapping(mappings = mappings, canonical = trait_ref_name(name)) {
-          Some(_) => (engine_trait_impl_reference_names(name = name, params = array_empty(), bounds = array_empty(), target = target), String::concat("(`", String::concat(trait_ref_name(name), String::concat("`'s implementation from '", String::concat(raw_path, "')")))), rest),
-          None => (array_empty(), "", rest)
-        },
-        EnvTraitImplGen(name, params, bounds, target, rest) => match engine_trait_projection_mapping(mappings = mappings, canonical = trait_ref_name(name)) {
-          Some(_) => (engine_trait_impl_reference_names(name = name, params = params, bounds = bounds, target = target), String::concat("(`", String::concat(trait_ref_name(name), String::concat("`'s implementation from '", String::concat(raw_path, "')")))), rest),
-          None => (array_empty(), "", rest)
-        },
-        EnvBind(_, _, rest) => (array_empty(), "", rest),
-        EnvShowWrappers(_, _, rest) => (array_empty(), "", rest),
-        EnvMutCell(_, _, rest) => (array_empty(), "", rest),
-        EnvTypeDefs(_, _, rest) => (array_empty(), "", rest),
-        EnvFlat(_) => (array_empty(), "", EnvEmpty),
-        EnvCached(_, _, rest) => (array_empty(), "", rest)
+  for row in engine_trait_reference_roots(dep_env = dep_env, mappings = mappings) {
+    let (name, in_signatures, roots) = row
+    let route = if in_signatures {
+      "(in the method signatures of `" + name + "` from '" + raw_path + "')"
+    } else {
+      "(`" + name + "`'s implementation from '" + raw_path + "')"
+    }
+    engine_note_identity_closure(roots = roots, route = route, defs = defs, markers = markers, walked = walked, keep = keep, carried = carried, seen = seen, unresolved = unresolved)
+  }
+  ()
+}
+/// What each trait `mappings` selects brings in: `(trait, true, names)` for
+/// the names its method signatures mention, `(trait, false, names)` for those
+/// of each retained implementation.
+fn engine_trait_reference_roots(dep_env: TypeEnv, mappings: Array[(String, String)]) -> Array[(String, Bool, Array[String])] {
+  let out: Array[(String, Bool, Array[String])] = []
+  let mut cur = if Array::length(mappings) > 0 {
+    dep_env
+  } else {
+    EnvEmpty
+  }
+  let mut done = false
+  while !done {
+    let (name, in_signatures, roots, next) = match cur {
+      EnvEmpty => ("", false, array_empty(), EnvEmpty),
+      EnvTraitDef(name, _, _, methods, rest, params, method_gens) => match engine_trait_projection_mapping(mappings = mappings, canonical = name) {
+        Some(_) => (name, true, engine_trait_method_reference_names(methods = methods, params = params, method_gens = method_gens), rest),
+        None => ("", false, array_empty(), rest)
+      },
+      EnvTraitImpl(name, target, rest) => match engine_trait_projection_mapping(mappings = mappings, canonical = trait_ref_name(name)) {
+        Some(_) => (trait_ref_name(name), false, engine_trait_impl_reference_names(name = name, params = array_empty(), bounds = array_empty(), target = target), rest),
+        None => ("", false, array_empty(), rest)
+      },
+      EnvTraitImplGen(name, params, bounds, target, rest) => match engine_trait_projection_mapping(mappings = mappings, canonical = trait_ref_name(name)) {
+        Some(_) => (trait_ref_name(name), false, engine_trait_impl_reference_names(name = name, params = params, bounds = bounds, target = target), rest),
+        None => ("", false, array_empty(), rest)
+      },
+      EnvBind(_, _, rest) => ("", false, array_empty(), rest),
+      EnvShowWrappers(_, _, rest) => ("", false, array_empty(), rest),
+      EnvMutCell(_, _, rest) => ("", false, array_empty(), rest),
+      EnvTypeDefs(_, _, rest) => ("", false, array_empty(), rest),
+      EnvFlat(_) => ("", false, array_empty(), EnvEmpty),
+      EnvCached(_, _, rest) => ("", false, array_empty(), rest)
+    }
+    if Array::length(roots) > 0 {
+      Array::push(out, value = (name, in_signatures, roots))
+    }
+    match cur {
+      EnvEmpty => {
+        done = true
+      },
+      EnvFlat(_) => {
+        done = true
+      },
+      _ => {
+        cur = next
       }
-      if Array::length(roots) > 0 {
-        engine_note_identity_closure(roots = roots, route = route, defs = defs, markers = markers, walked = walked, keep = keep, carried = carried, seen = seen, unresolved = unresolved)
-      } else {
-        ()
+    }
+  }
+  out
+}
+/// The names this module declares a type, an effect or an effect set by.
+fn engine_local_declaration_names(_ stmts: Array[Stmt]) -> Array[String] {
+  let out = engine_local_declared_type_names(stmts)
+  for stmt in stmts {
+    match stmt {
+      SEffectDef(_, name, _, _, _) => Array::push(out, value = name),
+      SEffectSet(_, name, _) => Array::push(out, value = name),
+      _ => ()
+    }
+  }
+  out
+}
+/// The names this module declares an `effect` by.
+fn engine_local_effect_names(_ stmts: Array[Stmt]) -> Array[String] {
+  let out: Array[String] = []
+  for stmt in stmts {
+    match stmt {
+      SEffectDef(_, name, _, _, _) => Array::push(out, value = name),
+      _ => ()
+    }
+  }
+  out
+}
+/// Whether this module's own `effect` replaces the one `item` selects. A type
+/// or an effect set of the name does not: the operations stay in reach.
+fn engine_import_is_replaced_effect(def: TypeDef, item: ImportItem, local_effects: Array[String]) -> Bool {
+  match def {
+    TDEffect(_, _, _, _, _) => contains_str(arr = local_effects, target = match item.alias {
+      Some(alias) => alias,
+      None => item.name
+    }),
+    _ => false
+  }
+}
+fn engine_foreign_declaration_listed(foreign: Array[(String, Type)], name: String) -> Bool {
+  let mut listed = false
+  for row in foreign {
+    if row.0 == name {
+      listed = true
+    }
+  }
+  listed
+}
+/// #4318: for each name in `local_names`, the declaration the imports of this
+/// dependency are written in terms of, when they are: a type or effect an
+/// imported value's signature, declaration or trait names, or one those name in
+/// turn. Selecting a declaration is not a use of it, so `import ./a { Dice }`
+/// beside this module's own `Dice` stays a shadowed name (#2292), and an effect
+/// that one of `local_effects` replaces brings in none of the names its
+/// operations use: no code here reaches them through it. Whether the
+/// two are the same declaration is the checker's to say, once this module's own
+/// is resolved (`foreign_declaration_errors`). A name is listed once: two
+/// imports that mean different declarations by it are refused on their own.
+///
+/// A contract's generated type stub is exempt, as in
+/// `engine_foreign_type_name_collisions`.
+fn engine_note_foreign_declarations(view: DependencyInterfaceView, raw_path: String, resolved: String, names: Array[ImportItem], local_names: Array[String], local_effects: Array[String], foreign: Array[(String, Type)]) -> Unit {
+  let wanted: Array[String] = []
+  if !engine_is_vpkg_types_stub_path(resolved) {
+    for name in local_names {
+      if !engine_foreign_declaration_listed(foreign = foreign, name = name) && engine_identity_definition(defs = view.defs, markers = view.markers, name = name) is Some(_) {
+        Array::push(wanted, value = name)
       }
-      match cur {
-        EnvEmpty => {
-          done = true
-        },
-        EnvFlat(_) => {
-          done = true
-        },
-        _ => {
-          cur = next
+    }
+  }
+  if Array::length(wanted) > 0 {
+    for item in names {
+      let roots: Array[String] = []
+      match env_lookup_flat(bindings = view.bindings, name = item.name) {
+        Some(ty) => engine_push_reference_names(ty = ty, binders = [], out = roots),
+        None => ()
+      }
+      if contains_str(arr = view.selectable, target = item.name) {
+        match find_typedef(defs = view.defs, name = item.name) {
+          Some(def) => if !engine_import_is_replaced_effect(def = def, item = item, local_effects = local_effects) {
+            for name in engine_typedef_reference_names(def) {
+              Array::push(roots, value = name)
+            }
+          },
+          None => ()
+        }
+      }
+      if engine_trait_in_list(traits = view.traits, name = item.name) {
+        let mappings = engine_dependency_trait_projection_mappings(dep_env = view.env, dep_bindings = view.bindings, dep_traits = view.traits, upper_slots = view.upper_slots, names = [
+          item
+        ], unresolved = [])
+        for row in engine_trait_reference_roots(dep_env = view.env, mappings = mappings) {
+          for name in row.2 {
+            Array::push(roots, value = name)
+          }
+        }
+      }
+      for reached in engine_identity_closure(roots = roots, defs = view.defs, markers = view.markers, walked = [
+      ]) {
+        let (name, def, ty, _) = reached
+        if contains_str(arr = wanted, target = name) && !engine_foreign_declaration_listed(foreign = foreign, name = name) {
+          Array::push(foreign, value = foreign_declaration(name = name, user = "imported `" + item.name + "` from '" + raw_path + "'", identity = engine_identity_definition_type(def = def, ty = ty)))
         }
       }
     }
-  } else {
-    ()
   }
 }
 /// #3036: a published env keeps only the declarations its export surface
@@ -2322,6 +2207,15 @@ export fn engine_build_import_envs_using_interfaces(stmts: Array[Stmt], base_dir
   }
   let trait_claims = array_empty()
   let local_types = engine_local_declared_type_names(stmts)
+  let local_names = engine_local_declaration_names(stmts)
+  let local_effects = engine_local_effect_names(stmts)
+  let foreign: Array[(String, Type)] = []
+  let note_foreign = (raw_path: String, resolved: String, names: Array[ImportItem]) -> {
+    match engine_dependency_interface_lookup(interfaces = interfaces, path = resolved) {
+      Some(view) => engine_note_foreign_declarations(view = view, raw_path = raw_path, resolved = resolved, names = names, local_names = local_names, local_effects = local_effects, foreign = foreign),
+      None => ()
+    }
+  }
   // #3036: the type names this module's imports bring in, with the
   // declaration each one names.
   let seen_types: Array[(String, Option[TypeDef], Type, String)] = []
@@ -2346,11 +2240,13 @@ export fn engine_build_import_envs_using_interfaces(stmts: Array[Stmt], base_dir
         } else {
           let resolved = engine_resolve_cached_import_path(base_dir = base_dir, raw_path = raw_path, cache = cache)
           select_show_facts(resolved, names)
+          note_foreign(raw_path, resolved, names)
           (engine_bind_import_names_from_cache_collecting(acc = local_acc, resolved = resolved, raw_path = raw_path, names = names, declaration_names = names, interfaces = interfaces, unresolved = unresolved, trait_claims = trait_claims, reexport_surface_only = false, contract_reexport = false, local_types = local_types, seen_types = seen_types), surface_acc)
         },
         SReExport(raw_path, names) => {
           let resolved = engine_resolve_cached_import_path(base_dir = base_dir, raw_path = raw_path, cache = cache)
           select_show_facts(resolved, names)
+          note_foreign(raw_path, resolved, names)
           let local_declarations = engine_reexport_items_with_alias(items = names, want_alias = false)
           let surface_declarations = engine_reexport_items_with_alias(items = names, want_alias = true)
           let carried = engine_note_reexport_surface_identities(resolved = resolved, raw_path = raw_path, names = surface_declarations, interfaces = interfaces, seen = seen_types, unresolved = unresolved)
@@ -2361,7 +2257,8 @@ export fn engine_build_import_envs_using_interfaces(stmts: Array[Stmt], base_dir
       go(i + 1, next_local, next_surface)
     }
   }
-  let (local_env, surface_env) = go(0, EnvEmpty, EnvEmpty)
+  let (projected_env, surface_env) = go(0, EnvEmpty, EnvEmpty)
+  let local_env = env_bind_foreign_declarations(env = projected_env, rows = foreign)
   let wrappers: Array[String] = []
   let unknown: Array[String] = []
   for name in show_names {
@@ -2557,14 +2454,4 @@ export fn engine_typecheck_fs_build_fingerprint_with_config(path: String, source
     semantics_seed
   }
   typing_module_fingerprint(source_fingerprint = scoped_source, dep_fps = dep_fps, typing_semantics_seed = semantics)
-}
-
-fn engine_identity_has_kind(_ kinds: Array[String]) -> Bool {
-  let mut found = false
-  for k in kinds {
-    if k != "" {
-      found = true
-    }
-  }
-  found
 }

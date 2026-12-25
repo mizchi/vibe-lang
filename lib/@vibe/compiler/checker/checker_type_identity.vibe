@@ -1,0 +1,460 @@
+//# What a type, effect or effect set declaration is (#3036), and whether an
+//# import is written in terms of a different one than this module's (#4318)
+//
+// A name in a signature or a row is only a spelling. The declaration behind it
+// is compared by its definition, which the module interface carries.
+
+import @vibe/ast {
+  type_param_arity, type_param_name
+}
+
+import ./checker_infer_binop_type.vibe {
+  publish_type_def_row_nominals
+}
+
+import @vibe/compiler/core {
+  EffectOwner, Type, TypeDef, TypeEnv, env_bind, env_lookup, env_type_defs, find_typedef, has_standard_effect_policy, is_alias_constructor
+}
+
+import @vibe/core {
+  sorted_names_of
+}
+
+/// A declaration's formals by POSITION: a binder's spelling is not part of
+/// its identity (`Box[T]` and `Box[U]` are one declaration).
+fn identity_formals(_ params: Array[String]) -> Array[Type] {
+  let out: Array[Type] = []
+  let mut i = 0
+  while i < Array::length(params) {
+    // A constructor binder (`F[_]`) keeps its arity: `Box[F[_]]` and
+    // `Box[T]` are different declarations even with one formal each.
+    let arity = type_param_arity(Array::get(params, at = i))
+    let name = if arity > 0 {
+      String::concat(identity_formal_name(i), String::concat("/", Int::to_string(arity)))
+    } else {
+      identity_formal_name(i)
+    }
+    Array::push(out, value = CtNamed(name, []))
+    i = i + 1
+  }
+  out
+}
+
+fn identity_formal_name(_ i: Int) -> String {
+  String::concat("#formal.", Int::to_string(i))
+}
+
+/// The position of the formal that `n` spells, or -1. A formal is stored as
+/// its `type_param_key` (a constructor binder's arity is encoded in it), and
+/// an occurrence spells the bare name or its constructor tag (`#ctor.F`).
+export fn identity_formal_index(params: Array[String], n: String) -> Int {
+  let mut hit = 0 - 1
+  let mut i = 0
+  while i < Array::length(params) {
+    let pn = type_param_name(Array::get(params, at = i))
+    if hit < 0 && (n == pn || n == String::concat("#ctor.", pn)) {
+      hit = i
+    }
+    i = i + 1
+  }
+  hit
+}
+
+/// `ty` with every occurrence of a formal in `params` replaced by its
+/// positional placeholder (`identity_formal`).
+fn identity_rename_formals(ty: Type, params: Array[String]) -> Type {
+  // No early exit on an empty `params`: an alias constructor below carries a
+  // binder scope of its own, even inside a declaration with no formals.
+  match ty {
+    CtNamed(n, args) => {
+      let renamed = for a in args {
+        identity_rename_formals(ty = a, params = params)
+      }
+      let hit = identity_formal_index(params = params, n = n)
+      if hit >= 0 {
+        // Applied or not (`F[Int]` keeps its arguments), only the head is
+        // the binder.
+        CtNamed(identity_formal_name(hit), renamed)
+      } else {
+        CtNamed(n, renamed)
+      }
+    },
+    CtTuple(items) => CtTuple(for t in items {
+      identity_rename_formals(ty = t, params = params)
+    }),
+    CtArray(t) => CtArray(identity_rename_formals(ty = t, params = params)),
+    CtOption(t) => CtOption(identity_rename_formals(ty = t, params = params)),
+    CtFn(args, ret, label) => CtFn(for t in args {
+      identity_rename_formals(ty = t, params = params)
+    }, identity_rename_formals(ty = ret, params = params), match label {
+      Some(row) => Some(identity_rename_row(row = row, params = params)),
+      None => None
+    }),
+    CtApplied(head, args) => if is_alias_constructor(ty) {
+      // A bare parameterized alias in a constructor slot carries its body
+      // and its OWN binder names, a scope apart from `params`: normalize
+      // that scope by position on its own (`Inner[X]` = `Inner[Y]`).
+      let own: Array[String] = []
+      let mut ai = 1
+      while ai < Array::length(args) {
+        match Array::get(args, at = ai) {
+          CtNamed(b, _) => Array::push(own, value = b),
+          _ => ()
+        }
+        ai = ai + 1
+      }
+      let meta: Array[Type] = [
+        identity_rename_formals(ty = Array::get(args, at = 0), params = own)
+      ]
+      for f in identity_formals(own) {
+        Array::push(meta, value = f)
+      }
+      CtApplied(head, meta)
+    } else {
+      CtApplied(identity_rename_formals(ty = head, params = params), for t in args {
+        identity_rename_formals(ty = t, params = params)
+      })
+    },
+    CtForAll(ids, bounds, body) => CtForAll(ids, bounds, identity_rename_formals(ty = body, params = params)),
+    CtRecord(fields) => CtRecord(for f in fields {
+      let (fname, fty) = f
+      (fname, identity_rename_formals(ty = fty, params = params))
+    }),
+    _ => ty
+  }
+}
+
+/// A function type's effect row is carried as its spelling (`Probe[T]`,
+/// `Log + Probe[T]`): every identifier in it that names a formal becomes that
+/// formal's positional placeholder, the rest is kept as written.
+fn identity_rename_row(row: String, params: Array[String]) -> String {
+  let len = String::length(row)
+  let mut out = ""
+  let mut start = 0 - 1
+  let mut i = 0
+  while i <= len {
+    let c = if i < len {
+      String::char_code_at(row, at = i)
+    } else {
+      32
+    }
+    let ident = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+    if ident {
+      if start < 0 {
+        start = i
+      }
+    } else {
+      if start >= 0 {
+        let word = String::substring(row, start = start, end = i)
+        let hit = identity_formal_index(params = params, n = word)
+        out = String::concat(out, if hit >= 0 {
+          identity_formal_name(hit)
+        } else {
+          word
+        })
+        start = 0 - 1
+      }
+      if i < len {
+        out = String::concat(out, String::substring(row, start = i, end = i + 1))
+      }
+    }
+    i = i + 1
+  }
+  identity_canonical_row(out)
+}
+
+/// A row is a set (Codex on #3076): `Fs + Env` and `Env + Fs + Env` are one
+/// row, so its members -- split at a top-level `,` or `+`, outside brackets --
+/// are sorted and deduplicated, the way effect-row equality treats them.
+fn identity_canonical_row(_ row: String) -> String {
+  let members: Array[String] = []
+  let len = String::length(row)
+  let mut depth = 0
+  let mut start = 0
+  let mut i = 0
+  while i <= len {
+    let c = if i < len {
+      String::char_code_at(row, at = i)
+    } else {
+      44
+    }
+    if c == 91 || c == 40 {
+      depth = depth + 1
+    } else if c == 93 || c == 41 {
+      depth = depth - 1
+    } else if (c == 44 || c == 43) && depth == 0 {
+      let m = String::trim(String::substring(row, start = start, end = i))
+      if String::length(m) > 0 {
+        Array::push(members, value = m)
+      }
+      start = i + 1
+    }
+    i = i + 1
+  }
+  String::join(sorted_members(members), sep = ", ")
+}
+
+fn identity_rename_all(tys: Array[Type], params: Array[String]) -> Array[Type] {
+  for t in tys {
+    identity_rename_formals(ty = t, params = params)
+  }
+}
+
+/// #3036: a TypeDef as a `Type`, so a definition can travel in an ordinary
+/// value binding (`#typeref-def:`, the engine's reference marker) through
+/// publication and the
+/// persistent cache. Injective over what distinguishes two declarations'
+/// layouts: the kind, the name, the formals, and every field, variant,
+/// operation or member with its type. Fields and variants are in declaration
+/// order; an effect's operations are not, since a `perform` and an arm find an
+/// operation by its name (#4318). A field's type names a nested declaration by its bare spelling only; the nested
+/// declaration's own definition is compared under ITS name, because every
+/// route that brings a type in also brings the closure of declarations it
+/// names (`identity_closure`).
+export fn typedef_identity(_ def: TypeDef) -> Type {
+  match def {
+    TDEnum(name, params, variants) => CtTuple([
+      CtNamed(String::concat("#typeid.enum.", name), identity_formals(params)),
+      CtRecord(for v in variants {
+        let (vname, payload) = v
+        (vname, CtTuple(identity_rename_all(tys = payload, params = params)))
+      })
+    ]),
+    TDStruct(name, fields, muts, params) => CtTuple([
+      CtNamed(String::concat("#typeid.struct.", name), identity_formals(params)),
+      identity_rename_formals(ty = CtRecord(fields), params = params),
+      CtTuple(for m in muts {
+        CtNamed(m, [])
+      })
+    ]),
+    TDAlias(name, params, target) => CtTuple([
+      CtNamed(String::concat("#typeid.type.", name), identity_formals(params)),
+      identity_rename_formals(ty = target, params = params)
+    ]),
+    TDEffect(name, ops, params, kinds, owner) => {
+      let parts = [
+        CtNamed(String::concat("#typeid.effect.", name), identity_formals(params)),
+        CtRecord(for op in operations_by_name(ops) {
+          let (oname, args, ret) = op
+          (oname, CtFn(identity_rename_all(tys = args, params = params), identity_rename_formals(ty = ret, params = params), None))
+        })
+      ]
+      // ADR-0094: a resource parameter's kind is part of the declaration, so
+      // `Kv[R: A::B]` and `Kv[R: C::D]` are different identities. An effect
+      // without one keeps its earlier identity.
+      match owner {
+        HostProvided => Array::push(parts, value = CtNamed("#typeid.effect.host_provided", [
+        ])),
+        ProgramHandled => ()
+      }
+      if identity_has_kind(kinds) {
+        Array::push(parts, value = CtNamed("#typeid.effect.resource_kinds", for k in kinds {
+          CtNamed(k, [])
+        }))
+      } else {
+        ()
+      }
+      CtTuple(parts)
+    },
+    // An effect set is a set: `{ Read, Write }` and `{ Write, Read }` are one
+    // declaration, as the interface fingerprint already treats them.
+    TDEffectSet(name, members) => CtNamed(String::concat("#typeid.effectset.", name), for m in sorted_members(members) {
+      CtNamed(m, [])
+    }),
+    TDOpaque(name, params, _, origin) => CtTuple([
+      CtNamed("#typeid.opaque." + name, identity_formals(params)),
+      CtNamed(origin, [])
+    ])
+  }
+}
+
+/// Whether two identities describe one declaration. A reference to a struct or
+/// enum is its own node where it is declared and a plain name behind an import
+/// alias (`P as Q`), so both are read as the name.
+export fn same_type_identity(a: Type, b: Type) -> Bool {
+  a == b || nominal_by_name(a) == nominal_by_name(b)
+}
+
+fn nominal_by_name(_ ty: Type) -> Type {
+  match ty {
+    CtEnum(n) => CtNamed(n, []),
+    CtStruct(n) => CtNamed(n, []),
+    CtNamed(n, args) => CtNamed(n, all_nominal_by_name(args)),
+    CtTuple(items) => CtTuple(all_nominal_by_name(items)),
+    CtArray(t) => CtArray(nominal_by_name(t)),
+    CtOption(t) => CtOption(nominal_by_name(t)),
+    CtFn(args, ret, row) => CtFn(all_nominal_by_name(args), nominal_by_name(ret), row),
+    CtApplied(head, args) => CtApplied(nominal_by_name(head), all_nominal_by_name(args)),
+    CtForAll(ids, bounds, body) => CtForAll(ids, bounds, nominal_by_name(body)),
+    CtRecord(fields) => CtRecord(for f in fields {
+      (f.0, nominal_by_name(f.1))
+    }),
+    _ => ty
+  }
+}
+
+fn all_nominal_by_name(_ types: Array[Type]) -> Array[Type] {
+  for t in types {
+    nominal_by_name(t)
+  }
+}
+
+fn identity_has_kind(_ kinds: Array[String]) -> Bool {
+  let mut found = false
+  for k in kinds {
+    if k != "" {
+      found = true
+    }
+  }
+  found
+}
+
+fn operations_by_name(_ ops: Array[(String, Array[Type], Type)]) -> Array[(String, Array[Type], Type)] {
+  let names = for op in ops {
+    op.0
+  }
+  let out: Array[(String, Array[Type], Type)] = []
+  for name in sorted_members(names) {
+    for op in ops {
+      if op.0 == name {
+        Array::push(out, value = op)
+      }
+    }
+  }
+  out
+}
+
+fn sorted_members(_ members: Array[String]) -> Array[String] {
+  let out: Array[String] = []
+  for m in sorted_names_of(members) {
+    if Array::length(out) == 0 || Array::get(out, at = Array::length(out) - 1) != m {
+      Array::push(out, value = m)
+    }
+  }
+  out
+}
+
+/// The name the import environment binds the list of declarations under that
+/// this module's imports are written in terms of and that this module declares
+/// a type, effect or effect set of the same name as. No source identifier has
+/// this spelling.
+fn foreign_declarations_marker() -> String {
+  "#foreign-declarations"
+}
+
+/// One entry of that list: `name`, as the declaration `identity` describes,
+/// which `user` (an import, as the diagnostic names it) is written in terms of.
+export fn foreign_declaration(name: String, user: String, identity: Type) -> (String, Type) {
+  (name, CtTuple([CtNamed(user, []), identity]))
+}
+
+export fn env_bind_foreign_declarations(env: TypeEnv, rows: Array[(String, Type)]) -> TypeEnv {
+  if Array::length(rows) == 0 {
+    env
+  } else {
+    env_bind(env = env, name = foreign_declarations_marker(), ty = CtRecord(rows))
+  }
+}
+
+/// #4318: types, effects and effect sets are told apart by name alone, so an
+/// import written in terms of another module's `Dice` meets this module's own
+/// `Dice`: a `handle` here answered a `perform` there with values of the wrong
+/// type, and a nested field was read through the wrong struct. The two are
+/// refused when their definitions differ. `env` is the checked module's
+/// environment, where this module's declarations are complete.
+export fn foreign_declaration_errors(imports: TypeEnv, env: TypeEnv) -> Array[String] {
+  let errors: Array[String] = []
+  match env_lookup(env = imports, name = foreign_declarations_marker()) {
+    Some(CtRecord(rows)) => {
+      let defs = env_type_defs(env)
+      for row in rows {
+        let (name, entry) = row
+        match entry {
+          CtTuple(parts) => match (Array::get(parts, at = 0), find_typedef(defs = defs, name = name)) {
+            (CtNamed(user, _), Some(def)) => {
+              // The imported definition is the published one.
+              let own = typedef_identity(publish_type_def_row_nominals(d = def, defs = defs))
+              let foreign = Array::get(parts, at = 1)
+              if declarations_clash(name = name, own = own, foreign = foreign) {
+                Array::push(errors, value = foreign_declaration_error(name = name, own = own, foreign = foreign, user = user))
+              }
+            },
+            _ => ()
+          },
+          _ => ()
+        }
+      }
+    },
+    _ => ()
+  }
+  errors
+}
+
+/// Whether this module's `own` declaration of `name` is taken for the
+/// different one `foreign` describes. A type and an effect are not: one is
+/// named in a type, the other in a row or before an operation. A declaration
+/// of a standard effect lists the operations its module uses, and a `handle`
+/// may leave the others to the host, so two of them agree when the operations
+/// both list do.
+fn declarations_clash(name: String, own: Type, foreign: Type) -> Bool {
+  let kind = declaration_kind(own)
+  let other = declaration_kind(foreign)
+  if (kind == "type") != (other == "type") {
+    false
+  } else if kind == "effect" && other == "effect" && has_standard_effect_policy(name) {
+    !shared_operations_agree(own = identity_operations(own), foreign = identity_operations(foreign))
+  } else {
+    !same_type_identity(a = own, b = foreign)
+  }
+}
+
+fn identity_operations(_ identity: Type) -> Array[(String, Type)] {
+  match identity {
+    CtTuple(parts) => match Array::get(parts, at = 1) {
+      CtRecord(ops) => ops,
+      _ => []
+    },
+    _ => []
+  }
+}
+
+fn shared_operations_agree(own: Array[(String, Type)], foreign: Array[(String, Type)]) -> Bool {
+  let mut agree = true
+  for a in own {
+    for b in foreign {
+      if a.0 == b.0 && !same_type_identity(a = a.1, b = b.1) {
+        agree = false
+      }
+    }
+  }
+  agree
+}
+
+fn declaration_kind(_ identity: Type) -> String {
+  let head = match identity {
+    CtTuple(parts) => match Array::get(parts, at = 0) {
+      CtNamed(h, _) => h,
+      _ => ""
+    },
+    CtNamed(h, _) => h,
+    _ => ""
+  }
+  if String::starts_with(head, prefix = "#typeid.effect.") {
+    "effect"
+  } else if String::starts_with(head, prefix = "#typeid.effectset.") {
+    "effectset"
+  } else {
+    "type"
+  }
+}
+
+fn foreign_declaration_error(name: String, own: Type, foreign: Type, user: String) -> String {
+  let kind = declaration_kind(own)
+  let other = declaration_kind(foreign)
+  let edit = if kind != "type" && kind == other {
+    ", or import `\{kind} \{name}` in its place"
+  } else {
+    ""
+  }
+  "rename this module's \{kind} `\{name}`\{edit}: \{user} uses a different \{other} also named `\{name}`, and the two would be treated as one \{kind}"
+}

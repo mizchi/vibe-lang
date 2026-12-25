@@ -2,6 +2,10 @@ import ./checker_label_policy.vibe {
   LabelCheck, strict_label_check
 }
 
+import ./checker_type_identity.vibe {
+  foreign_declaration_errors
+}
+
 import ./checker_bound_method_call.vibe {
   bound_method_sites, reset_bound_method_sites
 }
@@ -1540,11 +1544,14 @@ fn check_program_with_env_source_impl(stmts: Array[Stmt], initial_env: TypeEnv, 
       if (marks&mark_handler_or_arm()) != 0 {
         erase_handler_or_arm_stamps(stmts)
       }
-      if Array::length(frozen_errors) > 0 {
+      // #4318: before the other errors, which can follow from it.
+      let foreign_errors = foreign_declaration_errors(imports = initial_env, env = env)
+      push_error_strings(msgs = frozen_errors, errors = foreign_errors)
+      if Array::length(foreign_errors) > 0 {
         // #3369: every collected diagnostic, as check_program reports them
         // (#2831). Throwing `frozen_errors[0]` made a file with an import
         // answer one error where the same file without it answered all.
-        throw(String::join(dedupe_error_lines(frozen_errors), sep = "\n"))
+        throw(String::join(dedupe_error_lines(foreign_errors), sep = "\n"))
       }
       // #1947: see the standalone path — marker is gone before codegen.
       if (marks&mark_try_none()) != 0 {
