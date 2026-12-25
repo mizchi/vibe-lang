@@ -7,6 +7,7 @@ const expected = Number(process.argv[3]);
 assert(Number.isSafeInteger(expected) && expected > 0);
 const imports = {};
 const emptyEnv = process.argv[4] === "--empty-env";
+const anyLength = process.argv[4] === "--any-length";
 for (const { module, name } of WebAssembly.Module.imports(wasm)) {
   imports[module] ??= {};
   imports[module][name] = () => {
@@ -26,7 +27,7 @@ for (let i = 0; i < expected; i++) {
   assert.equal(tagged & 1n, 1n);
   const array = Number(tagged - 1n);
   distinct.add(array);
-  assert.equal(u32(array + 4), 1);
+  if (!anyLength) assert.equal(u32(array + 4), 1);
   assert.equal(u32(array - 4) & 0xffffff, 1, `unexpected owner count for result ${i}`);
   if (process.argv.includes("--check-sole-item")) {
     const item = view.getBigUint64(u32(array + 8), true);
@@ -43,7 +44,7 @@ if (process.argv.includes("--check-merge")) {
     const tagged = held.getUint32(4 + 4 * i, true);
     assert.equal(tagged & 1, 1);
     const array = tagged - 1;
-    assert.equal(u32(array + 4), 1);
+    if (!anyLength) assert.equal(u32(array + 4), 1);
     assert.equal(u32(array - 4) & 0xffffff, 1, `merge still owns parse answer ${i}`);
   }
 }

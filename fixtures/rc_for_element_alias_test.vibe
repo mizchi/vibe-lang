@@ -1,0 +1,294 @@
+// A `for` element is a view into the array it comes from: the array releases
+// it. Another name for the element, or for a field read through one, holds no
+// reference either, so nothing releases it early, and a `for` that collects it
+// retains it. Each array `main` returns has one reference
+// (tests/gates/mid/parse_answer_ownership.cjs counts them).
+struct R {
+  items: Array[Int]
+  name: Array[Array[Int]]
+}
+
+fn rows() -> Array[R] {
+  [R::{ items: [1, 2], name: [[3]] }, R::{ items: [4], name: [[5], [6]] }]
+}
+
+/// Reuses the memory of what is released.
+fn junk() -> Int {
+  let mut i = 0
+  let mut n = 0
+  while i < 50 {
+    let xs = [i + 1000, i + 1000, i, i]
+    let ys = [xs, xs]
+    n = n + Array::length(ys)
+    i = i + 1
+  }
+  n
+}
+
+/// The digits of every element, read after other allocations.
+fn total(xs: Array[Array[Int]]) -> Int {
+  let _ = junk()
+  let mut n = 0
+  for x in xs {
+    for y in x {
+      n = n * 10 + y
+    }
+  }
+  n
+}
+
+fn alias() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = x
+    r
+  }
+}
+
+fn alias_of_alias() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = x
+    let q = r
+    q
+  }
+}
+
+fn typed_alias() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r: Array[Int] = x
+    r
+  }
+}
+
+fn alias_in_branch() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = x
+    if Array::length(r) > 1 {
+      r
+    } else {
+      [7]
+    }
+  }
+}
+
+fn element_read() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = Array::get(xs, at = 0)
+    r
+  }
+}
+
+fn block_read() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = {
+      let i = 0
+      Array::get(xs, at = i)
+    }
+    r
+  }
+}
+
+fn alias_field() -> Array[Array[Int]] {
+  let xs = rows()
+  for x in xs {
+    let r = x
+    r.items
+  }
+}
+
+fn alias_in_option() -> Array[Array[Int]] {
+  let xs = rows()
+  for x in xs {
+    let r = x
+    let w = Some(r.items)
+    match w {
+      Some(v) => v,
+      None => []
+    }
+  }
+}
+
+fn owned_alias() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let o = [Array::length(x), 8]
+    let r = o
+    r
+  }
+}
+
+fn payload_field() -> Array[Array[Int]] {
+  let xs = rows()
+  for x in xs {
+    match Some(x) {
+      Some(v) => v.items,
+      None => []
+    }
+  }
+}
+
+fn fresh_payload_field() -> Array[Array[Int]] {
+  let xs = rows()
+  for x in xs {
+    let (a, _) = (R::{ items: [Array::length(x.items), 5], name: [] }, 1)
+    a.items
+  }
+}
+
+fn block_item() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let t = (1, {
+      let r = x
+      r
+    })
+    t.1
+  }
+}
+
+/// The elements stay with `xs` when the loop only names them.
+fn named() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  let mut n = 0
+  for x in xs {
+    let r = x
+    n = n + Array::length(r)
+  }
+  xs
+}
+
+let answers: Array[Array[Int]] = []
+
+fn keep(_ made: Array[Array[Int]]) -> Unit {
+  for x in made {
+    let r = x
+    Array::push(answers, value = r)
+  }
+  ()
+}
+
+fn main() -> Array[Array[Int]] {
+  keep(alias())
+  keep(alias_of_alias())
+  keep(typed_alias())
+  keep(alias_in_branch())
+  keep(alias_field())
+  keep(alias_in_option())
+  keep(owned_alias())
+  keep(payload_field())
+  keep(fresh_payload_field())
+  keep(block_item())
+  keep(named())
+  answers
+}
+
+struct Run {
+  left: Int
+}
+
+struct Bag {
+  items: Array[Int]
+}
+
+fn Bag::iter_length(self: Bag) -> Int {
+  Array::length(self.items)
+}
+
+fn Bag::iter_get(self: Bag, i: Int) -> Int {
+  Array::get(self.items, at = i)
+}
+
+fn runs() -> Array[Run] {
+  [Run::{ left: 2 }, Run::{ left: 3 }]
+}
+
+fn field_sum(_ xs: Array[Run]) -> Int {
+  let mut acc = 0
+  for c in xs {
+    let d = c
+    acc = acc + d.left
+  }
+  acc
+}
+
+fn destructured(_ xs: Array[Run]) -> Int {
+  let mut acc = 0
+  for c in xs {
+    let Run::{ left } = c
+    acc = acc + left
+  }
+  acc
+}
+
+fn iterated(_ xs: Array[Bag]) -> Int {
+  let mut acc = 0
+  for c in xs {
+    for x in c {
+      acc = acc + x
+    }
+    ()
+  }
+  acc
+}
+
+fn array_element(_ xs: Array[Array[Int]]) -> Int {
+  let mut acc = 0
+  for c in xs {
+    let d = c
+    for x in d {
+      acc = acc + x
+    }
+  }
+  acc
+}
+
+fn read_again(_ xs: Array[Run]) -> Int {
+  let mut acc = 0
+  for c in xs {
+    let d = c
+    acc = acc + d.left + c.left - c.left
+  }
+  acc
+}
+
+fn indexed(_ xs: Array[Run]) -> Int {
+  let mut acc = 0
+  for i, c in xs {
+    let d = c
+    acc = acc + d.left + i - i
+  }
+  acc
+}
+
+test "an element read through another name keeps its value" {
+  assert_eq(total(xs = alias()), 123)
+  assert_eq(total(xs = alias_of_alias()), 123)
+  assert_eq(total(xs = typed_alias()), 123)
+  assert_eq(total(xs = alias_in_branch()), 127)
+  assert_eq(total(xs = element_read()), 1212)
+  assert_eq(total(xs = block_read()), 1212)
+  assert_eq(total(xs = alias_field()), 124)
+  assert_eq(total(xs = alias_in_option()), 124)
+  assert_eq(total(xs = owned_alias()), 2818)
+  assert_eq(total(xs = payload_field()), 124)
+  assert_eq(total(xs = fresh_payload_field()), 2515)
+  assert_eq(total(xs = block_item()), 123)
+  assert_eq(total(xs = named()), 123)
+}
+
+// #4294: the second and third call read memory that the first released.
+test "a loop that renames its element gives the same sum each time" {
+  for _ in [0, 1, 2] {
+    assert_eq(field_sum(runs()), 5)
+    assert_eq(destructured(runs()), 5)
+    assert_eq(indexed(runs()), 5)
+    assert_eq(read_again(runs()), 5)
+    assert_eq(array_element([[1, 1], [3]]), 5)
+    assert_eq(iterated([Bag::{ items: [1, 1] }, Bag::{ items: [3] }]), 5)
+  }
+}
