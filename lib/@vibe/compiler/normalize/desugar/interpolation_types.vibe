@@ -9,11 +9,11 @@ import @vibe/ast {
 }
 
 import ./argument_types.vibe {
-  infer_arg_type_name
+  infer_arg_is_builtin, infer_arg_type_name
 }
 
 import ./binding_shape_inference.vibe {
-  dtd_elem_preserving_shape
+  dtd_elem_preserving_shape, infer_shape
 }
 
 import ./binding_shape_queries.vibe {
@@ -24,12 +24,24 @@ import ./empty_array_inference.vibe {
   arm_binder_var_types
 }
 
+import ./equality_aliases.vibe {
+  declared_type_name
+}
+
 import ./formal_scope.vibe {
-  formal_in_scope, is_scalar_type_name
+  formal_in_scope, is_called_formal_name, is_scalar_type_name, mark_called_formal_name
+}
+
+import ./formal_positions.vibe {
+  fill_absent_arguments, has_unread_arguments
 }
 
 import ./lambda_return_shapes.vibe {
   dtd_show_witness_dict
+}
+
+import ./nested_witness.vibe {
+  mentions_scope_formal
 }
 
 import ./renderer_scope.vibe {
@@ -37,11 +49,11 @@ import ./renderer_scope.vibe {
 }
 
 import ./state.vibe {
-  dtd_show_self_fn, dtd_show_shims
+  dtd_scope_formals, dtd_show_self_fn, dtd_show_shims
 }
 
 import ./trait_bounds.vibe {
-  dtd_formal_innermost_is_nested
+  dtd_formal_innermost_is_nested, dtd_formal_is_shadowed
 }
 
 import ./type_names.vibe {
@@ -49,11 +61,23 @@ import ./type_names.vibe {
 }
 
 import ./typed_rendering.vibe {
-  dtd_head_is_leaked_formal, dtd_typed_render_leaf_for, dtd_typed_render_row_arg
+  dtd_head_is_leaked_formal,
+  dtd_typed_render_leaf_for,
+  dtd_typed_render_row_arg,
+  dtd_typed_render_row_is_unknown,
+  dtd_typed_render_row_names_formal
 }
 
 import ./utilities.vibe {
   str_array_contains
+}
+
+import ./witness_targets.vibe {
+  value_part_type
+}
+
+import ./witnessed_equality.vibe {
+  formals_in_type
 }
 
 /// The `T::to_string` that should render `arg`, or "" when this pass cannot
@@ -67,7 +91,8 @@ import ./utilities.vibe {
 /// they are the shapes a `T::to_string` name could plausibly collide with.
 export fn interp_show_target(arg: Expr, derived_only: Bool, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
   match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(tn) => {
+    Some(recorded) => {
+      let tn = declared_type_name(recorded)
       let target = String::concat(tn, "::to_string")
       // `derived_only` (#1398 review, Codex P1) restricts this to renderers
       // THIS PASS generated -- see dtd_derived_renderers. Set at a throw site,
@@ -75,7 +100,7 @@ export fn interp_show_target(arg: Expr, derived_only: Bool, struct_sets: Array[(
       // user wrote it.
       // #2141: an enclosing binder's formal shadows a same-spelled declared
       // type -- its values are NOT that struct, so its renderer must not fire.
-      if !is_scalar_type_name(tn) && !formal_in_scope(tn) && fn_exists(fn_returns = fn_returns, fname = target) && target != Array::get(dtd_show_self_fn, at = 0) && (!derived_only || has_derived_renderer(tn)) {
+      if !is_scalar_type_name(tn) && !formal_in_scope(recorded) && fn_exists(fn_returns = fn_returns, fname = target) && target != Array::get(dtd_show_self_fn, at = 0) && (!derived_only || has_derived_renderer(tn)) {
         target
       } else {
         ""
@@ -106,10 +131,13 @@ export fn interp_missing_show_type(arg: Expr, struct_sets: Array[(String, Array[
     // #2141: an enclosing binder's formal shadows a same-spelled declared
     // type. Its values are erased, not renderless-struct-shaped -- keep the
     // old fallback rendering instead of throwing a false "missing Show".
-    Some(tn) => if !is_scalar_type_name(tn) && !formal_in_scope(tn) && struct_set_has(struct_sets = struct_sets, name = tn) && !fn_exists(fn_returns = fn_returns, fname = String::concat(tn, "::to_string")) {
-      tn
-    } else {
-      ""
+    Some(recorded) => {
+      let tn = declared_type_name(recorded)
+      if !is_scalar_type_name(tn) && !formal_in_scope(recorded) && struct_set_has(struct_sets = struct_sets, name = tn) && !fn_exists(fn_returns = fn_returns, fname = String::concat(tn, "::to_string")) {
+        tn
+      } else {
+        ""
+      }
     },
     None => ""
   }
@@ -180,10 +208,7 @@ export fn interp_ctor_arm_var_types(arg: Expr, ctor: String, binder: String, var
 export fn interp_arg_is_bool(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
   match arg {
     EBool(_) => false,
-    _ => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(t) => t == "Bool",
-      None => false
-    }
+    _ => infer_arg_is_builtin(arg = arg, name = "Bool", struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   }
 }
 
@@ -254,7 +279,7 @@ fn interp_row_is_scalar(arg: Expr, name: String) -> Bool {
 /// an Int and is not a `Char` until something declares it one.
 export fn interp_arg_is_char(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
   match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(t) => t == "Char" || (dtd_head_is_leaked_formal(t) && dtd_typed_render_leaf_for(arg) == "Char"),
+    Some(t) => declared_type_name(t) == "Char" || (dtd_head_is_leaked_formal(t) && dtd_typed_render_leaf_for(arg) == "Char"),
     None => dtd_typed_render_leaf_for(arg) == "Char"
   }
 }
@@ -265,8 +290,69 @@ export fn interp_arg_is_unit(arg: Expr, struct_sets: Array[(String, Array[String
   match arg {
     EUnit => true,
     _ => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(t) => t == "Unit" || (dtd_head_is_leaked_formal(t) && dtd_typed_render_leaf_for(arg) == "{u}"),
+      Some(t) => declared_type_name(t) == "Unit" || (dtd_head_is_leaked_formal(t) && dtd_typed_render_leaf_for(arg) == "{u}"),
       None => dtd_typed_render_leaf_for(arg) == "{u}"
+    }
+  }
+}
+
+/// #4315: the type of an interpolated value inside a generic body that no other
+/// reader knows: what a generic function returned (`ident(x)` for `fn
+/// ident[A](a: A) -> A`), a value that holds it (`Some(ident(x))`), and one with
+/// no name of its own (`if c { x } else { y }`). It is read off the arguments of
+/// the call and the parts of the value, and the renderer is chosen by it, as for
+/// a binding annotated with it. None for every other value, and where the
+/// checker's row names a concrete type.
+///
+/// The result of a call whose arguments do not tell its type is refused: the
+/// runtime renderer prints the address of such a value unless it is an `Int` or
+/// a `String`. So is a type parameter whose name a nested binder reuses: the name
+/// does not say which binder's renderer to use. `off` is the interpolation's
+/// source offset (-1 when the node has none).
+export fn generic_value_render_type(arg: Expr, off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] with Exception {
+  let row_answers = match dtd_typed_render_row_arg(arg) {
+    Some(t) => !dtd_typed_render_row_is_unknown(t) && !dtd_typed_render_row_names_formal(arg),
+    None => false
+  }
+  if Array::length(dtd_scope_formals) == 0 || row_answers {
+    return None
+  } else {
+    ()
+  }
+  let head = infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let shape = infer_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let called = match head {
+    Some(name) => is_called_formal_name(name),
+    None => false
+  } || String::contains(shape, needle = mark_called_formal_name(""))
+  if !called && (!(head is None) || String::length(shape) > 0) {
+    None
+  } else {
+    let read = match value_part_type(value = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(t) => fill_absent_arguments(t),
+      None => TyUnit
+    }
+    let marker = if off >= 0 {
+      " [@off=\{off}]"
+    } else {
+      ""
+    }
+    if read == TyUnit || has_unread_arguments(read) {
+      if called {
+        throw("bind the interpolated value with its complete type first (`let v: <type> = ...`) and interpolate that: a generic function returned it, and the arguments of that call do not tell its type here, so it would print as an address" + marker)
+      } else {
+        None
+      }
+    } else if !called && !mentions_scope_formal(read) {
+      // Only a type parameter needs a witness.
+      None
+    } else {
+      for formal in formals_in_type(read) {
+        if dtd_formal_is_shadowed(formal) {
+          throw("rename the nested type parameter `" + formal + "`: two type parameters of that name are in scope, and the renderer of this value cannot be chosen between them" + marker)
+        }
+      }
+      Some(read)
     }
   }
 }

@@ -348,8 +348,11 @@ a function-typed parameter has the type its annotation declares, so
 witnessed formal compares those positions through the witness
 (`witnessed_equality.vibe`): `Option` and tuples recurse; `Array[T]` and a
 declared generic enum or struct expand inline, because their generated helpers
-cannot see the dictionary; a recursive generic, or a `Map` holding the formal,
-fails closed. A formal whose bound promises `equals` but that no witness
+cannot see the dictionary; a recursive generic (`List[T]`) compares through a
+local recursive function generated in place; a `Map` holding the formal, or a
+generic whose argument grows at each step, fails closed. An operand without an
+annotation (a pattern's payload, an element, #4301) is typed by
+`held_operand_type`. A formal whose bound promises `equals` but that no witness
 reaches is refused at the comparison with the edit, rather than compared by
 identity. Pinned by `fixtures/eq_bound_nested_witness_test.vibe` and the
 `fixtures/err_eq_{nested_witness_unreadable,nested_witness_fn_unreadable,witness_missing}_refused.vibe`
@@ -391,13 +394,102 @@ What the local itself says takes its place: the function an alias holds
 for it. What a name that hides a function knows of its own value still answers:
 the mask row says which of the two it is (`hidden_fn_mask_fact`), a read of a
 call asks `constructor_binding_is_masked`, and a read of the value asks
-`constructor_binding_is_unknown`. A type name is read where it is written. A
+`constructor_binding_is_unknown`. A type name is read where it is written. An
+annotation is read through its aliases once, where it is recorded: every reader
+of a parameter, an annotated `let` or a lambda's result asks `written_type`
+(#4284). The renderer is chosen by the recorded name, so for `type Fixed = Item`
+a `let z: Fixed` that recorded `Fixed` was printed as its address. A
 type formal hides an alias of its spelling in the body and the parameters of
-its binder (`callable_result_type`, `expand_aliases_beside`), and a declared
+its binder, and a declared
 result or field of the top level is the alias, also when such a body reads it.
-An alias whose expansion spells a type parameter of the program stays as
-written: for an imported `type Fixed = Item`, `Item` would be read as the type
-parameter inside `fn go[Item: Tag]`.
+Where a type parameter that can hide a declared type has its spelling, the
+recorded name is marked as the declared type's (`declared_type_mark_prefix`),
+whether it is written or named by an alias: `Item`, or an imported `type Fixed =
+Item`, would be read as the type parameter inside `fn go[Item: Tag]`. Each name
+of a type is marked on its own (`Cell[(Int, Fixed)]` beside `[Item]` and
+`[Cell]`), and a value without an annotation is read by its parts
+(`marked_value_type`). Those are the
+parameters in scope and the ones a nested lambda binds. A table every body reads
+(a function's declared result, a field's type) is marked beside any parameter in
+the program, and a read outside the binder drops the mark (`declared_names_here`,
+`declared_type_here`). A reader that looks a declaration up by a recorded name (a
+`for` protocol, a method, a field) drops it with `declared_type_name`; one that
+looks up a witness keeps it. A builtin's name can be marked too (`type Text =
+String` beside `[String]`), so an operand's builtin type is asked with
+`infer_arg_is_builtin`, not by comparing the recorded name. The shapes `==`
+reads keep it too: an operand whose shape is marked is typed whole by `eq_marked_operand_type`, before the other
+operand is asked. Only a builtin container has no mark in a shape, where its
+brackets spell it (`ty_to_row_shape`); `shape_to_eq_ty` gives the mark back. A
+value that is the argument of another type (`Cell::{ v: a }`, `Full(a)`) is
+known by its whole recorded type (`infer_argument_shape`): `a: Row` with `type
+Row = Option[Bool]` is an `Option` by name, which would print its payload as `1`.
+A field or a payload of an applied type is read at the arguments of the value
+(`member_type_at`). A part with no name of its own (`c[0].0`) is read from the
+record of `c` (`recorded_part_shape`): the checker's row does not tell a declared
+type from a type parameter of its name. An interpolation whose row has such a
+name in it takes what is recorded of the value (`recorded_render_shape`). Neither prefix can be written in a program: a type
+declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
+An element or payload of an applied type
+(`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
+Its witness is chosen by the type with its arguments (`array_element_target`,
+`infer_arg_witness_type`): the `Eq` witness of a bare `Cell` compares the field
+of two equal `Cell[Array[Int]]` by identity. Where the derived method reads a
+value made by a constructor parameter of the caller (`Cell[F[Int]]`, or a
+`Kept[F]` with `struct Kept[F[_]] { v: F[Int] }`), there is no such witness
+(`erased_constructor`), and the call is refused
+(`fixtures/err_{eq,show}_erased_constructor_witness_refused.vibe`,
+`fixtures/err_eq_erased_constructor_enum_refused.vibe`). A constructor argument
+is its name alone (`Kept[Array]`): it is not a type that lacks its arguments
+(`is_constructor_argument`).
+The arguments of the result of `fn made[A](a: A) -> Cell[A]` are read off the
+arguments of the call (`formal_at_call`), and those of a value without an
+annotation off what it is built from (`value_part_type`): a literal, a branch, a
+block, a closure's body, a builtin's declared result, a pattern or a loop binder.
+A binder's type that only such a reader uses has a row of its own
+(`held_type_key_prefix`), so `==` and interpolation do not see it. Where an
+argument cannot be read (`made(given((n) -> [n]))`: the lambda says nothing), the
+type says so (`has_unread_arguments`): a trait whose methods read no argument is
+chosen by the name `Cell`, and one that reads them is refused
+(`fixtures/err_{eq,show}_unknown_witness_arguments_refused.vibe`).
+A value can hold none of an argument (`Nope`, `Cells::{ vs: [] }`). The other
+values of the call then tell it (`joined_argument_type`), and where none does the
+witness never reads it. Not so where one can be stored later: through a
+binding of a value that can change (`let c = Cells::{ vs: [] }`, `let mut p =
+Nope`, `let ps = [Nope]`), or by a function that the call also takes. That call
+is refused, and the binding needs its annotation
+(`fixtures/err_show_{empty,stored}_value_refused.vibe`).
+A dictionary reads them where a method is the comparator or the renderer that
+`derive` generates: the derived function is one for every instantiation and sees
+the field through the erased type parameter. The dictionary then holds one built
+for the concrete type (`eq_for_typed_declared_app`, `derived_show_witness`), also
+where the bound is a subtrait (`trait Key: Eq`, #4299, #4310). A type that names
+a type parameter of the caller (`same(a, b)` for `a: Cell[T]` inside `[T: Eq]`,
+#4298) gets one that reads the `T` in it through the dictionary of `T`
+(`witnessed_equals_closure`, `witnessed_show_closure`), and is refused where `T`
+has none. An argument that the derived method reads no value of needs nothing:
+`B` of `struct Pair[A, B] { value: A }` can have no bound, and no argument of
+the call has to tell it (`without_phantom_arguments`). An alias in a field is
+expanded first (`type Drop[X] = Int`). A written method is taken
+to read every argument. The bare `A` that `fn made[A](..) -> A` returns is no
+type parameter of the caller, whatever its spelling, so it has a mark of its own
+(`mark_called_formal_name`, #4315). Inside a generic body such a result is
+compared, printed and dispatched at the type that the arguments of the call tell
+(`value_part_type`), and `==` and an interpolation are refused where they tell
+none (`fixtures/err_{eq,interp}_unread_result_refused.vibe`). An inherited
+method comes from the impl of the trait that declares it
+(`inherited_impl_method`), and a dictionary is built under the name of its
+struct (`KeyDict`): its fields are found by that struct's tag, and without it
+`T::related(a, b)` ran another method of `trait Key: First + Second`.
+The aliases are read by name from the merged program, so an exported alias whose
+name another file also declares is renamed per provider in the grouped merge
+(`colliding_exported_type_alias_names`), to a name that no file writes
+(`unwritten_alias_name`). A function declared on it
+(`fn Row::tag`) is renamed with it, in whichever file declares it
+(`alias_companions`), so a file that imports `Row::tag` and not `Row` follows.
+The entry's own ones take back the names they are written with
+(`restore_entry_companion_names`): `--entry Row::tag` and the module's exports
+look them up by those. Where another module defines a function of that name, the
+program is refused, as it is without the rename.
 A struct or enum outranks an alias of its name, as in the checker. An element
 of a tuple records what a `let` of the same value records, its type name for a
 witness and its shape for `==` and interpolation.
@@ -417,9 +509,41 @@ of an open one has no type to file. Pinned by
 `fixtures/eq_formal_alias_name_test.vibe`,
 `fixtures/formal_beside_alias_witness_test.vibe`,
 `fixtures/formal_beside_imported_type/formal_beside_imported_type_test.vibe`,
+`fixtures/formal_beside_imported_type/alias_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/alias_reads_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/nested_formal_beside_type_test.vibe`,
+`fixtures/formal_beside_imported_type/several_names_beside_formals_test.vibe`,
+`fixtures/formal_beside_imported_type/unimported_name_beside_formal_test.vibe`,
+`fixtures/formal_beside_container_test.vibe`,
+`fixtures/formal_beside_imported_type/constructor_argument_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/generic_impl_beside_formal_test.vibe`,
+`fixtures/async_for_alias_beside_formal_test.vibe`,
+`fixtures/builtin_alias_beside_formal_test.vibe`,
+`fixtures/function_alias_witness_test.vibe`,
+`lib/@vibe/compiler/tests/builtin_alias_beside_formal_no_rows_test.vibe`,
+`fixtures/applied_element_type_test.vibe`,
+`fixtures/applied_element_witness_test.vibe`,
+`fixtures/generic_result_witness_test.vibe`,
+`fixtures/inherited_trait_witness_test.vibe`,
+`fixtures/unannotated_value_witness_test.vibe`,
+`fixtures/eq_pattern_bound_witness_test.vibe`,
+`fixtures/formal_argument_witness_test.vibe`,
+`fixtures/generic_result_in_generic_test.vibe`,
+`fixtures/phantom_argument_witness_test.vibe`,
+`fixtures/phantom_argument_container_test.vibe`,
+`fixtures/derived_constructor_parameter_test.vibe`,
+`fixtures/inherited_trait_method_slot_test.vibe`,
+`fixtures/derived_show_witness_test.vibe`,
+`fixtures/type_alias_collision_values_test.vibe`,
+`fixtures/type_alias_collision_companion_test.vibe`,
+`lib/@vibe/compiler/tests/entry_alias_companion_test.vibe`,
 `fixtures/constructor_shadowed_function_test.vibe`,
 `fixtures/declared_type_outranks_alias_test.vibe`,
 `fixtures/tuple_element_type_test.vibe`,
+`fixtures/interp_alias_declared_test.vibe`,
+`fixtures/interp_alias_argument_test.vibe`,
 `fixtures/lambda_function_parameter_test.vibe` and
 `fixtures/interp_shadowed_formal_show_test.vibe`.
 

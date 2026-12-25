@@ -1,31 +1,27 @@
 //# #3613: `==` on a field projection inside a generic body, off a receiver
-//# whose type arguments this pass cannot read. `get_pair(h)` is a generic
-//# call, and its result declares only the callee's own formal, so nothing
-//# here says what `Pair`'s `T` is at `get_pair(h).a`. Without a type the
-//# comparison would fall to the raw `==`, which reads a boxed `Double` by
-//# reference: measured before the refusal, this compiled clean and answered
-//# `false` for two equal values. The build names the edit instead -- bind the
-//# field with its complete type (`let a: U = get_pair(h).a`), which compares
-//# through `U`'s witness.
+//# whose type arguments this pass cannot read. `made((n) -> p)` is a generic
+//# call whose result declares only the callee's own type parameter, and the
+//# lambda does not say what it returns, so nothing here says what `Pair`'s `T`
+//# is at `made((n) -> p).a`. Without a type the comparison would fall to the
+//# raw `==`, which reads a boxed `Float64` by reference and answers `false` for
+//# two equal values. The build names the edit instead -- bind the field with its
+//# complete type (`let a: U = made((n) -> p).a`), which compares through `U`'s
+//# witness. An argument that says it (`get_pair(h).a`) is compared
+//# (`eq_bound_field_projection_witness_test.vibe`).
 
 struct Pair[T] {
   a: T;
   b: T
 }
 
-struct Holder[W] {
-  p: Pair[W]
+fn made[X](_ make: (Int) -> Pair[X]) -> Pair[X] {
+  make(1)
 }
 
-fn get_pair[X](_ h: Holder[X]) -> Pair[X] {
-  h.p
-}
-
-fn via_call[U: Eq](_ h: Holder[U]) -> Bool {
-  get_pair(h).a == get_pair(h).b
+fn via_call[U: Eq](_ p: Pair[U]) -> Bool {
+  made((n) -> p).a == made((n) -> p).b
 }
 
 test "equal fields" {
-  let h: Holder[Float64] = Holder::{ p: Pair::{ a: 1.5, b: 1.5 } }
-  inspect(via_call(h), content="true")
+  inspect(via_call(Pair::{ a: 1.5, b: 1.5 }), content="true")
 }

@@ -4,6 +4,10 @@ import @vibe/compiler/core {
   Expr, Pat, TypeExpr, expr_child_at, expr_children_pop, expr_children_push, expr_children_top, pattern_ctor_base_name
 }
 
+import @vibe/ast {
+  impl_target_from_key, impl_target_key
+}
+
 import @vibe/core {
   array_empty
 }
@@ -25,19 +29,23 @@ import ./binding_shape_inference.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  ctor_payload_idx_key, ctor_payload_key, shape_inner, shape_is_composite, tuple_shape_parts
+  ctor_payload_idx_key, ctor_payload_key, dtd_tuple_elem_names_of_ann, shape_inner, shape_is_composite, tuple_shape_parts
+}
+
+import ./callable_names.vibe {
+  impl_target_var_key
 }
 
 import ./constructor_annotations.vibe {
-  dtd_tuple_parts_of_shape
+  dtd_tuple_parts_of_shape, texpr_shape
 }
 
 import ./env_keys.vibe {
-  eq_shape_key_prefix, lookup_var_type_keyed, shape_key_prefix, tuple_shape_key_prefix
+  eq_shape_key_prefix, impl_target_var_key_prefix, lookup_var_type_keyed, shape_key_prefix, tuple_shape_key_prefix
 }
 
 import ./equality_aliases.vibe {
-  eq_subst_ty
+  declared_row_type, declared_type_name, eq_subst_ty, ty_name_is_ambiguous
 }
 
 import ./equality_content_types.vibe {
@@ -53,11 +61,11 @@ import ./equality_registry.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  eq_shape_key, infer_generic_record_static, shape_to_eq_ty, shape_type_head
+  eq_shape_key, infer_generic_record_static, shape_to_eq_ty, shape_type_head, ty_contains_eq_unknown
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_eq_shape, ty_to_row_shape
 }
 
 import ./formal_scope.vibe {
@@ -82,6 +90,10 @@ import ./tuple_shape_encoding.vibe {
 
 import ./type_names.vibe {
   anon_record_prefix, anon_tuple_elems, anon_tuple_prefix, lookup_var_type, tuple_sentinel_from_exprs
+}
+
+import ./witness_targets.vibe {
+  impl_target_rows_into, infer_impl_target_expr
 }
 
 import ./utilities.vibe {
@@ -743,16 +755,60 @@ export fn arm_binder_var_types(scrut: Expr, p: Pat, var_types: Array[(String, St
 
 /// The binders of the `idx`th element pattern of a tuple LITERAL scrutinee,
 /// typed the way that element alone would be (#3287). Any other scrutinee
-/// binds nothing here.
+/// binds nothing here. A pattern that is one name is `tuple_part_row_into`'s.
 fn tuple_item_rows_into(rows: Array[(String, String)], scrut: Expr, idx: Int, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
   match scrut {
     ETuple(titems) => if idx < Array::length(titems) {
-      match p {
-        PBind(_) => (),
-        _ => arm_binder_rows_into(rows = rows, scrut = Array::get(titems, at = idx), p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
-      }
+      arm_binder_rows_into(rows = rows, scrut = Array::get(titems, at = idx), p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
     } else {
       ()
+    },
+    _ => ()
+  }
+}
+
+/// The witness target of `name` bound to the part `idx` of a tuple, where no
+/// recorded shape spells that part (a function, `made(1)`).
+fn tuple_part_row_into(rows: Array[(String, String)], name: String, scrut: Expr, idx: Int, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
+  match infer_impl_target_expr(arg = scrut, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(TyTuple(parts)) => if idx < Array::length(parts) {
+      Array::push(rows, value = (impl_target_var_key(name), impl_target_key(Array::get(parts, at = idx))))
+    } else {
+      ()
+    },
+    _ => match scrut {
+      ETuple(items) => if idx < Array::length(items) {
+        impl_target_rows_into(rows = rows, name = name, value = Array::get(items, at = idx), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      } else {
+        ()
+      },
+      _ => ()
+    }
+  }
+}
+
+/// The witness target of `name` in `Some(name) => ..`, `Ok(name)` or
+/// `Err(name)`, read off the target of the binding `scrut`.
+fn payload_target_row_into(rows: Array[(String, String)], name: String, ctor: String, scrut: String, var_types: Array[(String, String)]) -> Unit {
+  let target = match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = scrut) {
+    Some(key) => impl_target_from_key(key),
+    None => None
+  }
+  match target {
+    Some(TyApp(owner, args)) => {
+      let head = declared_type_name(owner)
+      let at = if head == "Option" && ctor == "Some" || head == "Result" && ctor == "Ok" {
+        0
+      } else if head == "Result" && ctor == "Err" {
+        1
+      } else {
+        Array::length(args)
+      }
+      if at < Array::length(args) {
+        Array::push(rows, value = (impl_target_var_key(name), impl_target_key(Array::get(args, at = at))))
+      } else {
+        ()
+      }
     },
     _ => ()
   }
@@ -767,6 +823,72 @@ export fn arm_binder_rows(scrut: Expr, p: Pat, var_types: Array[(String, String)
   let rows: Array[(String, String)] = []
   arm_binder_rows_into(rows = rows, scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
   rows
+}
+
+/// The rows of `name` in `Some(name) => ..`, `Ok(name)` or `Err(name)` over the
+/// binding `scrut`, where the payload is an application of a declared generic
+/// type (`Option[Cell[Int]]`): the type name, and the full type for a witness.
+fn applied_payload_rows_into(rows: Array[(String, String)], name: String, ctor: String, scrut: String, var_types: Array[(String, String)]) -> Unit {
+  let sh = match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = scrut) {
+    Some(recorded) => recorded,
+    None => ""
+  }
+  let payloads = if (ctor == "Some" && String::starts_with(sh, prefix = "{o:")) || ((ctor == "Ok" || ctor == "Err") && String::starts_with(sh, prefix = "{r:")) {
+    match shape_to_eq_ty(sh) {
+      TyApp(_, args) => args,
+      _ => []
+    }
+  } else {
+    []
+  }
+  let at = if ctor == "Err" {
+    1
+  } else {
+    0
+  }
+  if at < Array::length(payloads) {
+    let payload = Array::get(payloads, at = at)
+    match applied_generic_type(payload) {
+      Some((head, target)) => {
+        Array::push(rows, value = (name, head))
+        Array::push(rows, value = (impl_target_var_key(name), target))
+      },
+      None => tuple_payload_rows_into(rows = rows, name = name, payload = payload)
+    }
+  } else {
+    ()
+  }
+}
+
+/// The rows of `name` bound to a payload that is a tuple of applied types
+/// (`Option[(Cell[Int], Int)]`), as a `let` annotated with that tuple has them.
+fn tuple_payload_rows_into(rows: Array[(String, String)], name: String, payload: TypeExpr) -> Unit {
+  let recorded = declared_row_type(payload)
+  if texpr_shape(payload) == "" && !ty_contains_eq_unknown(payload) && !ty_name_is_ambiguous(recorded) {
+    match dtd_tuple_elem_names_of_ann(Some(recorded)) {
+      Some(names) => {
+        Array::push(rows, value = (tuple_shape_key(name), names))
+        Array::push(rows, value = (eq_shape_key(name), ty_to_row_shape(payload)))
+      },
+      None => ()
+    }
+  } else {
+    ()
+  }
+}
+
+/// The type name and the witness target of `t`, read off a recorded shape, where
+/// it is a complete application of a declared generic type.
+fn applied_generic_type(_ t: TypeExpr) -> Option[(String, String)] {
+  let recorded = declared_row_type(t)
+  match recorded {
+    TyApp(head, _) => if String::starts_with(ty_to_eq_shape(t), prefix = "{g:") && !ty_contains_eq_unknown(t) && !ty_name_is_ambiguous(recorded) {
+      Some((head, impl_target_key(recorded)))
+    } else {
+      None
+    },
+    _ => None
+  }
 }
 
 fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Unit {
@@ -830,7 +952,7 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
               PBind(ev) => {
                 let ety = Array::get(tup_elems, at = epi)
                 if String::length(ety) == 0 {
-                  ()
+                  tuple_part_row_into(rows = rows, name = ev, scrut = scrut, idx = epi, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
                 } else if dtd_shape_is_tuple(ety) {
                   // A NESTED tuple: record it under the binder's own tuple key
                   // so `inner.0` resolves, instead of putting a shape where a
@@ -845,8 +967,13 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
                     None => ()
                   }
                   Array::push(rows, value = (shape_key(ev), ety))
+                  match applied_generic_type(shape_to_eq_ty(ety)) {
+                    Some((_, target)) => Array::push(rows, value = (impl_target_var_key(ev), target)),
+                    None => ()
+                  }
                 } else {
                   Array::push(rows, value = (ev, ety))
+                  tuple_part_row_into(rows = rows, name = ev, scrut = scrut, idx = epi, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
                 }
               },
               other => tuple_item_rows_into(rows = rows, scrut = scrut, idx = epi, p = other, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
@@ -869,7 +996,10 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
         ETuple(titems) => if Array::length(titems) == Array::length(tup_pats) {
           let mut ci = 0
           while ci < Array::length(tup_pats) {
-            tuple_item_rows_into(rows = rows, scrut = scrut, idx = ci, p = Array::get(tup_pats, at = ci), var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+            match Array::get(tup_pats, at = ci) {
+              PBind(name) => tuple_part_row_into(rows = rows, name = name, scrut = scrut, idx = ci, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns),
+              other => tuple_item_rows_into(rows = rows, scrut = scrut, idx = ci, p = other, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+            }
             ci = ci + 1
           }
           return ()
@@ -904,8 +1034,17 @@ fn arm_binder_rows_into(rows: Array[(String, String)], scrut: Expr, p: Pat, var_
                   Array::push(rows, value = (shape_key(v), sh))
                 } else {
                   Array::push(rows, value = (v, sh))
+                  if n == 1 {
+                    payload_target_row_into(rows = rows, name = v, ctor = cn, scrut = sname, var_types = var_types)
+                  } else {
+                    ()
+                  }
                 },
-                None => ()
+                None => if n == 1 {
+                  applied_payload_rows_into(rows = rows, name = v, ctor = cn, scrut = sname, var_types = var_types)
+                } else {
+                  ()
+                }
               }
             },
             _ => ()

@@ -12,6 +12,10 @@ import @vibe/ast {
   type_param_name
 }
 
+import ./expr_children.vibe {
+  expr_any_node
+}
+
 import ./module_graph_path.vibe {
   dir_of_path, resolve_import_path_candidates_with_roots
 }
@@ -140,12 +144,12 @@ export fn collect_export_def_value_names(_ stmts: Array[Stmt]) -> Array[String] 
   out
 }
 
-/// #3929: set by the wasm-gc merge, whose merged program is checked again as
-/// one program. There two files each exporting a type alias spelled `Alias`
-/// would become two top-level `type Alias` declarations and one of them would
-/// win every reference, so on that merge such a name is renamed per provider
-/// (`Alias_exp_<path>`), like an exported value, and its importers follow the
-/// same plan. The linear merge is never re-checked, so it keeps the spelling.
+/// #3929: set while the grouped merge runs. Two files each exporting a type
+/// alias spelled `Alias` would become two top-level `type Alias` declarations of
+/// the merged program and one of them would win every reference -- in the gc
+/// lane's second check, and in the desugar of every lane (#4284). Such a name is
+/// renamed per provider (`Alias_exp_<path>`), like an exported value, and its
+/// importers follow the same plan.
 let colliding_type_alias_rename_cell: Array[Int] = [0]
 
 /// Turn the #3929 per-provider alias renames on or off; answers the previous
@@ -205,6 +209,131 @@ export fn exported_type_alias_names(_ stmts: Array[Stmt]) -> Array[String] {
   out
 }
 
+/// A function or value declared on a name that may be a type alias
+/// (`fn Alias::tag(..)`), and where its file gets that name: from its own
+/// declaration, or from the import of it.
+export struct AliasCompanion {
+  path: String;
+  name: String;
+  operation: String;
+  alias_path: String;
+  alias_name: String
+}
+
+/// The qualified functions and values of every file. A rename of an alias
+/// renames its companions, and a file that imports `Alias::tag` and not `Alias`
+/// has to be told of it. `import_paths` and `import_names` give the file and the
+/// name behind an imported name, by `plan_rename_key`.
+export fn alias_companions(paths: Array[String], stmts_list: Array[Array[Stmt]], import_paths: MutMap[String, String], import_names: MutMap[String, String]) -> Array[AliasCompanion] {
+  let out: Array[AliasCompanion] = []
+  let mut i = 0
+  while i < Array::length(paths) {
+    let path = Array::get(paths, at = i)
+    let stmts = Array::get(stmts_list, at = i)
+    let declared = declared_nominal_type_names(stmts)
+    for stmt in stmts {
+      match stmt {
+        STypeAlias(_, name, _, _) => Array::push(declared, value = name),
+        _ => ()
+      }
+    }
+    for stmt in stmts {
+      let name = match stmt {
+        SLet(_, _, name, _, _) => name,
+        SFnDecl(_, name, _, _, _) => name,
+        _ => ""
+      }
+      let sep = String::index_of(name, needle = "::")
+      if sep > 0 {
+        let head = String::substring(name, start = 0, end = sep)
+        let operation = String::substring(name, start = sep + 2, end = String::length(name))
+        let key = plan_rename_key(path = path, name = head)
+        if import_alias_rewrite_string_array_contains(items = declared, target = head) {
+          Array::push(out, value = AliasCompanion::{
+            path: path,
+            name: name,
+            operation: operation,
+            alias_path: path,
+            alias_name: head
+          })
+        } else {
+          match (MutMap::get(import_paths, k = key), MutMap::get(import_names, k = key)) {
+            (Some(alias_path), Some(alias_name)) => Array::push(out, value = AliasCompanion::{
+              path: path,
+              name: name,
+              operation: operation,
+              alias_path: alias_path,
+              alias_name: alias_name
+            }),
+            _ => ()
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+/// Whether `target` is the per-provider name of one of `aliases`
+/// (`<Alias>_exp_<path>`), and not that of a companion of it.
+export fn is_renamed_alias(_ target: String, aliases: Array[String]) -> Bool {
+  if String::index_of(target, needle = "::") >= 0 {
+    false
+  } else {
+    for name in aliases {
+      if String::starts_with(target, prefix = String::concat(name, "_exp_")) {
+        return true
+      }
+    }
+    false
+  }
+}
+
+/// The per-provider name of an alias, `name`, with `_` added while a file of the
+/// program binds that spelling itself: a type, a function on one
+/// (`fn Row_exp_a_vibe::api`), an imported name or a declaration's type
+/// parameter. The rename would give the two one name.
+export fn unwritten_alias_name(_ name: String, stmts_list: Array[Array[Stmt]]) -> String {
+  if Array::any(stmts_list, f = (stmts) -> Array::any(stmts, f = (stmt) -> binds_type_name(stmt, name = name))) {
+    unwritten_alias_name(name + "_", stmts_list = stmts_list)
+  } else {
+    name
+  }
+}
+
+fn binds_type_name(_ stmt: Stmt, name: String) -> Bool {
+  let formal = (params: Array[String]) -> Array::any(params, f = (param) -> type_param_name(param) == name)
+  let formal_within = (body: Expr) -> expr_any_node(expr = body, pred = (node) -> match node {
+    EFn(params, _, _, _, _, _) => formal(params),
+    _ => false
+  })
+  match stmt {
+    SStruct(_, declared, _, _, _, params) => declared == name || formal(params),
+    SEnum(_, declared, params, _, _) => declared == name || formal(params),
+    STypeAlias(_, declared, params, _) => declared == name || formal(params),
+    STrait(_, declared, _, _, _, params) => declared == name || formal(params),
+    SSuberror(_, declared, _) => declared == name,
+    SEffectDef(_, _, params, _, _) => formal(params),
+    SImpl(params, _, _, _) => formal(params),
+    SLet(_, _, declared, _, body) => String::starts_with(declared, prefix = name + "::") || formal_within(body),
+    SFnDecl(_, declared, body, _, _) => String::starts_with(declared, prefix = name + "::") || formal_within(body),
+    SLetPat(_, body) => formal_within(body),
+    STest(_, body) => formal_within(body),
+    SBench(_, body) => formal_within(body),
+    SExample(_, body) => formal_within(body),
+    SModule(_, _, body) => Array::any(body, f = (inner) -> binds_type_name(inner, name = name)),
+    SImport(_, items) => Array::any(items, f = (item) -> {
+      let local = match item.alias {
+        Some(alias) => alias,
+        None => item.name
+      }
+      local == name || String::starts_with(local, prefix = name + "::")
+    }),
+    _ => false
+  }
+}
+
 /// The nominal types `stmts` declares: struct, enum and suberror names.
 export fn declared_nominal_type_names(_ stmts: Array[Stmt]) -> Array[String] {
   let out = empty_strings()
@@ -219,22 +348,36 @@ export fn declared_nominal_type_names(_ stmts: Array[Stmt]) -> Array[String] {
   out
 }
 
+/// The type aliases `stmts` declares for itself alone.
+fn private_type_alias_names(_ stmts: Array[Stmt]) -> Array[String] {
+  let published = exported_type_alias_names(stmts)
+  let out = empty_strings()
+  for stmt in stmts {
+    match stmt {
+      STypeAlias(_, name, _, _) => if !import_alias_rewrite_string_array_contains(items = published, target = name) {
+        Array::push(out, value = name)
+      },
+      _ => ()
+    }
+  }
+  out
+}
+
 /// The exported type alias names that collide in the merged program: two or
-/// more of the files publish the name, or (#3964) one publishes it and
-/// another declares a struct, enum or suberror of that name. In the second
-/// case the importer's own declaration is what its spelling names, as on
-/// linear and in `vibe check`, and the merged program kept both under one
-/// name, so `impl Value[Alias]` beside a local `struct Alias` read the
-/// imported `type Alias = Int`.
+/// more of the files publish the name, or one publishes it and another declares
+/// a struct, enum or suberror of that name (#3964) or a private alias of it
+/// (#4284: the entry file's private names keep their spelling). In the second
+/// case the importer's own declaration is what its spelling names, as in
+/// `vibe check`, and the merged program kept both under one name, so
+/// `impl Value[Alias]` beside a local `struct Alias` read the imported
+/// `type Alias = Int`.
 export fn colliding_exported_type_alias_names(_ stmts_list: Array[Array[Stmt]]) -> Array[String] {
   let seen = empty_strings()
   let out = empty_strings()
   for stmts in stmts_list {
     for name in exported_type_alias_names(stmts) {
       if import_alias_rewrite_string_array_contains(items = seen, target = name) {
-        if !import_alias_rewrite_string_array_contains(items = out, target = name) {
-          Array::push(out, value = name)
-        }
+        push_once(out, name)
       } else {
         Array::push(seen, value = name)
       }
@@ -242,12 +385,23 @@ export fn colliding_exported_type_alias_names(_ stmts_list: Array[Array[Stmt]]) 
   }
   for stmts in stmts_list {
     for name in declared_nominal_type_names(stmts) {
-      if import_alias_rewrite_string_array_contains(items = seen, target = name) && !import_alias_rewrite_string_array_contains(items = out, target = name) {
-        Array::push(out, value = name)
+      if import_alias_rewrite_string_array_contains(items = seen, target = name) {
+        push_once(out, name)
+      }
+    }
+    for name in private_type_alias_names(stmts) {
+      if import_alias_rewrite_string_array_contains(items = seen, target = name) {
+        push_once(out, name)
       }
     }
   }
   out
+}
+
+fn push_once(_ out: Array[String], _ name: String) -> Unit {
+  if !import_alias_rewrite_string_array_contains(items = out, target = name) {
+    Array::push(out, value = name)
+  }
 }
 
 export struct ExportRenamePlan {

@@ -25,7 +25,7 @@ import ./binder_scope.vibe {
 }
 
 import ./binding_shape_queries.vibe {
-  array_elem_type_of,
+  array_elem_head_of,
   constructor_binding_is_masked,
   constructor_binding_is_unknown,
   dtd_mask_shadowed_params,
@@ -42,7 +42,11 @@ import ./empty_array_inference.vibe {
 }
 
 import ./env_keys.vibe {
-  constructor_head_key_prefix, local_fn_return_key_prefix, lookup_var_type_keyed, shape_key_prefix
+  local_fn_return_key_prefix, lookup_var_type_keyed, shape_key_prefix
+}
+
+import ./equality_aliases.vibe {
+  declared_type_name
 }
 
 import ./generic_dispatch.vibe {
@@ -77,6 +81,10 @@ import ./utilities.vibe {
   empty_str_array, local_fn_return_key
 }
 
+import ./witness_targets.vibe {
+  pattern_part_types_into, scrutinee_held_type
+}
+
 /// Binding-time variant used after constructor-indexed generics are known.
 /// A call such as `map([1], f)` has the declared return head `F`, but the
 /// concrete constructor is recovered from the callee's `F[A]` receiver. Keep
@@ -99,18 +107,18 @@ export fn anon_or_constructor_infer(val: Expr, gens: Array[DictGen], struct_sets
 }
 
 /// Synthesize the witness dictionaries for a call to a transformed generic, or
-/// #1199 bug 1: the call-site counterpart of array_elem_type_of, for an
+/// #1199 bug 1: the call-site counterpart of array_elem_head_of, for an
 /// ARRAY-ELEMENT receiver (see encode_array_elem_recv_index) whose call-site
 /// argument expression is the array itself, not a plain identifier already
 /// carrying a recorded element type. Handles the two shapes that actually
 /// occur at a call site: a variable naming an Array-typed parameter
-/// (array_elem_type_of's existing sentinel lookup), or an inline array
+/// (array_elem_head_of's existing sentinel lookup), or an inline array
 /// literal (infer the element type from its own first element — an empty
 /// literal has nothing to infer FROM and is left unresolved, same
 /// conservative stance as every other best-effort case in this file).
 export fn infer_arg_elem_type_name(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[String] {
   match arg {
-    EIdent(name, _) => array_elem_type_of(var_types = var_types, name = name),
+    EIdent(name, _) => array_elem_head_of(var_types = var_types, name = name),
     EArray(elems) => if Array::length(elems) > 0 {
       infer_arg_type_name(arg = Array::get(elems, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     } else {
@@ -129,18 +137,15 @@ export fn infer_constructor_arg_type_name(arg: Expr, gens: Array[DictGen], struc
   match arg {
     EIdent(name, _) => if constructor_binding_is_unknown(var_types = var_types, name = name) {
       None
-    } else match lookup_var_type_keyed(var_types = var_types, prefix = constructor_head_key_prefix(), name = name) {
+    } else match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
       Some(head) => Some(head),
-      None => match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-        Some(head) => Some(head),
-        None => match lookup_var_type_keyed(var_types = var_types, prefix = shape_key_prefix(), name = name) {
-          Some(shape) => if String::starts_with(shape, prefix = "[") {
-            Some("Array")
-          } else {
-            None
-          },
-          None => None
-        }
+      None => match lookup_var_type_keyed(var_types = var_types, prefix = shape_key_prefix(), name = name) {
+        Some(shape) => if String::starts_with(shape, prefix = "[") {
+          Some("Array")
+        } else {
+          None
+        },
+        None => None
       }
     },
     EReturn(inner) => infer_constructor_arg_type_name(arg = inner, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
@@ -203,7 +208,8 @@ export fn infer_constructor_arg_type_name(arg: Expr, gens: Array[DictGen], struc
     ECall(EIdent(name, _), args, _, _) => infer_constructor_generic_call_type_name(name = name, args = args, whole = arg, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
     ECall(EDot(obj, method, _, _), args, _, _) => {
       let resolved = match infer_arg_type_name(arg = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-        Some(receiver) => {
+        Some(recorded) => {
+          let receiver = declared_type_name(recorded)
           let qualified = dtd_program_fn_name(fn_returns = fn_returns, qual = String::concat(receiver, String::concat("::", method)))
           if !struct_set_member(struct_sets = struct_sets, name = receiver, member = method) && fn_exists(fn_returns = fn_returns, fname = qualified) {
             Some(qualified)
@@ -265,10 +271,11 @@ fn collect_parameterized_loop_constructors(expr: Expr, expected: Array[String], 
       },
       EMatch(scrut, arms) => {
         collect_parameterized_loop_constructors(expr = scrut, expected = expected, valid = valid, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        let held = scrutinee_held_type(scrut = scrut, arms = arms, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         let mut i = 0
         while i < Array::length(arms) && Array::get(valid, at = 0) {
           let (pat, body) = Array::get(arms, at = i)
-          let arm_vars = match_arm_var_types(scrut = scrut, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+          let arm_vars = match_arm_var_types(scrut = scrut, held = held, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
           collect_parameterized_loop_constructors(expr = body, expected = expected, valid = valid, gens = gens, struct_sets = struct_sets, var_types = arm_vars, fn_returns = fn_returns)
           i = i + 1
         }
@@ -340,7 +347,7 @@ fn infer_constructor_generic_call_type_name(name: String, args: Array[Expr], who
           }
           i = Array::length(gen.threaded)
         } else if type_param == gen.return_constructor_param && is_nested_recv_index(recv_idx_raw) {
-          result = match nested_recv_binding(formal = type_param, type_params = gen.type_params, nested_recvs = gen.nested_recvs, orig_args = args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+          result = match nested_recv_binding(formal = type_param, type_params = gen.type_params, nested_recvs = gen.nested_recvs, orig_args = args, heads = true, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
             NestedFound(t) => Some(impl_target_head(t)),
             NestedAbsent => None,
             NestedUnknown => None
@@ -406,11 +413,12 @@ fn infer_constructor_handler_arm_type_name(arm_body: Expr, expected: String, gen
     EMatch(scrut, match_arms) => if Array::length(match_arms) == 0 {
       None
     } else {
+      let held = scrutinee_held_type(scrut = scrut, arms = match_arms, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       let mut i = 0
       let mut result = Some(expected)
       while i < Array::length(match_arms) {
         let (pat, body) = Array::get(match_arms, at = i)
-        let arm_vars = match_arm_var_types(scrut = scrut, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        let arm_vars = match_arm_var_types(scrut = scrut, held = held, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         match infer_constructor_handler_arm_type_name(arm_body = body, expected = expected, gens = gens, struct_sets = struct_sets, var_types = arm_vars, fn_returns = fn_returns) {
           Some(actual) => {
             let same = actual == expected
@@ -589,10 +597,11 @@ fn collect_constructor_perform_payloads(expr: Expr, op: String, payload_index: I
     },
     EMatch(scrut, arms) => {
       collect_constructor_perform_payloads(expr = scrut, op = op, payload_index = payload_index, out = out, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      let held = scrutinee_held_type(scrut = scrut, arms = arms, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       let mut i = 0
       while i < Array::length(arms) {
         let (pat, body) = Array::get(arms, at = i)
-        let arm_vars = match_arm_var_types(scrut = scrut, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        let arm_vars = match_arm_var_types(scrut = scrut, held = held, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         collect_constructor_perform_payloads(expr = body, op = op, payload_index = payload_index, out = out, gens = gens, struct_sets = struct_sets, var_types = arm_vars, fn_returns = fn_returns)
         i = i + 1
       }
@@ -792,7 +801,8 @@ fn infer_constructor_match_arm_type_name(scrut: Expr, arms: Array[(Pat, Expr)], 
     None
   } else {
     let (first_pat, first_body) = Array::get(arms, at = 0)
-    let first_vars = match_arm_var_types(scrut = scrut, pat = first_pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    let held = scrutinee_held_type(scrut = scrut, arms = arms, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    let first_vars = match_arm_var_types(scrut = scrut, held = held, pat = first_pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
     match infer_constructor_arg_type_name(arg = first_body, gens = gens, struct_sets = struct_sets, var_types = first_vars, fn_returns = fn_returns) {
       None => None,
       Some(expected) => {
@@ -800,7 +810,7 @@ fn infer_constructor_match_arm_type_name(scrut: Expr, arms: Array[(Pat, Expr)], 
         let mut agrees = true
         while i < Array::length(arms) && agrees {
           let (pat, body) = Array::get(arms, at = i)
-          let arm_vars = match_arm_var_types(scrut = scrut, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+          let arm_vars = match_arm_var_types(scrut = scrut, held = held, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
           match infer_constructor_arg_type_name(arg = body, gens = gens, struct_sets = struct_sets, var_types = arm_vars, fn_returns = fn_returns) {
             Some(actual) => {
               let same = actual == expected
@@ -826,18 +836,30 @@ fn infer_constructor_match_arm_type_name(scrut: Expr, arms: Array[(Pat, Expr)], 
   }
 }
 
+/// `arm_binder_rows`, and the type of each binder for a value that holds it.
+/// `held` is `scrutinee_held_type`.
+fn arm_rows(scrut: Expr, held: Option[TypeExpr], p: Pat, var_types: Array[(String, String)], struct_sets: Array[(String, Array[String])], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+  let rows = arm_binder_rows(scrut = scrut, p = p, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+  match held {
+    Some(t) => pattern_part_types_into(rows = rows, p = p, t = t),
+    None => ()
+  }
+  rows
+}
+
 /// The environment of a match arm's body: the binders' own rows over the outer
 /// environment without the rows their names shadow (#4265). Every row is read
 /// outside the arm, because the scrutinee may name an outer binding of a
-/// binder's spelling. A constructor-tracked program also gives a bare binder
+/// binder's spelling. `held` is the scrutinee's `scrutinee_held_type`, read once
+/// for all the arms. A constructor-tracked program also gives a bare binder
 /// the scrutinee's constructor, and reads a constructor payload spelled in
 /// place.
-export fn match_arm_var_types(scrut: Expr, pat: Pat, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
+export fn match_arm_var_types(scrut: Expr, held: Option[TypeExpr], pat: Pat, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
   let names = dtd_pat_binder_names(pat)
   let tracking = Array::get(dtd_constructor_tracking, at = 0)
   match pat {
     PBind(name) => if tracking {
-      let rows = arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+      let rows = arm_rows(scrut = scrut, held = held, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
       match infer_constructor_arg_type_name(arg = scrut, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         Some(head) => Array::push(rows, value = (name, head)),
         None => ()
@@ -851,18 +873,18 @@ export fn match_arm_var_types(scrut: Expr, pat: Pat, gens: Array[DictGen], struc
         }
       }
     } else {
-      binder_scope(env = var_types, names = names, rows = arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
+      binder_scope(env = var_types, names = names, rows = arm_rows(scrut = scrut, held = held, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
     },
     PCtor(_, _) => {
       let spelled: Array[(String, String)] = []
       let rows = if tracking && constructor_payload_rows_into(rows = spelled, value = scrut, pat = pat, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         spelled
       } else {
-        arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
+        arm_rows(scrut = scrut, held = held, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns)
       }
       binder_scope(env = var_types, names = names, rows = rows, fn_returns = fn_returns)
     },
-    _ => binder_scope(env = var_types, names = names, rows = arm_binder_rows(scrut = scrut, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
+    _ => binder_scope(env = var_types, names = names, rows = arm_rows(scrut = scrut, held = held, p = pat, var_types = var_types, struct_sets = struct_sets, fn_returns = fn_returns), fn_returns = fn_returns)
   }
 }
 

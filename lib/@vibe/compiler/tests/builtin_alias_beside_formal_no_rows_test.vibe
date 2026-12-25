@@ -1,0 +1,30 @@
+// `<` and `+` on an alias of `String`, in a function whose type parameter is
+// named `String`, on a build lane with no checker rows
+// (`desugar_trait_dicts_rowless_build`). Nothing but the recorded type names the
+// operand there, so a raw `a < b` would compare addresses. The lanes with rows
+// are covered by `fixtures/builtin_alias_beside_formal_test.vibe`.
+
+import @vibe/compiler/normalize {
+  desugar_trait_dicts_rowless_build
+}
+
+import @vibe/compiler/syntax {
+  lex, parse_program, print_program
+}
+
+fn lowered(_ body: String) -> String {
+  handle {
+    let stmts = parse_program(lex("type Text = String\n\nfn go[String](_ x: String, _ a: Text, _ b: Text) -> Bool {\n  " + body + "\n}\n"))
+    desugar_trait_dicts_rowless_build(stmts)
+    print_program(stmts)
+  } with { Exception::Throw(msg) => msg }
+}
+
+test "an ordering compares the contents" {
+  inspect(String::contains(lowered("a < b"), needle = "str_lex_diff(a, b) < 0"), content = "true")
+  inspect(String::contains(lowered("a + b < b"), needle = "str_lex_diff(String::concat(a, b), b) < 0"), content = "true")
+}
+
+test "an addition concatenates" {
+  inspect(String::contains(lowered("a + b == b"), needle = "String::concat(a, b)"), content = "true")
+}

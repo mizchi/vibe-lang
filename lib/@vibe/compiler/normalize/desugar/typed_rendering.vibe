@@ -16,6 +16,10 @@ import ./deferred_equality_requests.vibe {
   eq_deferred_key_for_ty, eq_deferred_request_record_ty
 }
 
+import ./equality_aliases.vibe {
+  declared_type_name
+}
+
 import ./equality_content_types.vibe {
   eq_known_types_reset, eq_ty_field_is_content_comparable
 }
@@ -88,6 +92,16 @@ export fn dtd_typed_render_raw_shape_for(_ arg: Expr) -> String {
       ty_to_eq_shape(t)
     },
     None => ""
+  }
+}
+
+/// Whether the checker's row for `arg` has a type parameter's name in it. The
+/// row says neither which binder is meant nor whether it is a declared type of
+/// that name.
+export fn dtd_typed_render_row_names_formal(_ arg: Expr) -> Bool {
+  match dtd_typed_render_row_arg(arg) {
+    Some(t) => eq_ty_mentions_scope_formal(t),
+    None => false
   }
 }
 
@@ -252,7 +266,8 @@ fn dtd_typed_item_shape_at(_ off: Int) -> String {
 /// where the checker's own refusal (#2987) still answers -- a row never turns a
 /// refusal into a render.
 export fn dtd_interp_expands_itself(sh: String, head: String) -> Bool {
-  String::length(sh) > 0 || head == "Option" || head == "Result" || show_generic_known(head)
+  let container = declared_type_name(head)
+  String::length(sh) > 0 || container == "Option" || container == "Result" || show_generic_known(head)
 }
 
 /// #2441: the residual rung of the `==`/`!=` ladder. Every syntactic rung
@@ -349,7 +364,8 @@ export fn dtd_typed_eq_admitted_ty(_ boff: Int) -> Option[TypeExpr] {
 /// module left behind.
 export fn eq_mint_deferred_into(_ stmts: Array[Stmt]) -> Int {
   let before = Array::length(stmts)
-  eq_known_types_reset(stmts = stmts, type_param_keys = bound_type_param_keys(stmts))
+  let (type_param_keys, inner_type_param_keys) = bound_type_param_keys(stmts)
+  eq_known_types_reset(stmts = stmts, type_param_keys = type_param_keys, inner_type_param_keys = inner_type_param_keys)
   let mut i = 0
   while i < Array::length(dtd_eq_deferred_types) {
     match Array::get(dtd_eq_deferred_types, at = i) {
@@ -405,7 +421,7 @@ export fn eq_typed_refusals_list() -> Array[String] {
 /// Whether a channel row's TypeExpr spells a formal that is lexically in
 /// scope at the rewrite site (the same test `eq_for_typed` applies to a
 /// binder). A shape this walk does not know counts as mentioning one.
-fn eq_ty_mentions_scope_formal(_ t: TypeExpr) -> Bool {
+export fn eq_ty_mentions_scope_formal(_ t: TypeExpr) -> Bool {
   match t {
     TyName(n) => is_marked_formal_name(n) || formal_in_scope(n) || formals_contain_source_name(formals = dtd_scope_formals, n = n),
     TyApp(head, args) => if is_marked_formal_name(head) || formal_in_scope(head) || formals_contain_source_name(formals = dtd_scope_formals, n = head) {

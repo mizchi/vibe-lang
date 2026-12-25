@@ -1,0 +1,122 @@
+// #4284: a value declared with an alias is rendered as the type the alias names.
+// The renderer was looked up under the name as written, so `let z: Fixed = ..` for
+// `type Fixed = Item` printed the address of the `Item`. Each test declares the
+// value in another place where a type can be written.
+struct Item {
+  n: Int
+} derive (Eq, Show)
+
+struct Hand {
+  n: Int
+}
+
+fn Hand::to_string(self: Hand) -> String {
+  "hand \{self.n}"
+}
+
+struct Box[T] {
+  v: T
+} derive (Eq, Show)
+
+enum Color {
+  Red;
+  Blue(Int)
+} derive (Eq, Show)
+
+type Fixed = Item
+
+type Again = Fixed
+
+type Same[T] = T
+
+type Own = Hand
+
+type Paint = Color
+
+type Letter = Char
+
+type Weight = Box[Float64]
+
+type Row = Array[Int]
+
+type Maybe[T] = Option[T]
+
+fn text(_ p: Fixed, _ q: Paint, _ r: Own, _ s: Letter, _ t: Row, _ u: Maybe[Item]) -> String {
+  "\{p} \{q} \{r} \{s} \{t} \{u}"
+}
+
+fn first(_ xs: Array[Fixed]) -> String {
+  "\{xs[0]}"
+}
+
+fn payload(_ x: Option[Paint]) -> String {
+  match x {
+    Some(v) => "\{v}",
+    None => "none"
+  }
+}
+
+fn each(_ xs: Array[Fixed]) -> String {
+  let mut out = ""
+  for x in xs {
+    out = out + "\{x};"
+  }
+  out
+}
+
+fn beside[Fixed](_ x: Fixed, _ show: (Fixed) -> String) -> String {
+  let y: Fixed = x
+  "\{show(y)}"
+}
+
+test "an annotated let" {
+  let a: Fixed = Item::{ n: 1 }
+  let b: Again = Item::{ n: 2 }
+  let c: Same[Item] = Item::{ n: 3 }
+  let mut d: Fixed = Item::{ n: 4 }
+  d = Item::{ n: 5 }
+  let e: Weight = Box::{ v: 1.5 }
+  let f: Own = Hand::{ n: 6 }
+  inspect("\{a} \{b} \{c} \{d}", "Item { n: 1 } Item { n: 2 } Item { n: 3 } Item { n: 5 }")
+  inspect("\{e} \{f}", "Box { v: 1.5 } hand 6")
+}
+
+test "an enum and a scalar" {
+  let a: Paint = Blue(1)
+  let b: Paint = Red
+  let c: Letter = 'a'
+  inspect("\{a} \{b} \{c}", "Blue(1) Red a")
+}
+
+test "a parameter" {
+  inspect(text(Item::{ n: 1 }, Blue(2), Hand::{ n: 3 }, 'a', [4], Some(Item::{
+    n: 5
+  })), "Item { n: 1 } Blue(2) hand 3 a [4] Some(Item { n: 5 })")
+  let f = (z: Fixed, w: Row) -> "\{z} \{w}"
+  inspect(f(Item::{ n: 6 }, [7]), "Item { n: 6 } [7]")
+}
+
+test "an element and a payload" {
+  let xs: Array[Fixed] = [Item::{ n: 1 }]
+  let pair: (Fixed, Row) = (Item::{ n: 2 }, [3])
+  let (p, q) = pair
+  inspect("\{xs[0]} \{p} \{q}", "Item { n: 1 } Item { n: 2 } [3]")
+  inspect(first(xs), "Item { n: 1 }")
+  inspect(each(xs), "Item { n: 1 };")
+  inspect(payload(Some(Blue(4))), "Blue(4)")
+}
+
+test "a call of a local function" {
+  let k = 2
+  let make: () -> Fixed = () -> Item::{ n: 1 }
+  let near: (Int) -> Paint = (n) -> Blue(n + k)
+  let lam = () -> Fixed {
+    Item::{ n: 3 }
+  }
+  let made = make()
+  inspect("\{make()} \{near(1)} \{lam()} \{made}", "Item { n: 1 } Blue(3) Item { n: 3 } Item { n: 1 }")
+}
+
+test "a type parameter hides the alias of its name" {
+  inspect(beside(7, (n) -> "int \{n}"), "int 7")
+}

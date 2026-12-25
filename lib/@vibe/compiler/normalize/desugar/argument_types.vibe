@@ -9,7 +9,7 @@ import @vibe/ast {
 }
 
 import ./binding_shape_queries.vibe {
-  array_elem_type_of, called_fn_fact, called_fn_name, constructor_binding_is_unknown, shape_is_composite, tuple_shape_parts
+  array_elem_head_of, called_fn_fact, called_fn_name, constructor_binding_is_unknown, shape_is_composite, tuple_shape_parts
 }
 
 import ./callable_names.vibe {
@@ -30,7 +30,15 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty, eq_subst_ty
+  declared_type_here, declared_type_name, eq_subst_ty, expand_recorded_type, mark_declared_names, readable_array_element, written_type
+}
+
+import ./formal_positions.vibe {
+  has_missing_arguments, type_with_unread_arguments
+}
+
+import ./generic_equality.vibe {
+  eq_derived_comparator_reads_formal
 }
 
 import ./equality_shape_queries.vibe {
@@ -38,7 +46,7 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./formal_scope.vibe {
-  formal_in_scope, formals_contain_source_name, is_marked_formal_name, subst_scope_formals_ty
+  formal_in_scope, formals_contain_source_name, is_marked_formal_name, subst_scope_formals_ty, unmark_formal_name
 }
 
 import ./shape_environment.vibe {
@@ -46,7 +54,7 @@ import ./shape_environment.vibe {
 }
 
 import ./state.vibe {
-  dtd_rowless_build, dtd_struct_field_decls, scope_formal_mark_prefix
+  dtd_rowless_build, dtd_struct_field_decls
 }
 
 import ./tuple_shape_encoding.vibe {
@@ -116,6 +124,28 @@ export fn tuple_elem_shape(obj: Expr, field: String, var_types: Array[(String, S
         }
       },
       None => None
+    },
+    _ => None
+  }
+}
+
+/// The type of `<name>.<i>` with its arguments, where the tuple's record has only
+/// the element's type name `elem`: the equality record of the same binding keeps
+/// them.
+fn tuple_elem_applied_type(obj: Expr, field: String, elem: String, var_types: Array[(String, String)]) -> Option[TypeExpr] {
+  match (obj, dtd_tuple_index_of(field)) {
+    (EIdent(n, _), Some(idx)) => {
+      let parts = dtd_tuple_parts_of_shape(lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n))
+      if idx >= 0 && idx < Array::length(parts) && shape_is_composite(Array::get(parts, at = idx)) {
+        let t = mark_declared_names(shape_to_eq_ty(Array::get(parts, at = idx)))
+        if declared_type_name(ty_head_name(t)) == declared_type_name(elem) && !ty_contains_eq_unknown(t) {
+          Some(t)
+        } else {
+          None
+        }
+      } else {
+        None
+      }
     },
     _ => None
   }
@@ -224,7 +254,7 @@ fn ty_head_name(_ t: TypeExpr) -> String {
 /// so an earlier head that agrees does not make a stale type current.
 fn recorded_type_of_name(var_types: Array[(String, String)], n: String, t: TypeExpr) -> Option[TypeExpr] {
   let current = match lookup_var_type(var_types = var_types, name = n) {
-    Some(latest) => latest == ty_head_name(t),
+    Some(latest) => declared_type_name(latest) == declared_type_name(ty_head_name(t)),
     None => true
   }
   if current {
@@ -265,17 +295,22 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
       if String::length(fsh) > 0 {
         // This row already belongs to the current binding. Its expanded
         // alias head need not equal the annotation's original spelling.
-        Some(shape_to_eq_ty(fsh))
+        Some(mark_declared_names(shape_to_eq_ty(fsh)))
       } else {
-        match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n) {
-          Some(sh) => if String::length(sh) > 0 {
-            recorded_type_of_name(var_types = var_types, n = n, t = shape_to_eq_ty(sh))
-          } else {
-            None
-          },
-          None => match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = n) {
+        let esh = match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n) {
+          Some(sh) => sh,
+          None => ""
+        }
+        if String::length(esh) > 0 {
+          recorded_type_of_name(var_types = var_types, n = n, t = mark_declared_names(shape_to_eq_ty(esh)))
+        } else {
+          match lookup_var_type_keyed(var_types = var_types, prefix = impl_target_var_key_prefix(), name = n) {
             Some(key) => match impl_target_from_key(key) {
-              Some(t) => recorded_type_of_name(var_types = var_types, n = n, t = t),
+              Some(t) => if has_missing_arguments(t) {
+                None
+              } else {
+                recorded_type_of_name(var_types = var_types, n = n, t = t)
+              },
               None => None
             },
             None => None
@@ -285,13 +320,29 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
     },
     EDot(inner, f, _, _) => match dtd_field_projection(obj = inner, field = f, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
       FieldTyped(t) => Some(t),
-      _ => None
+      FieldUnreadable(_) => None,
+      FieldUndeclared => match tuple_elem_shape(obj = inner, field = f, var_types = var_types) {
+        Some(elem) => if shape_is_composite(elem) {
+          Some(mark_declared_names(shape_to_eq_ty(elem)))
+        } else {
+          tuple_elem_applied_type(obj = inner, field = f, elem = elem, var_types = var_types)
+        },
+        None => None
+      }
     },
-    ECall(EIdent(f, _), _, _, _) => match eq_fn_result_of_name(var_types = var_types, n = f) {
+    ECall(EIdent(f, _), cargs, _, _) => match eq_fn_result_of_name(var_types = var_types, n = f) {
       Some(t) => Some(t),
       None => match called_fn_fact(name = f, key_of = impl_target_fn_key, var_types = var_types, fn_returns = fn_returns) {
         Some(key) => impl_target_from_key(key),
-        None => None
+        // `xs[i]`: the argument of the array's own type.
+        None => if (f == "Array::get" || f == "__index") && Array::length(cargs) == 2 {
+          match projection_receiver_type(obj = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+            Some(t) => readable_array_element(t),
+            None => None
+          }
+        } else {
+          None
+        }
       }
     },
     _ => None
@@ -308,14 +359,54 @@ fn projection_receiver_type(obj: Expr, struct_sets: Array[(String, Array[String]
   }
 }
 
+/// Whether the type of `arg` is the builtin type `name`, also beside a type
+/// parameter of that name, where a row records it with its mark.
+export fn infer_arg_is_builtin(arg: Expr, name: String, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+  match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => declared_type_name(t) == name,
+    None => false
+  }
+}
+
+/// The type a witness is chosen by, of a value known only by the name of its
+/// type. Where a record of the value holds the arguments too (a field, a tuple
+/// element), they are kept: the witness of a bare `Cell` compares the field of a
+/// `Cell[Array[Int]]` by identity. Where that comparison reads arguments that
+/// are not known, the type says so (`type_with_unread_arguments`): the witness
+/// of another trait does not need them.
+export fn infer_arg_witness_type(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(head) => match projection_receiver_type(obj = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(TyApp(n, args)) => {
+        let full = TyApp(head, args)
+        if declared_type_name(n) != declared_type_name(head) || ty_contains_eq_unknown(full) {
+          Some(witness_type_of_head(head))
+        } else {
+          Some(full)
+        }
+      },
+      _ => Some(witness_type_of_head(head))
+    },
+    None => None
+  }
+}
+
+fn witness_type_of_head(_ head: String) -> TypeExpr {
+  if eq_derived_comparator_reads_formal(declared_type_name(head)) {
+    type_with_unread_arguments(head)
+  } else {
+    TyName(head)
+  }
+}
+
 /// #3613: the type of the projection `obj.field` -- see `FieldProjection`.
 export fn dtd_field_projection(obj: Expr, field: String, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> FieldProjection {
   match projection_receiver_type(obj = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     None => FieldUndeclared,
     Some(rt) => {
-      let (head, args) = match eq_expand_alias_ty(rt) {
-        TyApp(n, xs) => (n, xs),
-        TyName(n) => (n, []),
+      let (head, args) = match expand_recorded_type(rt) {
+        TyApp(n, xs) => (declared_type_name(n), xs),
+        TyName(n) => (declared_type_name(n), []),
         _ => ("", [])
       }
       let mut result = FieldUndeclared
@@ -330,13 +421,13 @@ export fn dtd_field_projection(obj: Expr, field: String, struct_sets: Array[(Str
             if fname == field {
               decided = true
               result = if !ty_mentions_decl_formal(t = fty, formals = formals) {
-                FieldTyped(fty)
+                FieldTyped(declared_type_here(fty))
               } else if Array::length(args) == Array::length(formals) {
                 let t = eq_subst_ty(ty = fty, params = formals, args = args)
                 if ty_contains_eq_unknown(t) {
                   FieldUnreadable(fty)
                 } else {
-                  FieldTyped(t)
+                  FieldTyped(declared_type_here(t))
                 }
               } else {
                 FieldUnreadable(fty)
@@ -377,7 +468,7 @@ fn field_head_name(_ t: TypeExpr) -> Option[String] {
   if String::length(head) == 0 || head == "?EqUnknown" {
     None
   } else if is_marked_formal_name(head) {
-    Some(String::substring(head, start = String::length(scope_formal_mark_prefix), end = String::length(head)))
+    Some(unmark_formal_name(head))
   } else {
     Some(head)
   }
@@ -422,7 +513,7 @@ fn cached_field_head(obj: Expr, field: String, var_types: Array[(String, String)
       Some(head) => if formal_in_scope(head) {
         None
       } else {
-        fn_return_type(fn_returns = fn_returns, fname = struct_field_type_key(struct_name = head, field = field))
+        fn_return_type(fn_returns = fn_returns, fname = struct_field_type_key(struct_name = declared_type_name(head), field = field))
       },
       None => None
     },
@@ -451,8 +542,10 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
     EBinOp(bop, bl, br, _) => if bop == "+" {
       let lt = dtd_type_name_or_empty(e = bl, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       let rt = dtd_type_name_or_empty(e = br, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      if lt == "String" || rt == "String" {
-        Some("String")
+      if declared_type_name(lt) == "String" {
+        Some(lt)
+      } else if declared_type_name(rt) == "String" {
+        Some(rt)
       } else {
         dtd_builtin_arith_agreement(lt = lt, rt = rt)
       }
@@ -520,7 +613,7 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
           FieldTyped(t) => field_head_name(t),
           FieldUnreadable(_) => None,
           FieldUndeclared => match infer_arg_type_name(arg = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-            Some(otype) => fn_return_type(fn_returns = fn_returns, fname = struct_field_type_key(struct_name = otype, field = field)),
+            Some(otype) => fn_return_type(fn_returns = fn_returns, fname = struct_field_type_key(struct_name = declared_type_name(otype), field = field)),
             None => None
           }
         }
@@ -546,7 +639,7 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       // argument(s) (invalid wasm) instead of a resolved or forwarded dict.
       EIdent("Array::get", _) => if Array::length(cargs) == 2 {
         match Array::get(cargs, at = 0) {
-          EIdent(arrname, _) => array_elem_type_of(var_types = var_types, name = arrname),
+          EIdent(arrname, _) => array_elem_head_of(var_types = var_types, name = arrname),
           _ => None
         }
       } else {
@@ -554,7 +647,7 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       },
       EIdent("__index", _) => if Array::length(cargs) == 2 {
         match Array::get(cargs, at = 0) {
-          EIdent(arrname, _) => array_elem_type_of(var_types = var_types, name = arrname),
+          EIdent(arrname, _) => array_elem_head_of(var_types = var_types, name = arrname),
           _ => None
         }
       } else {
@@ -642,7 +735,7 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       // parameter's spelling. This result inference does not classify the
       // lambda as a synthetic marker or remove its runtime call/table slot.
       EFn(type_params, _, params, ret, _, body) => {
-        let ann = match ret {
+        let written = match ret {
           None => if Array::length(params) == 1 {
             let (param_name, param_ty) = Array::get(params, at = 0)
             match body {
@@ -654,10 +747,13 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
           } else None,
           _ => ret
         }
-        let head = match ann {
-          Some(TyName(n)) => Some(n),
-          Some(TyApp(n, _)) => Some(n),
-          _ => None
+        let head = match written {
+          Some(t) => match written_type(t = t, formals = type_params) {
+            TyName(n) => Some(n),
+            TyApp(n, _) => Some(n),
+            _ => None
+          },
+          None => None
         }
         match head {
           Some(n) => if formals_contain_source_name(formals = type_params, n = n) {
@@ -688,7 +784,7 @@ export fn infer_arg_type_name(arg: Expr, struct_sets: Array[(String, Array[Strin
       EDot(dobj, dmethod, _, _) => {
         let recv_tn = infer_arg_type_name(arg = dobj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         let qual_rt = match recv_tn {
-          Some(tn) => fn_return_type(fn_returns = fn_returns, fname = String::concat(tn, String::concat("::", dmethod))),
+          Some(tn) => fn_return_type(fn_returns = fn_returns, fname = String::concat(declared_type_name(tn), String::concat("::", dmethod))),
           None => None
         }
         match qual_rt {
@@ -776,11 +872,11 @@ export fn is_erased_generic_operand(l: Expr, r: Expr, struct_sets: Array[(String
   // program declares a same-spelled type -- the formal shadows it, so the
   // concrete-name fast paths must not fire.
   let lg = match infer_arg_type_name(arg = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(t) => formal_in_scope(t) || !is_concrete_or_known_type_name(t = t, struct_sets = struct_sets),
+    Some(t) => formal_in_scope(t) || !is_concrete_or_known_type_name(t = declared_type_name(t), struct_sets = struct_sets),
     None => false
   }
   let rg = match infer_arg_type_name(arg = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(t) => formal_in_scope(t) || !is_concrete_or_known_type_name(t = t, struct_sets = struct_sets),
+    Some(t) => formal_in_scope(t) || !is_concrete_or_known_type_name(t = declared_type_name(t), struct_sets = struct_sets),
     None => false
   }
   // #3613: a field declared with its struct's type parameter, on a receiver
@@ -821,7 +917,7 @@ export fn refuse_rowless_untyped_operand(op: String, l: Expr, r: Expr, struct_se
 
 fn refuse_rowless_untyped_one(op: String, operand: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit with Exception {
   match infer_arg_type_name(arg = operand, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(t) => if !formal_in_scope(t) && !is_concrete_or_known_type_name(t = t, struct_sets = struct_sets) {
+    Some(t) => if !formal_in_scope(t) && !is_concrete_or_known_type_name(t = declared_type_name(t), struct_sets = struct_sets) {
       let off = typed_lowering_arg_offset(operand)
       let at = if off >= 0 {
         String::concat(" [@off=", String::concat(Int::to_string(off), "]"))

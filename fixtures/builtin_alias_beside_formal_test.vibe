@@ -1,0 +1,206 @@
+// An alias of a builtin type, in a function whose type parameter has the
+// builtin type's name: a value of the alias is the builtin type's, not the type
+// parameter's.
+type Text = String
+
+type Blob = Bytes
+
+type Letter = Char
+
+type Maybe = Option[String]
+
+type Cells = Array[Cell[Array[Int]]]
+
+type Maybes = Array[Maybe]
+
+type Pair = (Cell[Array[Int]], Cell[Array[Int]])
+
+type Pairs = Array[Pair]
+
+// `fn f[Array](..) -> Array[Bool]` would apply its own type parameter.
+type Answers = Array[Bool]
+
+struct Cell[A] {
+  v: A
+} derive (Eq, Show)
+
+fn text(_ a: String, _ b: String) -> Text {
+  String::concat(a, b)
+}
+
+fn blob(_ n: Int) -> Blob {
+  Bytes::from_array([1, n])
+}
+
+fn maybe(_ n: Int) -> Maybe {
+  if n > 0 {
+    Some(String::concat("n", Int::to_string(n)))
+  } else {
+    None
+  }
+}
+
+fn cells(_ n: Int) -> Cells {
+  [Cell::{ v: [1] }, Cell::{ v: [n] }]
+}
+
+fn pairs(_ n: Int) -> Pairs {
+  [(Cell::{ v: [1] }, Cell::{ v: [n] })]
+}
+
+fn same[T: Eq](_ a: T, _ b: T) -> Bool {
+  a == b
+}
+
+fn same_payload[T: Eq](_ a: Option[T], _ b: Option[T]) -> Bool {
+  a == b
+}
+
+fn same_nested[T: Eq](_ xs: Array[Option[T]], _ ys: Array[Option[T]]) -> Bool {
+  xs == ys
+}
+
+fn first_two[T: Eq](_ xs: Array[T]) -> Bool {
+  xs[0] == xs[1]
+}
+
+fn order[String](_ x: String, _ a: Text, _ b: Text) -> Array[Bool] {
+  [a < b, a > b, a <= b, a >= b, a + "x" < b]
+}
+
+fn joined[String](_ x: String, _ a: Text, _ b: Text) -> Int {
+  let mut c = a + b
+  c = c + a
+  String::length(c)
+}
+
+fn same_blobs[Bytes](_ x: Bytes, _ a: Blob, _ b: Blob) -> Array[Bool] {
+  let xs = [a, b]
+  [a == b, a != b, xs[0] == b, blob(2) == a]
+}
+
+fn same_maybes[Option](_ x: Option, _ a: Maybe, _ b: Maybe) -> Array[Bool] {
+  let c = maybe(2)
+  [a == b, a != b, c == a]
+}
+
+fn letters[Char](_ x: Char, _ a: Letter, _ bs: Array[Letter]) -> String {
+  let c: Letter = 'c'
+  "\{a}\{bs[0]}\{c}"
+}
+
+fn same_cells[Array](_ x: Array, _ n: Int) -> Answers {
+  let xs = cells(n)
+  let a = xs[0]
+  let mut in_loop = true
+  for c in xs {
+    in_loop = in_loop && same(c, a)
+  }
+  [
+    same(xs[0], xs[1]),
+    same(a, xs[1]),
+    first_two(xs),
+    first_two(cells(n)),
+    in_loop
+  ]
+}
+
+/// `T` is read from inside the alias: `Maybe` is the `Option[..]` that
+/// `same_payload` declares, whatever this function's type parameter is named.
+fn payloads[Option](_ x: Option, _ a: Maybe, _ b: Maybe) -> Array[Bool] {
+  let c = b
+  [same_payload(a, b), same_payload(a, c), same_payload(maybe(1), b)]
+}
+
+fn payloads_of_text[String](_ x: String, _ a: Maybe, _ b: Maybe) -> Array[Bool] {
+  [same_payload(a, b), maybe(1) == b]
+}
+
+fn nested_payloads[Array](_ x: Array, _ a: Maybes, _ b: Maybes) -> Bool {
+  same_nested(a, b)
+}
+
+fn elements[Option](_ x: Option, _ xs: Array[Maybe], _ ys: Maybes) -> Array[Bool] {
+  let a = xs[0]
+  let b = xs[1]
+  let c = ys[0]
+  [a == b, a != b, xs[0] == xs[1], ys[0] == ys[1], c == ys[1]]
+}
+
+fn made[Option](_ x: Option, _ n: Int) -> Bool {
+  maybe(1) == maybe(n)
+}
+
+fn made_text[String](_ x: String, _ n: Int) -> Bool {
+  maybe(1) == maybe(n)
+}
+
+fn tuple_elements[Array](_ x: Array, _ n: Int) -> Answers {
+  let made = pairs(n)
+  let written: Pairs = [(Cell::{ v: [1] }, Cell::{ v: [n] })]
+  let q = made[0]
+  let r = written[0]
+  [same(q.0, q.1), same(r.0, r.1), q.0 == q.1, r.0 == r.1]
+}
+
+fn shown_elements[Array](_ x: Array, _ n: Int) -> String {
+  let made = pairs(n)
+  let written: Pairs = [(Cell::{ v: [1] }, Cell::{ v: [n] })]
+  let q = made[0]
+  let r = written[0]
+  "\{q.1}\{r.1}"
+}
+
+test "order and concatenation of a String alias" {
+  // The greater one is made first, so that the order of the addresses is not
+  // the order of the contents.
+  let c = text("a", "c")
+  let b = text("a", "b")
+  inspect(order(1, c, b), content = "[false, true, false, true, false]")
+  inspect(order(1, b, c), content = "[true, false, true, false, true]")
+  inspect(joined(1, b, c), content = "6")
+}
+
+test "equality of a Bytes alias and an Option alias" {
+  inspect(same_blobs(1, blob(2), blob(2)), content = "[true, false, true, true]")
+  inspect(same_blobs(1, blob(2), blob(3)), content = "[false, true, false, true]")
+  inspect(same_maybes(1, maybe(2), maybe(2)), content = "[true, false, true]")
+  inspect(same_maybes(1, maybe(2), maybe(3)), content = "[false, true, true]")
+  inspect(same_maybes(1, maybe(0), maybe(0)), content = "[true, false, false]")
+}
+
+test "interpolation of a Char alias" {
+  inspect(letters(1, 'a', ['b']), content = "abc")
+}
+
+test "the Eq witness of an element of an Array alias" {
+  inspect(same_cells(1, 1), content = "[true, true, true, true, true]")
+  inspect(same_cells(1, 2), content = "[false, false, false, false, false]")
+}
+
+test "a type parameter inside an Option alias or an Array alias" {
+  inspect(payloads(1, maybe(1), maybe(1)), content = "[true, true, true]")
+  inspect(payloads(1, maybe(1), maybe(2)), content = "[false, false, false]")
+  inspect(payloads_of_text(1, maybe(1), maybe(1)), content = "[true, true]")
+  inspect(payloads_of_text(1, maybe(1), maybe(2)), content = "[false, false]")
+  inspect(nested_payloads(1, [maybe(1)], [maybe(1)]), content = "true")
+  inspect(nested_payloads(1, [maybe(1)], [maybe(2)]), content = "false")
+}
+
+test "an element of an Array of an Option alias" {
+  inspect(elements(1, [maybe(1), maybe(1)], [maybe(1), maybe(1)]), content = "[true, false, true, true, true]")
+  inspect(elements(1, [maybe(1), maybe(2)], [maybe(1), maybe(2)]), content = "[false, true, false, false, false]")
+}
+
+test "two calls that return an Option alias" {
+  inspect(made(1, 1), content = "true")
+  inspect(made(1, 2), content = "false")
+  inspect(made_text(1, 1), content = "true")
+  inspect(made_text(1, 2), content = "false")
+}
+
+test "a tuple that is an element of an Array alias" {
+  inspect(tuple_elements(1, 1), content = "[true, true, true, true]")
+  inspect(tuple_elements(1, 2), content = "[false, false, false, false]")
+  inspect(shown_elements(1, 2), content = "Cell { v: [2] }Cell { v: [2] }")
+}

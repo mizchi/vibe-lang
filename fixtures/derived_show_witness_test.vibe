@@ -1,0 +1,143 @@
+// `x.to_string()` through a `[T: Show]` bound prints a value of a
+// `derive (Show)` generic type as `"\{x}"` does. The derived `to_string` is one
+// function for every instantiation and printed the address of a field of the
+// type parameter (#4310).
+struct Cell[A] {
+  v: A
+} derive (Show)
+
+struct Cells[A] {
+  vs: Array[Option[A]]
+} derive (Show)
+
+struct Marker[A] {
+  n: Int
+} derive (Show)
+
+enum Pick[A] {
+  Has(A);
+  Nope
+} derive (Show)
+
+enum Chain[A] {
+  Link(A, Chain[A]);
+  End
+} derive (Show)
+
+struct Pt {
+  x: Float64
+} derive (Show)
+
+struct Hidden[A] {
+  v: A
+}
+
+type Row = Array[Bool]
+
+trait Show {
+  to_string(Self) -> String
+}
+
+trait Loud: Show {
+  loud(Self) -> String
+}
+
+impl [A] Show for Pick[A] {
+}
+
+impl [A] Show for Chain[A] {
+}
+
+impl [A] Show for Hidden[A] {
+  to_string(self: Hidden[A]) -> String {
+    "hidden"
+  }
+}
+
+impl [A] Loud for Cell[A] {
+  loud(self: Cell[A]) -> String {
+    "!"
+  }
+}
+
+fn show_of[T: Show](_ x: T) -> String {
+  x.to_string()
+}
+
+fn show_called[T: Show](_ x: T) -> String {
+  T::to_string(x)
+}
+
+fn show_some[T: Show](_ o: Option[T]) -> String {
+  match o {
+    Some(x) => x.to_string(),
+    None => "none"
+  }
+}
+
+fn show_first[T: Show](_ xs: Array[T]) -> String {
+  let x = xs[0]
+  x.to_string()
+}
+
+fn show_loud[T: Loud](_ x: T) -> String {
+  x.to_string() + x.loud()
+}
+
+fn show_passed[T: Loud](_ x: T) -> String {
+  show_of(x)
+}
+
+fn made[A](_ a: A) -> Marker[A] {
+  Marker::{ n: 4 }
+}
+
+test "a field of the type parameter prints as its type" {
+  let ints: Cell[Array[Int]] = Cell::{ v: [1, 2] }
+  let flt: Cell[Float64] = Cell::{ v: 1.5 }
+  let flag: Cell[Bool] = Cell::{ v: true }
+  let unit: Cell[Unit] = Cell::{ v: () }
+  let text: Cell[String] = Cell::{ v: "a" }
+  let point: Cell[Pt] = Cell::{ v: Pt::{ x: 2.5 } }
+  let row: Cell[Row] = Cell::{ v: [true, false] }
+  let pair: Cell[(Int, Array[Float64])] = Cell::{ v: (1, [0.5]) }
+  let nested: Cell[Cell[Array[Int]]] = Cell::{ v: ints }
+  inspect(show_of(ints), content = "Cell { v: [1, 2] }")
+  inspect(show_called(flt), content = "Cell { v: 1.5 }")
+  inspect(show_of(flag), content = "Cell { v: true }")
+  inspect(show_of(unit), content = "Cell { v: () }")
+  inspect(show_of(text), content = "Cell { v: a }")
+  inspect(show_of(point), content = "Cell { v: Pt { x: 2.5 } }")
+  inspect(show_of(row), content = "Cell { v: [true, false] }")
+  inspect(show_of(pair), content = "Cell { v: (1, [0.5]) }")
+  inspect(show_of(nested), content = "Cell { v: Cell { v: [1, 2] } }")
+}
+
+test "an array of the type parameter, an enum and a chain" {
+  let cells: Cells[Array[Int]] = Cells::{ vs: [Some([1]), None] }
+  let pick: Pick[Float64] = Has(1.5)
+  let none: Pick[Float64] = Nope
+  let chain: Chain[Int] = Link(1, Link(2, End))
+  inspect(show_of(cells), content = "Cells { vs: [Some([1]), None] }")
+  inspect("\{show_of(pick)} \{show_of(none)}", content = "Has(1.5) Nope")
+  inspect(show_of(chain), content = "Link(1, Link(2, End))")
+}
+
+test "the value is taken from an element or a payload" {
+  let xs: Array[Cell[Array[Int]]] = [Cell::{ v: [3] }]
+  inspect(show_of(xs[0]), content = "Cell { v: [3] }")
+  inspect(show_some(Some(xs[0])), content = "Cell { v: [3] }")
+  inspect(show_first(xs), content = "Cell { v: [3] }")
+}
+
+test "the dictionary of a subtrait carries the same renderer" {
+  let flt: Cell[Float64] = Cell::{ v: 1.5 }
+  inspect(show_loud(flt), content = "Cell { v: 1.5 }!")
+  inspect(show_passed(flt), content = "Cell { v: 1.5 }")
+}
+
+test "a renderer that reads no type argument needs none" {
+  let hidden: Hidden[Array[Int]] = Hidden::{ v: [1] }
+  inspect(show_of(hidden), content = "hidden")
+  inspect(show_of(made(Array::slice([1], start = 0, end = 1))), content = "Marker { n: 4 }")
+}

@@ -5,7 +5,7 @@ import @vibe/compiler/lowering/trait_namespaces {
 }
 
 import @vibe/compiler/core {
-  Expr, TypeExpr, trait_sigs_first_self_binary, trait_sigs_first_self_relation
+  Expr, TypeExpr, namespace_rename_original, trait_sigs_first_self_binary, trait_sigs_first_self_relation
 }
 
 import @vibe/ast {
@@ -55,32 +55,66 @@ import ./method_witnesses.vibe {
   trait_method_witness_slots
 }
 
+import ./derive_operations.vibe {
+  derived_show_witness
+}
+
+import ./renderer_scope.vibe {
+  interp_missing_show_msg
+}
+
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty
+  declared_type_name, eq_expand_alias_ty, mark_declared_names
 }
 
 import ./formal_scope.vibe {
-  is_marked_formal_name
+  formal_in_scope, is_called_formal_name, is_marked_formal_name, rename_type_names, subst_scope_formals_ty, unmark_formal_name
+}
+
+import ./equality_shape_queries.vibe {
+  is_constructor_argument
 }
 
 import ./generic_equality.vibe {
-  eq_ty_has_formal
+  eq_derived_comparator_reads_formal, eq_ty_has_formal
 }
 
 import ./hash_key_generation.vibe {
   hk_type_text
 }
 
+import ./interpolation_witnesses.vibe {
+  dtd_eq_witness_dict
+}
+
+import ./lambda_return_shapes.vibe {
+  dtd_show_witness_dict
+}
+
 import ./models.vibe {
   DictGen
 }
 
+import ./formal_positions.vibe {
+  has_missing_arguments
+}
+
 import ./nested_witness.vibe {
-  NestedBinding, nested_recv_binding
+  NestedBinding, joined_argument_type, nested_recv_binding
+}
+
+import ./phantom_arguments.vibe {
+  erased_constructor, renderer_reads_arguments, without_phantom_arguments
 }
 
 import ./state.vibe {
-  dtd_eq_derived_generic, dtd_eq_known_types, dtd_witness_call_off
+  dtd_eq_derived_generic,
+  dtd_eq_formal_witnesses,
+  dtd_eq_known_types,
+  dtd_eq_witness_unclosed,
+  dtd_show_formal_witnesses,
+  dtd_show_witness_calls,
+  dtd_witness_call_off
 }
 
 import ./add32_rows.vibe {
@@ -91,6 +125,7 @@ import ./trait_bounds.vibe {
   decode_array_elem_recv_index,
   decode_constructor_recv_index,
   dtd_eq_witness_trait,
+  dtd_formal_is_shadowed,
   dtd_trait_entails,
   encode_array_elem_recv_index,
   encode_nested_recv_index,
@@ -112,7 +147,7 @@ import ./type_names.vibe {
 }
 
 import ./typed_equality.vibe {
-  eq_for_typed_declared_app
+  eq_for_typed, eq_for_typed_declared_app
 }
 
 import ./utilities.vibe {
@@ -120,14 +155,20 @@ import ./utilities.vibe {
 }
 
 import ./witness_targets.vibe {
+  array_element_target,
   dtd_builtin_witness,
   dtd_eq_was_injected,
   dtd_scalar_eq_witness,
   dtd_scalar_float_show_witness,
   first_array_elem,
   infer_impl_target_expr,
+  infer_partial_target_expr,
   push_constructor_subst,
   specialize_trait_constructors
+}
+
+import ./witnessed_equality.vibe {
+  formals_in_type
 }
 
 fn constructor_substs_from_recvs(recvs: Array[(String, Int)], orig_args: Array[Expr], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
@@ -139,7 +180,7 @@ fn constructor_substs_from_recvs(recvs: Array[(String, Int)], orig_args: Array[E
       let recv_idx = decode_constructor_recv_index(recv_idx_raw)
       if recv_idx >= 0 && recv_idx < Array::length(orig_args) {
         match infer_constructor_arg_type_name(arg = Array::get(orig_args, at = recv_idx), gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(actual) => Array::push(out, value = (formal, actual)),
+          Some(actual) => push_constructor_subst(substs = out, formal = formal, actual = actual),
           None => ()
         }
       } else {
@@ -229,13 +270,182 @@ fn method_witness_slot_closure(slots: Array[(String, String)], arity: Int, field
   ]))
 }
 
-fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], arg_expr: Option[Expr]) -> Option[Expr] with Exception {
-  let actual_target = if eq_ty_has_formal(raw_target) {
+/// Refuse a dictionary whose derived `equals`, or with `shown` whose derived
+/// `to_string`, reads a value that a type-constructor parameter of the enclosing
+/// function makes.
+fn refuse_erased_constructor(target: TypeExpr, trait_name: String, shown: Bool) -> Unit with Exception {
+  match erased_constructor(t = target, shown = shown) {
+    Some(formal) => if is_called_formal_name(formal) {
+      throw(unknown_witness_type_msg(trait_name))
+    } else {
+      throw(erased_constructor_msg(target = target, formal = formal, shown = shown))
+    },
+    None => ()
+  }
+}
+
+/// `target` as the source spells it, without this pass's marks.
+fn shown_type(_ target: TypeExpr) -> String {
+  hk_type_text(rename_type_names(t = target, rename = (n) -> declared_type_name(unmark_formal_name(n))))
+}
+
+fn erased_constructor_msg(target: TypeExpr, formal: String, shown: Bool) -> String {
+  let name = shown_type(target)
+  let (edit, reads) = if shown {
+    ("print at a concrete type, or take the rendering as a parameter (`(" + name + ") -> String`)", "`Show` witness that prints the values in a `" + name + "`")
+  } else {
+    ("compare at a concrete type, or take the comparison as a parameter (`(" + name + ", " + name + ") -> Bool`)", "`Eq` witness that compares a `" + name + "` by content")
+  }
+  edit + ": the type parameter `" + formal + "` is erased here, so there is no " + reads + witness_call_marker()
+}
+
+/// The position of the call whose witness is being built, as a refusal ends
+/// with it.
+fn witness_call_marker() -> String {
+  let off = Array::get(dtd_witness_call_off, at = 0)
+  if off >= 0 {
+    " [@off=" + Int::to_string(off) + "]"
+  } else {
+    ""
+  }
+}
+
+/// Whether the dictionary of `trait_name` carries the `equals` of `Eq`: that of
+/// `Eq` itself, and of a trait that extends it (`trait Key: Eq`).
+fn dictionary_compares(_ trait_name: String) -> Bool {
+  trait_method_declaring_owner(trait_name = trait_name, method = "equals") == dtd_eq_witness_trait()
+}
+
+/// Whether the comparator of `t` compares through an argument of a declared
+/// type that stands in `t` by its name only.
+fn compares_unread_arguments(_ t: TypeExpr) -> Bool {
+  match t {
+    TyName(name) => eq_derived_comparator_reads_formal(declared_type_name(name)),
+    TyApp(head, args) => {
+      let mut unread = false
+      for i, arg in args {
+        if !is_constructor_argument(head = head, index = i, arg = arg) && compares_unread_arguments(arg) {
+          unread = true
+        }
+      }
+      unread
+    },
+    TyTuple(items) => Array::any(items, f = compares_unread_arguments),
+    _ => false
+  }
+}
+
+fn lacks_arguments(_ t: Option[TypeExpr]) -> Bool {
+  match t {
+    Some(known) => has_missing_arguments(known),
+    None => false
+  }
+}
+
+/// The function of the impl that declares `method`, a method `trait_name`
+/// inherits: with `trait Key: Eq` and `impl [A] Eq for Cell[A]`, the `equals` of
+/// a `Key` witness for a `Cell[Int]`. `fallback` when no impl of the trait that
+/// declares it fits.
+fn inherited_impl_method(gens: Array[DictGen], fn_returns: Array[(String, String)], cname: String, trait_name: String, method: String, actual: TypeExpr, fallback: String) -> String {
+  let owner = trait_method_declaring_owner(trait_name = trait_name, method = method)
+  if owner == "" || owner == trait_ref_name(trait_name) {
+    fallback
+  } else {
+    let specialized = impl_specialized_method_binding_name(head = cname, trait_name = owner, target_key = impl_target_key(actual), method = method)
+    if fn_exists(fn_returns = fn_returns, fname = specialized) {
+      specialized
+    } else match matching_generic_impl_method(gens = gens, cname = cname, trait_name = owner, method = method, actual = actual) {
+      Some(name) => name,
+      None => fallback
+    }
+  }
+}
+
+/// The dictionary of `trait_name` for `target`, an argument of the type whose
+/// dictionary is being built: the caller's own where that argument is one of its
+/// type parameters.
+fn nested_target_dict(target: TypeExpr, trait_name: String, dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], arg_expr: Option[Expr]) -> Option[Expr] with Exception {
+  let own = match target {
+    TyName(n) => if is_marked_formal_name(n) || formal_in_scope(n) {
+      dict_for_trait_in_scope(dict_binds = dict_binds, traits = traits, tparam = unmark_formal_name(n), trait_name = trait_name)
+    } else {
+      None
+    },
+    _ => None
+  }
+  match own {
+    Some(dict) => Some(dict),
+    None => build_concrete_dict_for_target(raw_target = target, trait_name = trait_name, dict_binds = dict_binds, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = arg_expr)
+  }
+}
+
+/// The dictionaries through which the derived method of `trait_name` for `target`
+/// reads the values in it, one for each type parameter of the enclosing function
+/// that `read` names: `target` without the arguments the method does not read.
+/// `witness_of` finds the one of a type parameter. Refused where one has none:
+/// the derived function sees such a value erased.
+fn formal_witnesses(target: TypeExpr, trait_name: String, read: TypeExpr, witness_of: (String) -> Option[String]) -> Array[(String, String)] with Exception {
+  let out: Array[(String, String)] = []
+  let wanted = trait_ref_name(trait_name)
+  let shown = shown_type(target)
+  for formal in formals_in_type(read) {
+    if is_called_formal_name(formal) {
+      throw(unknown_witness_type_msg(trait_name))
+    }
+    if dtd_formal_is_shadowed(formal) {
+      throw("rename the nested type parameter `" + formal + "`: two type parameters of that name are in scope, and the `" + wanted + "` witness of a `" + shown + "` cannot be chosen between them" + witness_call_marker())
+    }
+    match witness_of(formal) {
+      Some(dict) => Array::push(out, value = (formal, dict)),
+      None => throw("write `[" + formal + ": " + wanted + "]` where the type parameter `" + formal + "` is declared, or make this call at a concrete type: the `" + wanted + "` witness of a `" + shown + "` reads a value of `" + formal + "`, which is erased here" + witness_call_marker())
+    }
+  }
+  out
+}
+
+/// The `equals` of a dictionary for `target`, a type with a derived comparison
+/// that names a type parameter of the enclosing function: `Cell[T]` compares its
+/// field through the witness of `T`, as `a == b` does there.
+fn witnessed_equals_closure(target: TypeExpr, dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Expr with Exception {
+  let read = without_phantom_arguments(t = target, shown = false)
+  let witnesses = formal_witnesses(target = target, trait_name = dtd_eq_witness_trait(), read = read, witness_of = (formal) -> dtd_eq_witness_dict(dict_binds = dict_binds, traits = traits, t = formal))
+  let saved = Array::length(dtd_eq_formal_witnesses)
+  for witness in witnesses {
+    Array::push(dtd_eq_formal_witnesses, value = witness)
+  }
+  let unclosed = Array::get(dtd_eq_witness_unclosed, at = 0)
+  let body = eq_for_typed(fty0 = read, lhs = EIdent("__geq_a", -1), rhs = EIdent("__geq_b", -1), known_types = dtd_eq_known_types)
+  Array::truncate(dtd_eq_formal_witnesses, length = saved)
+  if Array::get(dtd_eq_witness_unclosed, at = 0) > unclosed {
+    let shown = shown_type(target)
+    throw("compare at a concrete type, or take the comparison as a parameter (`(" + shown + ", " + shown + ") -> Bool`): no `Eq` witness can be built for a `" + shown + "` whose type parameter is erased here" + witness_call_marker())
+  }
+  EFn([], [], [("__geq_a", None), ("__geq_b", None)], Some(TyName("Bool")), None, body)
+}
+
+/// The `to_string` of a dictionary for such a `target`.
+fn witnessed_show_closure(target: TypeExpr, dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Expr with Exception {
+  let read = without_phantom_arguments(t = target, shown = true)
+  let witnesses = formal_witnesses(target = target, trait_name = "Show", read = read, witness_of = (formal) -> dtd_show_witness_dict(dict_binds = dict_binds, traits = traits, head = formal))
+  for witness in witnesses {
+    Array::push(dtd_show_formal_witnesses, value = witness)
+  }
+  let closure = derived_show_witness(target = subst_scope_formals_ty(read), known_types = dtd_eq_known_types)
+  Array::truncate(dtd_show_formal_witnesses, length = 0)
+  closure
+}
+
+fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], arg_expr: Option[Expr]) -> Option[Expr] with Exception {
+  // The expansion drops the marks that tell a declared type from a type
+  // parameter of its name, so the parameters are looked for in `raw_target`.
+  let names_formal = eq_ty_has_formal(raw_target)
+  let actual_target = if names_formal {
     raw_target
   } else {
     eq_expand_alias_ty(raw_target)
   }
-  let cname = impl_target_head(actual_target)
+  // An impl is declared for the type by its written name.
+  let cname = declared_type_name(impl_target_head(actual_target))
   match lookup_trait_sigs(traits = traits, name = trait_ref_name(trait_name)) {
     Some(sigs) => {
       let mnames = method_names_of_sigs(sigs)
@@ -263,7 +473,7 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
           specialized_qm
         } else match matching_generic_impl_method(gens = gens, cname = cname, trait_name = trait_name, method = m, actual = actual_target) {
           Some(generic_qm) => generic_qm,
-          None => plain_qm
+          None => inherited_impl_method(gens = gens, fn_returns = fn_returns, cname = cname, trait_name = trait_name, method = m, actual = actual_target, fallback = plain_qm)
         }
         // #2523: for the INJECTED builtin `Eq` at a scalar the witness is the
         // builtin comparison, NOT whatever top-level function happens to be
@@ -298,18 +508,44 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
         }
         let injected_eq_scalar = dtd_eq_was_injected() && trait_ref_name(trait_name) == dtd_eq_witness_trait() && (dtd_scalar_eq_witness(cname = cname, m = m) is Some)
         let specialized_generic_eq = match actual_target {
-          TyApp(ghead, gargs) => if trait_ref_name(trait_name) == dtd_eq_witness_trait() && m == "equals" && Array::length(gargs) > 0 && str_array_contains(arr = dtd_eq_derived_generic, val = ghead) && !eq_ty_has_formal(actual_target) {
+          TyApp(ghead, gargs) => if m == "equals" && dictionary_compares(trait_name) && Array::length(gargs) > 0 && str_array_contains(arr = dtd_eq_derived_generic, val = declared_type_name(ghead)) && (!names_formal || eq_derived_comparator_reads_formal(declared_type_name(ghead))) {
+            refuse_erased_constructor(target = raw_target, trait_name = trait_name, shown = false)
             // #3008: see `dtd_eq_derived_generic`. The closure body is exactly
             // what a direct `a == b` at this type lowers to.
             let gparams: Array[(String, Option[TypeExpr])] = [
               ("__geq_a", Some(actual_target)),
               ("__geq_b", Some(actual_target))
             ]
-            Some(EFn(array_empty(), array_empty(), gparams, Some(TyName("Bool")), None, eq_for_typed_declared_app(fty = actual_target, n = ghead, args = gargs, lhs = EIdent("__geq_a", -1), rhs = EIdent("__geq_b", -1), known_types = dtd_eq_known_types)))
+            Some(if names_formal {
+              witnessed_equals_closure(target = raw_target, dict_binds = dict_binds, traits = traits)
+            } else {
+              EFn(array_empty(), array_empty(), gparams, Some(TyName("Bool")), None, eq_for_typed_declared_app(fty = actual_target, n = ghead, args = gargs, lhs = EIdent("__geq_a", -1), rhs = EIdent("__geq_b", -1), known_types = dtd_eq_known_types))
+            })
           } else {
             None
           },
           _ => None
+        }
+        let derived_show = if m == "to_string" && qm == String::concat(cname, "::to_string") && renderer_reads_arguments(cname) {
+          match actual_target {
+            TyApp(_, _) => {
+              refuse_erased_constructor(target = raw_target, trait_name = trait_name, shown = true)
+              let closure = if names_formal {
+                witnessed_show_closure(target = raw_target, dict_binds = dict_binds, traits = traits)
+              } else {
+                derived_show_witness(target = actual_target, known_types = dtd_eq_known_types)
+              }
+              for n in dtd_show_witness_calls {
+                if !fn_exists(fn_returns = fn_returns, fname = String::concat(n, "::to_string")) {
+                  throw(interp_missing_show_msg(tn = namespace_rename_original(n), off = Array::get(dtd_witness_call_off, at = 0)))
+                }
+              }
+              Some(closure)
+            },
+            _ => throw(unknown_witness_type_msg(trait_name))
+          }
+        } else {
+          None
         }
         if scalar_show is Some {
           match scalar_show {
@@ -323,6 +559,11 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
           }
         } else if scalar_add is Some {
           match scalar_add {
+            Some(closure) => Array::push(recfields, value = (m, closure)),
+            None => ()
+          }
+        } else if derived_show is Some {
+          match derived_show {
             Some(closure) => Array::push(recfields, value = (m, closure)),
             None => ()
           }
@@ -361,6 +602,9 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
                 // which the wasm VALIDATOR rejected -- after `vibe check`
                 // certified the program. Refuse here instead, naming the edit
                 // (#2475's shape: a build error, not a bare trap).
+                if is_marked_formal_name(cname) {
+                  throw(unknown_witness_type_msg(trait_name))
+                }
                 throw(String::concat("add a body for `", String::concat(m, String::concat("` to `impl ", String::concat(trait_ref_name(trait_name), String::concat(" for ", String::concat(cname, String::concat("`: a method-bearing trait's impl must implement every method, and there is no `", String::concat(qm, "` to fall back to")))))))))
               }
             }
@@ -408,7 +652,11 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
                       }
                     }
                     match nested_target {
-                      Some(target) => match build_concrete_dict_for_target(raw_target = target, trait_name = btrait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = None) {
+                      Some(target) => match nested_target_dict(target = if names_formal {
+                        target
+                      } else {
+                        mark_declared_names(target)
+                      }, trait_name = btrait, dict_binds = dict_binds, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = None) {
                         Some(sd) => Array::push(callargs, value = sd),
                         None => {
                           subok = false
@@ -421,12 +669,12 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
                           // the type argument. Returning None here left the
                           // call one dictionary short, which the wasm validator
                           // rejected after a clean check.
-                          TyName(head) => throw("annotate the argument's full type before this trait call (for example `let x: " + head + "[Int] = ..`): the type argument `" + type_param + "` of `" + head + "` needed for its `" + trait_ref_name(btrait) + "` witness is not available here"),
+                          TyName(_) => throw("annotate the argument's full type before this trait call (for example `let x: " + cname + "[Int] = ..`): the type argument `" + type_param + "` of `" + cname + "` needed for its `" + trait_ref_name(btrait) + "` witness is not available here"),
                           // #3569: the type is known, but no `Self` position of
                           // the method spells `type_param` (nor the impl target),
                           // so nothing says which part of it the formal is.
                           // Leaving the dictionary out emitted the call short.
-                          TyApp(head, _) => throw("spell `" + type_param + "` in the type of `" + qm + "`'s `Self` parameter (for example `self: " + head + "[" + type_param + "]`), or replace `" + type_param + "` with the concrete type it stands for: the trait calls `" + qm + "` with a `" + head + "`, and the `" + trait_ref_name(btrait) + "` witness for `" + type_param + "` is read only from that parameter"),
+                          TyApp(_, _) => throw("spell `" + type_param + "` in the type of `" + qm + "`'s `Self` parameter (for example `self: " + cname + "[" + type_param + "]`), or replace `" + type_param + "` with the concrete type it stands for: the trait calls `" + qm + "` with a `" + cname + "`, and the `" + trait_ref_name(btrait) + "` witness for `" + type_param + "` is read only from that parameter"),
                           _ => ()
                         }
                         subok = false
@@ -481,23 +729,11 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, trai
         None
       } else {
         let dict_args = trait_ref_args(trait_name)
-        if Array::length(dict_args) > 0 {
-          Some(ERecord(dict_struct_name(trait_name), recfields, dict_args))
-        } else {
-          Some(ERecord("", recfields, empty_ty_args()))
-        }
+        Some(ERecord(dict_struct_name(trait_name), recfields, dict_args))
       }
     },
     None => None
   }
-}
-
-fn build_concrete_dict(cname: String, trait_name: String, traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], arg_expr: Expr) -> Option[Expr] with Exception {
-  let target = match infer_impl_target_expr(arg = arg_expr, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-    Some(inferred) => inferred,
-    None => TyName(cname)
-  }
-  build_concrete_dict_for_target(raw_target = target, trait_name = trait_name, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = Some(arg_expr))
 }
 
 /// The in-scope witness of `tparam` for `trait_name`: the caller's own
@@ -531,7 +767,7 @@ fn dict_for_trait_in_scope(dict_binds: Array[(String, String, String, Array[Stri
               }
             }
             if complete {
-              out = Some(ERecord("", fields, empty_ty_args()))
+              out = Some(ERecord(dict_struct_name(trait_name), fields, empty_ty_args()))
             } else {
               ()
             }
@@ -545,20 +781,40 @@ fn dict_for_trait_in_scope(dict_binds: Array[(String, String, String, Array[Stri
   }
 }
 
+/// `t` without the arguments that the dictionary of `trait_name` for it does not
+/// read, which need not be known. Any argument can choose the impl of a trait
+/// with a method of its own.
+fn read_by_witness(t: TypeExpr, trait_name: String, traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> TypeExpr {
+  let methods = match lookup_trait_sigs(traits = traits, name = trait_ref_name(trait_name)) {
+    Some(sigs) => method_names_of_sigs(sigs),
+    None => []
+  }
+  if Array::length(methods) != 1 {
+    t
+  } else if dictionary_compares(trait_name) {
+    without_phantom_arguments(t = t, shown = false)
+  } else if trait_method_declaring_owner(trait_name = trait_name, method = "to_string") == "Show" {
+    without_phantom_arguments(t = t, shown = true)
+  } else {
+    t
+  }
+}
+
+/// The refusal of a call on a value whose type is not known here, or is known
+/// without its arguments where the `Eq` witness reads them.
+fn unknown_witness_type_msg(_ trait_name: String) -> String {
+  "add an explicit type annotation to the argument binding before this trait call: the type needed for `" + trait_ref_name(trait_name) + "` is not available here" + witness_call_marker()
+}
+
 /// The refusal of a call whose arguments do not say what `type_param` stands
 /// for. `constructor` is true for a type-constructor parameter (`F[_]`).
 fn unread_receiver_msg(type_param: String, trait_name: String, constructor: Bool) -> String {
-  let off = Array::get(dtd_witness_call_off, at = 0)
   let sample = if constructor {
     "`let a: Option[Int] = None`, `let a: Array[Option[Int]] = []`, or a lambda's result type: `() -> Option[Int] { .. }`"
   } else {
     "`let a: Option[Int] = None`, or a lambda's result type: `() -> Int { .. }`"
   }
-  "annotate the argument this call reads `" + type_param + "` from (for example " + sample + "): the type `" + type_param + "` stands for is needed for its `" + trait_ref_name(trait_name) + "` witness and is not available here" + (if off >= 0 {
-    " [@off=" + Int::to_string(off) + "]"
-  } else {
-    ""
-  })
+  "annotate the argument this call reads `" + type_param + "` from (for example " + sample + "): the type `" + type_param + "` stands for is needed for its `" + trait_ref_name(trait_name) + "` witness and is not available here" + witness_call_marker()
 }
 
 /// #3287: the dictionary for a formal the callee receives NESTED
@@ -574,7 +830,20 @@ fn unread_receiver_msg(type_param: String, trait_name: String, constructor: Bool
 /// cannot be read is refused with the edit, rather than emitting the call
 /// short its dictionary, which fails wasm validation.
 fn synth_nested_dict(type_param: String, trait_name: String, callee_type_params: Array[String], constructor_recvs: Array[(String, Int)], nested_recvs: Array[(String, Int, TypeExpr)], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], fn_returns: Array[(String, String)], gens: Array[DictGen]) -> Option[Expr] with Exception {
-  let binding = nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let binding = match nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, heads = false, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    NestedUnknown => match joined_argument_type(formal = type_param, read = (t) -> read_by_witness(t = t, trait_name = trait_name, traits = traits), type_params = callee_type_params, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(t) => NestedFound(t),
+      None => match nested_recv_binding(formal = type_param, type_params = callee_type_params, nested_recvs = nested_recvs, orig_args = orig_args, heads = true, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+        NestedFound(t) => if dictionary_compares(trait_name) && compares_unread_arguments(t) {
+          NestedUnknown
+        } else {
+          NestedFound(t)
+        },
+        known => known
+      }
+    },
+    known => known
+  }
   let constructor = is_constructor_formal(tparams = callee_type_params, name = type_param)
   let target = match binding {
     NestedFound(t) => Some(t),
@@ -701,7 +970,7 @@ fn trait_ref_text(_ key: String) -> String {
 /// and otherwise name the trait's argument in a bound.
 
 fn ambiguous_applied_trait_msg(trait_name: String, callee_type_params: Array[String], param_types: Array[Option[TypeExpr]], target: TypeExpr, candidates: Array[String], from_bounds: Bool) -> String {
-  let head = hk_type_text(target)
+  let head = shown_type(target)
   let trait_text = trait_ref_text(trait_name)
   let formals = empty_str_array()
   for formal in callee_type_params {
@@ -762,7 +1031,7 @@ fn constructor_from_annotation(formal: String, type_params: Array[String], recv_
     match Array::get(param_types, at = recv_idx) {
       Some(ann) => match nested_recv_binding(formal = formal, type_params = type_params, nested_recvs = [
         (formal, recv_idx, ann)
-      ], orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      ], orig_args = orig_args, heads = true, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         NestedFound(t) => Some(impl_target_head(t)),
         NestedAbsent => None,
         NestedUnknown => None
@@ -782,7 +1051,7 @@ fn dict_for_call_target(target: TypeExpr, nm: String, trait_name: String, callee
     None => if Array::length(ambiguous) > 0 {
       throw(ambiguous_applied_trait_msg(trait_name = concrete_trait, callee_type_params = callee_type_params, param_types = param_types, target = target, candidates = ambiguous, from_bounds = from_bounds))
     } else {
-      build_concrete_dict_for_target(raw_target = target, trait_name = concrete_trait, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = arg_expr)
+      build_concrete_dict_for_target(raw_target = target, trait_name = concrete_trait, dict_binds = dict_binds, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = arg_expr)
     }
   }
 }
@@ -837,7 +1106,7 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
       } else {
         None
       }
-      match build_concrete_dict_for_target(raw_target = TyName(add32), trait_name = trait_name, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = recv) {
+      match build_concrete_dict_for_target(raw_target = TyName(add32), trait_name = trait_name, dict_binds = dict_binds, traits = traits, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, arg_expr = recv) {
         Some(dict) => Array::push(dicts, value = dict),
         None => {
           ok = false
@@ -872,10 +1141,21 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
       } else {
         infer_arg_type_name(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
-      let actual = if is_constructor_recv || is_elem_recv {
+      let actual = if is_constructor_recv {
         None
+      } else if is_elem_recv {
+        array_element_target(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       } else {
         infer_impl_target_expr(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      }
+      let joined = if !is_constructor_recv && lacks_arguments(infer_partial_target_expr(arg = recv_arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)) {
+        joined_argument_type(formal = type_param, read = (t) -> read_by_witness(t = t, trait_name = trait_name, traits = traits), type_params = callee_type_params, param_types = param_types, orig_args = orig_args, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      } else {
+        None
+      }
+      let actual = match joined {
+        Some(_) => joined,
+        None => actual
       }
       // A binding of a generic call's result has no type name, only the target
       // the call's argument gave it (`let a = identity(p)`).
@@ -903,16 +1183,29 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
           } else {
             trait_name
           }
-          let target = if is_elem_recv || is_constructor_recv {
-            // The receiver carries `Array[T]`, but this witness is for T.
-            // A constructor receiver similarly carries `F[A]`, while its
-            // witness target is the constructor F rather than F[A].
+          let target = if is_constructor_recv {
+            // The receiver carries `F[A]`, while its witness target is the
+            // constructor F rather than F[A].
             TyName(nm)
           } else match actual {
-            Some(inferred) => inferred,
-            None => TyName(nm)
+            Some(inferred) => if dictionary_compares(trait_name) && compares_unread_arguments(inferred) {
+              throw(unknown_witness_type_msg(trait_name))
+            } else {
+              inferred
+            },
+            None => if dictionary_compares(trait_name) && !formal_in_scope(nm) && eq_derived_comparator_reads_formal(declared_type_name(nm)) {
+              throw(unknown_witness_type_msg(trait_name))
+            } else {
+              TyName(nm)
+            }
           }
-          match dict_for_call_target(target = target, nm = nm, trait_name = resolved_trait, callee_type_params = callee_type_params, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens, arg_expr = Some(recv_arg)) {
+          // The value the witness is for: an element of an `Array[T]` receiver.
+          let witnessed_value = if is_elem_recv {
+            first_array_elem(recv_arg)
+          } else {
+            Some(recv_arg)
+          }
+          match dict_for_call_target(target = target, nm = nm, trait_name = resolved_trait, callee_type_params = callee_type_params, param_types = param_types, orig_args = orig_args, traits = traits, struct_sets = struct_sets, var_types = var_types, dict_binds = dict_binds, fn_returns = fn_returns, gens = gens, arg_expr = witnessed_value) {
             Some(dict) => Array::push(dicts, value = dict),
             None => {
               ok = false
@@ -930,7 +1223,7 @@ export fn synth_dicts(callee_type_params: Array[String], threaded: Array[(String
         } else {
           // An ordinary receiver needs a dictionary here. Omitting it emits
           // an invalid call, including for unresolved builtin value aliases.
-          throw("add an explicit type annotation to the argument binding before this trait call: the type needed for `" + trait_ref_name(trait_name) + "` is not available here")
+          throw(unknown_witness_type_msg(trait_name))
         }
       }
     } else {

@@ -16,11 +16,15 @@ import @vibe/core {
 }
 
 import ./argument_types.vibe {
-  FieldProjection, dtd_field_projection, dtd_projection_is_unreadable
+  FieldProjection, dtd_field_projection, dtd_projection_is_unreadable, infer_arg_type_name
 }
 
 import ./binding_shape_queries.vibe {
   shape_is_composite
+}
+
+import ./equality_aliases.vibe {
+  mentions_declared_mark
 }
 
 import ./equality_inference.vibe {
@@ -32,11 +36,15 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./formal_scope.vibe {
-  formal_in_scope, is_marked_formal_name, unmark_formal_name
+  formal_in_scope, is_called_formal_name, is_marked_formal_name, unmark_formal_name
+}
+
+import ./formal_positions.vibe {
+  has_missing_arguments
 }
 
 import ./generic_equality.vibe {
-  eq_projection_unreadable_refused
+  eq_projection_unreadable_refused, eq_unread_result_refused
 }
 
 import ./interpolation_witnesses.vibe {
@@ -48,7 +56,7 @@ import ./state.vibe {
 }
 
 import ./trait_bounds.vibe {
-  dtd_eq_witness_method, dtd_formal_bound_promises, dtd_formal_is_shadowed
+  dtd_eq_witness_method, dtd_formal_bound_promises, dtd_formal_bound_promises_equality, dtd_formal_is_shadowed
 }
 
 import ./typed_equality.vibe {
@@ -63,6 +71,10 @@ import ./typed_row_queries.vibe {
   dtd_typed_eq_key_for
 }
 
+import ./witness_targets.vibe {
+  value_part_type
+}
+
 fn operand_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
   let sh = infer_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   if shape_is_composite(sh) {
@@ -73,6 +85,13 @@ fn operand_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types
       _ => ""
     }
   }
+}
+
+/// The type parameters that `t` mentions, each once by its source name.
+export fn formals_in_type(_ t: TypeExpr) -> Array[String] {
+  let out = array_empty()
+  collect_formals(t = t, out = out)
+  out
 }
 
 fn collect_formals(t: TypeExpr, out: Array[String]) -> Unit {
@@ -105,6 +124,25 @@ fn collect_formals(t: TypeExpr, out: Array[String]) -> Unit {
   }
 }
 
+/// The type of an operand that has neither a shape nor a declared type of its
+/// own, where it mentions a type parameter in scope: the payload that a pattern
+/// binds (`Has(x)` of a `Pick[T]`), an element (`a[0]` of an
+/// `Array[Option[T]]`), #4301.
+fn held_operand_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match value_part_type(value = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => {
+      let formals = array_empty()
+      collect_formals(t = t, out = formals)
+      if Array::length(formals) == 0 || has_missing_arguments(t) {
+        None
+      } else {
+        Some(t)
+      }
+    },
+    None => None
+  }
+}
+
 /// The operand's type when it mentions a formal: an aggregate shape, or a
 /// call through a function-typed parameter whose declared result mentions
 /// one (`make()` for `make: () -> T`, Codex on #3302).
@@ -127,6 +165,56 @@ fn operand_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types:
   }
 }
 
+/// Whether the operand's type is complete and marks a declared type that a type
+/// parameter hides here. The other operand has the same type, and its shape may
+/// spell that declared type like the parameter, so this operand decides.
+fn operand_marks_declared(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+  match operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => mentions_declared_mark(t) && !ty_contains_eq_unknown(t),
+    None => false
+  }
+}
+
+/// Whether `t` has a part that is not known here: an unknown position, or the
+/// type parameter of a called function, which no scope declares.
+fn has_unknown_part(_ t: TypeExpr) -> Bool {
+  ty_contains_eq_unknown(t) || names_called_formal(t)
+}
+
+fn names_called_formal(_ t: TypeExpr) -> Bool {
+  Array::any(formals_in_type(t), f = is_called_formal_name)
+}
+
+/// Whether what is recorded of the operand names the type parameter of a called
+/// function: `call(() -> x)` for `fn call[A](f: () -> A) -> A`.
+fn is_unread_result(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Bool {
+  match operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => names_called_formal(t),
+    None => match infer_arg_type_name(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(name) => is_called_formal_name(name),
+      None => false
+    }
+  }
+}
+
+/// The type of an operand that names no type parameter and is known whole:
+/// `Int` for `pick(1)` with `fn pick[A](a: A) -> A`. The checker files no row
+/// for a `==` on scalars, so the arguments of the call have to tell it.
+fn concrete_operand_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  match value_part_type(value = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => if Array::length(formals_in_type(t)) == 0 && !has_missing_arguments(t) && !ty_contains_eq_unknown(t) {
+      Some(t)
+    } else {
+      None
+    },
+    None => None
+  }
+}
+
+fn throw_shadowed_operand(_ f: String) -> Unit with Exception {
+  throw("rename the nested type parameter `" + f + "`, or pass the comparison in as a parameter: the `Eq` witness of this operand cannot be identified across binders with the same name, so `==` cannot compare by content")
+}
+
 /// The operand type and the witness of every formal it mentions, or None when
 /// the operand mentions no formal, which keeps the existing ladder.
 ///
@@ -138,9 +226,22 @@ fn operand_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types:
 /// or recorded aggregate with such a formal is refused: its spelling does not
 /// identify which binder's dictionary to use.
 fn witnessed_operand(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Option[(TypeExpr, Array[(String, String)])] with Exception {
-  match operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+  let declared = operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let known = match declared {
+    Some(t) => !has_unknown_part(t),
+    None => false
+  }
+  let operand = if known {
+    declared
+  } else {
+    held_operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  }
+  // A type parameter itself, not a type that holds one: the ladder compares it
+  // as it does a parameter `x: T`.
+  let bare = !known && (operand is Some(TyName(_)))
+  match operand {
     None => None,
-    Some(t) => if ty_contains_eq_unknown(t) {
+    Some(t) => if has_unknown_part(t) {
       None
     } else {
       let formals = array_empty()
@@ -155,16 +256,21 @@ fn witnessed_operand(e: Expr, struct_sets: Array[(String, Array[String])], var_t
           // A shadowed spelling cannot identify the field's dictionary.
           let projection = match e {
             EDot(_, _, _, _) => true,
-            EIdent(n, _) => String::length(eq_formal_shape_of_name(var_types = var_types, n = n)) > 0,
-            _ => false
+            EIdent(n, _) => (declared is None) || String::length(eq_formal_shape_of_name(var_types = var_types, n = n)) > 0,
+            _ => declared is None
           }
-          if projection && dtd_formal_is_shadowed(f) {
-            throw("rename the nested type parameter `" + f + "`, or pass the comparison in as a parameter: this field's `Eq` witness cannot be identified across binders with the same name, so `==` cannot compare by content")
+          if projection && !bare && dtd_formal_is_shadowed(f) {
+            throw_shadowed_operand(f)
           }
           match dtd_eq_witness_dict(dict_binds = dict_binds, traits = traits, t = f) {
             Some(dict) => Array::push(table, value = (f, dict)),
             None => {
-              if !dtd_formal_is_shadowed(f) && dtd_formal_bound_promises(traits = traits, n = f, member = dtd_eq_witness_method()) {
+              let promised = if bare {
+                dtd_formal_bound_promises_equality(traits = traits, n = f)
+              } else {
+                dtd_formal_bound_promises(traits = traits, n = f, member = dtd_eq_witness_method())
+              }
+              if promised && !dtd_formal_is_shadowed(f) {
                 throw("compare at a concrete type, or pass the comparison in as a parameter (`eq: (" + f + ", " + f + ") -> Bool`) and call it: the `Eq` witness for `" + f + "` does not reach this comparison, so `==` cannot compare by content")
               } else {
                 ()
@@ -185,16 +291,31 @@ fn witnessed_operand(e: Expr, struct_sets: Array[(String, Array[String])], var_t
 
 /// #3287: the `==` comparison of two operands whose type mentions an
 /// `Eq`-bounded formal, compared through the formal's witness; None for every
-/// other comparison, which keeps the ladder it had.
-export fn dtd_eq_witnessed_compare(l: Expr, r: Expr, rl: Expr, rr: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Option[Expr] with Exception {
+/// other comparison, which keeps the ladder it had. `op` is the operator and
+/// `boff` its source offset (-1 when the node has none).
+export fn dtd_eq_witnessed_compare(op: String, boff: Int, l: Expr, r: Expr, rl: Expr, rr: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Option[Expr] with Exception {
   // No formal in scope: nothing here can mention one. (A body with formals
   // but no dictionaries still runs, so a missing witness is refused.)
   if Array::length(dtd_scope_formals) == 0 {
     None
   } else {
-    let found = match witnessed_operand(e = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits) {
+    let marked = (e: Expr) -> Bool {
+      operand_marks_declared(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    }
+    let marked_l = marked(l)
+    let marked_r = !marked_l && marked(r)
+    let (first, second) = if marked_r {
+      (r, l)
+    } else {
+      (l, r)
+    }
+    let found = match witnessed_operand(e = first, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits) {
       Some(w) => Some(w),
-      None => witnessed_operand(e = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits)
+      None => if marked_l || marked_r {
+        None
+      } else {
+        witnessed_operand(e = second, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits)
+      }
     }
     match found {
       Some(w) => {
@@ -207,7 +328,36 @@ export fn dtd_eq_witnessed_compare(l: Expr, r: Expr, rl: Expr, rr: Expr, struct_
         Array::truncate(dtd_eq_formal_witnesses, length = saved)
         Some(call)
       },
-      None => None
+      None => {
+        let unread = (e: Expr) -> Bool {
+          is_unread_result(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+        }
+        // The rungs below compare such a value with the raw `==` unless the
+        // checker's row names its type.
+        if String::length(dtd_typed_eq_key_for(boff)) == 0 && (unread(l) || unread(r)) {
+          for e in [l, r] {
+            match concrete_operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+              Some(t) => {
+                return Some(eq_for_typed(fty0 = t, lhs = rl, rhs = rr, known_types = dtd_eq_known_types))
+              },
+              None => ()
+            }
+          }
+          for e in [l, r] {
+            match held_operand_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+              Some(t) => for f in formals_in_type(t) {
+                if dtd_formal_is_shadowed(f) {
+                  throw_shadowed_operand(f)
+                }
+              },
+              None => ()
+            }
+          }
+          Some(eq_unread_result_refused(op = op, off = boff))
+        } else {
+          None
+        }
+      }
     }
   }
 }

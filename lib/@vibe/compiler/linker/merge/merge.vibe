@@ -36,6 +36,7 @@ import @vibe/compiler/core {
   export_plan_renames_for,
   exported_type_alias_names,
   import_value_rename_locals,
+  is_renamed_alias,
   is_serialized_source_boundary,
   linked_unit_in,
   loader_prepended_prefix_bytes,
@@ -45,6 +46,7 @@ import @vibe/compiler/core {
   merged_trait_origin_marker,
   namespace_entry_import_shadows,
   namespace_private_value_stmts_after_renames,
+  namespace_rename_original,
   namespace_rename_originals_reset,
   refuse_linked_impl_overlaps,
   rename_exported_type_alias_stmts,
@@ -350,24 +352,15 @@ fn drop_shadowed_alias_import_renames(renames: Array[(String, String)], stmts: A
 }
 
 /// The import renames whose target is a renamed colliding alias
-/// (`<Alias>_exp_<path>`).
+/// (`<Alias>_exp_<path>`). A companion's rename (`<Alias>_exp_<path>::tag`) names
+/// a function, not a type.
 fn imported_type_alias_renames(_ renames: Array[(String, String)]) -> Array[(String, String)] {
   let names = colliding_type_alias_names()
   let out: Array[(String, String)] = []
   for row in renames {
     let (_, target) = row
-    let mut hit = false
-    for name in names {
-      if !hit && String::starts_with(target, prefix = String::concat(name, "_exp_")) {
-        hit = true
-      } else {
-        ()
-      }
-    }
-    if hit {
+    if is_renamed_alias(target, aliases = names) {
       Array::push(out, value = row)
-    } else {
-      ()
     }
   }
   out
@@ -476,6 +469,21 @@ fn shipped_core_default_paths(paths: Array[String], stmts_list: Array[Array[Stmt
 /// including repeated paths and empty files; clone bodies belong to their
 /// importing source's contribution.
 fn build_grouped_merged_stmts_impl(source_groups: Array[(String, Array[(String, String)])], disjoint_offset_spaces: Bool, flat_paths_out: Array[String], flat_bases_out: Array[Int], clone_float_offsets_out: Array[Int], stmt_file_id_out: Array[Int], collect_stmt_ids: Bool, file_fps_out: Array[String], file_counts_out: Array[Int], collect_file_counts: Bool, cfg: TargetCfg, lowering_inputs: Option[CheckedLoweringInputs], checked_error_row: Bool) -> Array[Stmt] with Exception {
+  // #3929 / #4284: an exported type alias that two files publish is renamed per
+  // provider. The gc lane checks the merged program again, and on every lane the
+  // desugar reads its aliases by name.
+  let prev = swap_colliding_type_alias_renames(true)
+  let merged = handle {
+    merge_grouped_stmts(source_groups = source_groups, disjoint_offset_spaces = disjoint_offset_spaces, flat_paths_out = flat_paths_out, flat_bases_out = flat_bases_out, clone_float_offsets_out = clone_float_offsets_out, stmt_file_id_out = stmt_file_id_out, collect_stmt_ids = collect_stmt_ids, file_fps_out = file_fps_out, file_counts_out = file_counts_out, collect_file_counts = collect_file_counts, cfg = cfg, lowering_inputs = lowering_inputs, checked_error_row = checked_error_row)
+  } with { Exception::Throw(message) => {
+    swap_colliding_type_alias_renames(prev)
+    throw(message)
+  } }
+  swap_colliding_type_alias_renames(prev)
+  merged
+}
+
+fn merge_grouped_stmts(source_groups: Array[(String, Array[(String, String)])], disjoint_offset_spaces: Bool, flat_paths_out: Array[String], flat_bases_out: Array[Int], clone_float_offsets_out: Array[Int], stmt_file_id_out: Array[Int], collect_stmt_ids: Bool, file_fps_out: Array[String], file_counts_out: Array[Int], collect_file_counts: Bool, cfg: TargetCfg, lowering_inputs: Option[CheckedLoweringInputs], checked_error_row: Bool) -> Array[Stmt] with Exception {
   let flat_sources = flatten_group_sources(source_groups)
   match lowering_inputs {
     Some(inputs) => CheckedLoweringInputs::validate(inputs, sources = flat_sources, cfg_identity = target_cfg_identity(cfg), checked_error_row = checked_error_row),
@@ -580,7 +588,64 @@ fn build_grouped_merged_stmts_impl(source_groups: Array[(String, Array[(String, 
   }
   refuse_linked_impl_overlaps(merged = merged, units = units)
   refuse_shared_extern_effect_names(merged = merged, units = units, sources = flat_sources)
+  if Array::length(units) > 0 {
+    let entry = Array::get(units, at = Array::length(units) - 1)
+    if restore_entry_companion_names(merged = merged, entry = entry, source = Array::get(located_file_stmts, at = flat_total - 1)) {
+      // Another module may define a function of a name the entry took back.
+      refuse_linked_impl_overlaps(merged = merged, units = units)
+    } else {
+      ()
+    }
+  } else {
+    ()
+  }
   merged
+}
+
+/// A function that the entry declares on an imported alias (`fn Row::api`) is
+/// looked up and exported by the name it is written with, so the entry takes
+/// back the names that the alias's rename changed. `source` is the entry as
+/// parsed: a name that stands there is written, whatever a rename of another
+/// module is recorded under. Answers whether a name was taken back.
+fn restore_entry_companion_names(merged: Array[Stmt], entry: LinkedUnit, source: Array[Stmt]) -> Bool {
+  let renames: Array[(String, String)] = []
+  let stmts: Array[Stmt] = []
+  let mut k = entry.start
+  while k < entry.end {
+    let stmt = Array::get(merged, at = k)
+    Array::push(stmts, value = stmt)
+    let name = defined_function_name(stmt)
+    let written = namespace_rename_original(name)
+    if written != name && defines_function(stmts = source, name = written) && !defines_function(stmts = source, name = name) {
+      Array::push(renames, value = (name, written))
+    } else {
+      ()
+    }
+    k = k + 1
+  }
+  if Array::length(renames) > 0 {
+    let restored = apply_export_renames_stmts(stmts = stmts, renames = renames)
+    let mut i = 0
+    while i < Array::length(restored) {
+      Array::set(merged, at = entry.start + i, value = Array::get(restored, at = i))
+      i = i + 1
+    }
+    true
+  } else {
+    false
+  }
+}
+
+fn defined_function_name(_ stmt: Stmt) -> String {
+  match stmt {
+    SLet(_, _, name, _, _) => name,
+    SFnDecl(_, name, _, _, _) => name,
+    _ => ""
+  }
+}
+
+fn defines_function(stmts: Array[Stmt], name: String) -> Bool {
+  Array::any(stmts, f = (stmt) -> defined_function_name(stmt) == name)
 }
 
 /// ADR-0124 (#4082): a program binds one host provider per `extern effect`
@@ -734,20 +799,6 @@ export fn build_grouped_merged_source_configured(_ source_groups: Array[(String,
 }
 
 export fn build_grouped_merged_stmts_gc(_ source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[Stmt] with Env + Exception {
-  // #3929: this merge is checked again as one program, so an exported type
-  // alias two files publish is renamed per provider.
-  let prev = swap_colliding_type_alias_renames(true)
-  let merged = handle {
-    build_grouped_merged_stmts_gc_impl(source_groups, checked_error_row = checked_error_row)
-  } with { Exception::Throw(message) => {
-    swap_colliding_type_alias_renames(prev)
-    throw(message)
-  } }
-  swap_colliding_type_alias_renames(prev)
-  merged
-}
-
-fn build_grouped_merged_stmts_gc_impl(_ source_groups: Array[(String, Array[(String, String)])], checked_error_row: Bool) -> Array[Stmt] with Env + Exception {
   build_grouped_merged_stmts_impl(source_groups = source_groups, disjoint_offset_spaces = true, flat_paths_out = array_empty(), flat_bases_out = array_empty(), clone_float_offsets_out = array_empty(), stmt_file_id_out = array_empty(), collect_stmt_ids = false, file_fps_out = [
   ], file_counts_out = [], collect_file_counts = false, cfg = target_cfg_ambient(), lowering_inputs = None, checked_error_row = checked_error_row)
 }

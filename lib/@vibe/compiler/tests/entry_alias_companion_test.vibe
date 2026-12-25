@@ -1,0 +1,76 @@
+// A function that the program's entry declares on an imported type alias
+// (`fn Row::api`) keeps the name it is written with in the merged program, also
+// where another module's alias of that name makes the merge rename the alias:
+// `--entry Row::api` and the module's exports look it up by that name.
+
+import @vibe/compiler/core {
+  Stmt
+}
+
+import @vibe/compiler/linker/merge {
+  build_grouped_merged_stmts
+}
+
+let rows_a = "export type Row = Array[Int]\n\nexport fn Row::size(_ r: Row) -> Int {\n  Array::length(r)\n}\n"
+
+let rows_b = "export type Row = String\n\nexport fn width(_ r: Row) -> Int {\n  String::length(r)\n}\n"
+
+let struct_b = "struct Hidden {\n  n: Int\n}\n\nexport struct Row {\n  n: Int\n}\n\nexport fn Row::api(_ r: Row) -> Int {\n  let h = Hidden::{ n: r.n }\n  h.n\n}\n\nexport fn width(_ s: String) -> Int {\n  Row::api(Row::{ n: String::length(s) })\n}\n"
+
+/// The qualified functions of the program that `entry` makes with the two
+/// modules, or the refusal.
+fn qualified_functions(_ entry: String) -> String with Env {
+  functions_with(needle = "::", other = rows_b, entry = entry)
+}
+
+/// The functions whose name contains `needle`, of the program that `entry`
+/// makes with `rows_a` and `other`, or the refusal.
+fn functions_with(needle: String, other: String, entry: String) -> String with Env {
+  handle {
+    let names: Array[String] = []
+    let merged = build_grouped_merged_stmts([
+      ("rows", [("a.vibe", rows_a), ("b.vibe", other), ("main.vibe", entry)])
+    ], checked_error_row = false)
+    for stmt in merged {
+      let name = match stmt {
+        SLet(_, _, n, _, _) => n,
+        SFnDecl(_, n, _, _, _) => n,
+        _ => ""
+      }
+      if String::contains(name, needle = needle) {
+        Array::push(names, value = name)
+      }
+    }
+    String::join(names, sep = " ")
+  } with { Exception::Throw(msg) => msg }
+}
+
+test "a function of the entry on an imported alias" {
+  inspect(qualified_functions("import ./a.vibe { Row, Row::size }\nimport ./b.vibe { width }\n\nexport fn Row::api() -> Int {\n  Row::size([1]) + width(\"ab\")\n}\n"), content = "Row_exp_a_vibe::size Row::api")
+}
+
+test "on an alias imported under another name" {
+  inspect(qualified_functions("import ./a.vibe { Row as Line }\nimport ./b.vibe { width }\n\nexport fn Line::api() -> Int {\n  width(\"ab\")\n}\n"), content = "Row_exp_a_vibe::size Line::api")
+}
+
+test "a second function of the same name is refused by the name both write" {
+  inspect(qualified_functions("import ./a.vibe { Row }\nimport ./b.vibe { width }\n\nexport fn Row::size(_ r: Row) -> Int {\n  width(\"ab\")\n}\n"), content = "main.vibe: line 4:8: rename `Row::size` here or in a.vibe: line 3:8, or make one of them a plain function (`fn size`), which stays private to its module -- both modules define `Row::size`, and a type-qualified function is one name across the linked program even when it is not exported, so the program keeps only one of them, chosen by import order, and every caller, in either module, would silently run that one")
+}
+
+test "a function of the name on another module's struct is refused" {
+  inspect(functions_with(needle = "::", other = struct_b, entry = "import ./a.vibe { Row }\nimport ./b.vibe { width }\n\nexport fn Row::api(_ r: Row) -> Int {\n  Array::length(r) + width(\"ab\")\n}\n"), content = "main.vibe: line 4:8: rename `Row::api` here or in b.vibe: line 9:8, or make one of them a plain function (`fn api`), which stays private to its module -- both modules define `Row::api`, and a type-qualified function is one name across the linked program even when it is not exported, so the program keeps only one of them, chosen by import order, and every caller, in either module, would silently run that one")
+}
+
+test "a function written with the merged name of another module's private type" {
+  inspect(functions_with(needle = "Hidden", other = struct_b, entry = "import ./a.vibe { Row, Row::size }\nimport ./b.vibe { width }\n\nexport fn Hidden_dep_b_vibe() -> Int {\n  Row::size([1]) + width(\"ab\")\n}\n"), content = "Hidden_dep_b_vibe")
+}
+
+test "the entry writes the name that the rename would give the alias" {
+  inspect(qualified_functions("import ./a.vibe { Row }\nimport ./b.vibe { width }\n\nfn Row::api() -> Int {\n  1\n}\n\nfn Row_exp_a_vibe::api() -> Int {\n  width(\"ab\")\n}\n"), content = "Row_exp_a_vibe_::size Row::api Row_exp_a_vibe::api")
+  inspect(qualified_functions("import ./a.vibe { Row }\nimport ./b.vibe { width }\n\ntype Row_exp_a_vibe = Int\n\nfn Row::api() -> Int {\n  width(\"ab\")\n}\n"), content = "Row_exp_a_vibe_::size Row::api")
+}
+
+test "the entry gives that name to a type parameter" {
+  inspect(qualified_functions("import ./a.vibe { Row }\nimport ./b.vibe { width }\n\neffect Read[Row_exp_a_vibe] {\n  Get() -> Row\n}\n\nfn Row::api() -> Int {\n  width(\"ab\")\n}\n"), content = "Row_exp_a_vibe_::size Row::api")
+  inspect(qualified_functions("import ./a.vibe { Row }\nimport ./b.vibe { width }\n\nfn Row::api() -> Int {\n  let f = [Row_exp_a_vibe](x: Row_exp_a_vibe) -> Int { width(\"ab\") }\n  f(1)\n}\n"), content = "Row_exp_a_vibe_::size Row::api")
+}

@@ -1,0 +1,53 @@
+// Calls that need a witness, on values whose type names an imported type that
+// a type parameter in scope hides: the argument's witness is the declared
+// type's, however the call is written.
+import ./counters.vibe {
+  Count, Counter, Weigh, counter
+}
+
+import ./items.vibe {
+  Fixed, item
+}
+
+struct Cell[T] {
+  value: T
+} derive (Eq)
+
+type FixedCell = Cell[Fixed]
+
+fn cell(_ n: Int) -> FixedCell {
+  Cell::{ value: item(n) }
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn first_two[T: Eq](_ xs: Array[T]) -> Bool {
+  xs[0] == xs[1]
+}
+
+fn weights[Counter: Weigh](_ x: Counter, _ c: Count) -> Array[Int] {
+  [x.weigh(), c.weigh(), weigh(c), c |> weigh, Weigh::weigh(c)]
+}
+
+fn sames[Item: Eq](_ x: Item, _ a: FixedCell, _ b: FixedCell) -> Array[Bool] {
+  let xs = [a, b]
+  [x == x, same(a, b), first_two([a, b]), first_two(xs), same(xs[0], xs[1])]
+}
+
+fn same_calls[Item: Eq](_ x: Item, _ a: Int, _ b: Int) -> Array[Bool] {
+  let y: FixedCell = cell(b)
+  [x == x, same(cell(a), cell(b)), same(cell(a), y)]
+}
+
+test "a method called by its bare name" {
+  inspect(weights(7, counter(2)), content = "[507, 102, 102, 102, 102]")
+}
+
+test "a generic type that holds the hidden type" {
+  inspect(sames(1.5, cell(4), cell(4)), content = "[true, true, true, true, true]")
+  inspect(sames(1.5, cell(4), cell(5)), content = "[true, false, false, false, false]")
+  inspect(same_calls(1.5, 4, 4), content = "[true, true, true]")
+  inspect(same_calls(1.5, 4, 5), content = "[true, false, false]")
+}

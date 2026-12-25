@@ -5,7 +5,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  builtin_ref
+  builtin_ref, impl_target_key
 }
 
 import @vibe/core {
@@ -52,7 +52,7 @@ import ./equality_requests.vibe {
 }
 
 import ./formal_scope.vibe {
-  is_marked_formal_name, is_scalar_type_name, subst_scope_formals_ty
+  formal_in_scope, is_marked_formal_name, is_scalar_type_name, rename_type_names, subst_scope_formals_ty, unmark_formal_name
 }
 
 import ./generic_equality.vibe {
@@ -64,13 +64,16 @@ import ./name_encoding.vibe {
 }
 
 import ./state.vibe {
+  declared_type_mark_prefix,
   dtd_eq_enum_decls,
   dtd_eq_formal_witnesses,
   dtd_eq_generic_structs,
   dtd_eq_invisible_nominals,
   dtd_eq_type_owners,
   dtd_eq_witness_inline_stack,
-  scope_formal_mark_prefix
+  dtd_eq_witness_recursive,
+  dtd_eq_witness_unclosed,
+  dtd_scope_formals
 }
 
 import ./trait_bounds.vibe {
@@ -111,11 +114,14 @@ fn is_none[A](_ o: Option[A]) -> Bool {
 }
 
 /// #3287: the formal's witness dictionary, when the comparison being lowered
-/// compares this formal through it. Matches the source spelling and the
-/// re-spelled one (`subst_scope_formals_ty`), which name the same formal.
+/// compares this formal through it. `n` is a name of a type `eq_for_typed`
+/// re-spelled: a type parameter in scope is marked there, so its plain spelling
+/// is a declared type's and has no witness.
 fn eq_formal_witness_dict(_ n: String) -> Option[String] {
   let source = if is_marked_formal_name(n) {
-    String::substring(n, start = String::length(scope_formal_mark_prefix), end = String::length(n))
+    unmark_formal_name(n)
+  } else if formal_in_scope(n) {
+    ""
   } else {
     n
   }
@@ -162,6 +168,21 @@ fn eq_ty_mentions_witnessed_formal(_ t: TypeExpr) -> Bool {
   }
 }
 
+/// A component of a type `eq_for_typed` re-spelled, as it takes it: the names
+/// of the type parameters in scope are marked, so a plain name that is one of
+/// them is the declared type's, and gets that mark.
+fn eq_component_type(_ t: TypeExpr) -> TypeExpr {
+  if Array::length(dtd_scope_formals) == 0 {
+    t
+  } else {
+    rename_type_names(t = t, rename = (n) -> if formal_in_scope(n) {
+      String::concat(declared_type_mark_prefix, n)
+    } else {
+      n
+    })
+  }
+}
+
 /// #3287: the comparison of a type that mentions a formal compared through its
 /// `Eq` witness, or None for the plain lowering. A generic body is lowered
 /// once, so every position that reads such a formal has to reach the
@@ -172,7 +193,7 @@ fn eq_ty_mentions_witnessed_formal(_ t: TypeExpr) -> Bool {
 ///     separate function the dictionary parameter is not in scope of;
 ///   - a declared generic enum or struct expands inline for the same reason,
 ///     with each payload or field substituted; a type met again inside its own
-///     expansion (`List[T]`) fails closed, as its specialization does;
+///     expansion (`List[T]`) calls the comparison being generated;
 ///   - a `Map` keyed or valued by the formal fails closed: its helper cannot
 ///     reach the dictionary either.
 ///
@@ -193,7 +214,7 @@ fn eq_for_typed_witnessed(fty: TypeExpr, lhs: Expr, rhs: Expr, known_types: Arra
     } else if head == "Array" && Array::length(args) == 1 {
       Some(eq_inline_array_witnessed(elem = Array::get(args, at = 0), lhs = lhs, rhs = rhs, known_types = known_types))
     } else if head == "Map" || head == "StringMap" {
-      Some(eq_trap())
+      Some(eq_witness_unclosed())
     } else if (head == "Option" || head == "Result") && eq_builtin_enum_arm_applies(head) && !eq_builtin_head_owned_by_nonenum(head) {
       None
     } else if eq_has_explicit_equals(head) {
@@ -219,7 +240,7 @@ fn eq_inline_array_witnessed(elem: TypeExpr, lhs: Expr, rhs: Expr, known_types: 
   let elem_of = (name: String) -> Expr {
     ECall(builtin_ref("Array::get"), [EIdent(name, -1), EIdent(iv, -1)], -1, [])
   }
-  let elem_eq = eq_for_typed(fty0 = elem, lhs = elem_of(la), rhs = elem_of(lb), known_types = known_types)
+  let elem_eq = eq_for_typed(fty0 = eq_component_type(elem), lhs = elem_of(la), rhs = elem_of(lb), known_types = known_types)
   let set_false = EIf(ECall(EIdent("not", -1), [elem_eq], -1, []), EAssign(okv, EBool(false), EUnit, -1), EUnit)
   let incr = EAssign(iv, EBinOp("+", EIdent(iv, -1), EInt(1), -1), EUnit, -1)
   let cond = EBinOp("&&", EIdent(okv, -1), EBinOp("<", EIdent(iv, -1), len_of(la), -1), -1)
@@ -228,22 +249,42 @@ fn eq_inline_array_witnessed(elem: TypeExpr, lhs: Expr, rhs: Expr, known_types: 
   ELet(la, lhs, ELet(lb, rhs, body, -1), -1)
 }
 
+fn names_in_type(_ t: TypeExpr) -> Int {
+  let mut count = 0
+  let _ = rename_type_names(t = t, rename = (n) -> {
+    count = count + 1
+    n
+  })
+  count
+}
+
+/// The comparison of two values of a generic type whose arguments name a type
+/// parameter with a witness. A recursive type (`List[T]`) compares through a
+/// local recursive function. One whose arguments grow at each step (`Nest[T]`
+/// holding a `Nest[Array[T]]`) needs a new comparator for each, and fails
+/// closed.
 fn eq_inline_generic_witnessed(head: String, args: Array[TypeExpr], lhs: Expr, rhs: Expr, known_types: Array[String]) -> Expr {
-  let mut on_stack = false
-  for h in dtd_eq_witness_inline_stack {
-    if h == head {
-      on_stack = true
+  let size = names_in_type(TyApp(head, args))
+  let key = impl_target_key(TyApp(head, args))
+  let mut smaller = 0
+  for entry in dtd_eq_witness_inline_stack {
+    if entry.2 == key {
+      Array::push(dtd_eq_witness_recursive, value = entry.3)
+      return ECall(EIdent(entry.3, -1), [lhs, rhs], -1, [])
+    } else if entry.0 == head && entry.1 < size {
+      smaller = smaller + 1
     } else {
       ()
     }
   }
-  if on_stack {
-    eq_trap()
+  if smaller >= 3 {
+    eq_witness_unclosed()
   } else {
-    Array::push(dtd_eq_witness_inline_stack, value = head)
     let uid = idx_str(eq_tuple_uid_next())
     let ln = String::concat("__weq_l", uid)
     let rn = String::concat("__weq_r", uid)
+    let comparator = String::concat("__weq_f", uid)
+    Array::push(dtd_eq_witness_inline_stack, value = (head, size, key, comparator))
     let mut body = eq_trap()
     for decl in dtd_eq_generic_structs {
       let (sname, formals, fields) = decl
@@ -253,7 +294,7 @@ fn eq_inline_generic_witnessed(head: String, args: Array[TypeExpr], lhs: Expr, r
         while fi >= 0 {
           let (fname, fty) = Array::get(fields, at = fi)
           let sub = eq_expand_alias_ty(eq_subst_ty(ty = fty, params = formals, args = args))
-          conj = EBinOp("&&", eq_for_typed(fty0 = sub, lhs = EDot(EIdent(ln, -1), fname, -1, -1), rhs = EDot(EIdent(rn, -1), fname, -1, -1), known_types = known_types), conj, -1)
+          conj = EBinOp("&&", eq_for_typed(fty0 = eq_component_type(sub), lhs = EDot(EIdent(ln, -1), fname, -1, -1), rhs = EDot(EIdent(rn, -1), fname, -1, -1), known_types = known_types), conj, -1)
           fi = fi - 1
         }
         body = conj
@@ -284,7 +325,7 @@ fn eq_inline_generic_witnessed(head: String, args: Array[TypeExpr], lhs: Expr, r
             let sub = eq_expand_alias_ty(eq_subst_ty(ty = Array::get(payloads, at = bi), params = formals, args = args))
             let av = EIdent(String::concat(apre, String::concat("_", idx_str(bi))), -1)
             let bv = EIdent(String::concat(bpre, String::concat("_", idx_str(bi))), -1)
-            conj = EBinOp("&&", eq_for_typed(fty0 = sub, lhs = av, rhs = bv, known_types = known_types), conj, -1)
+            conj = EBinOp("&&", eq_for_typed(fty0 = eq_component_type(sub), lhs = av, rhs = bv, known_types = known_types), conj, -1)
             bi = bi - 1
           }
           let inner = EMatch(EIdent(rn, -1), [
@@ -300,8 +341,22 @@ fn eq_inline_generic_witnessed(head: String, args: Array[TypeExpr], lhs: Expr, r
       }
     }
     Array::truncate(dtd_eq_witness_inline_stack, length = Array::length(dtd_eq_witness_inline_stack) - 1)
-    ELet(ln, lhs, ELet(rn, rhs, body, -1), -1)
+    if str_array_contains(arr = dtd_eq_witness_recursive, val = comparator) {
+      ELetRec(comparator, EFn([], [], [(ln, None), (rn, None)], Some(TyName("Bool")), None, body), ECall(EIdent(comparator, -1), [
+        lhs,
+        rhs
+      ], -1, []))
+    } else {
+      ELet(ln, lhs, ELet(rn, rhs, body, -1), -1)
+    }
   }
+}
+
+/// A comparison under a witness that has no comparator, for a caller that can
+/// refuse it (`dtd_eq_witness_unclosed`).
+fn eq_witness_unclosed() -> Expr {
+  Array::set(dtd_eq_witness_unclosed, at = 0, value = Array::get(dtd_eq_witness_unclosed, at = 0) + 1)
+  eq_trap()
 }
 
 fn eq_for_typed_plain(fty0: TypeExpr, lhs: Expr, rhs: Expr, known_types: Array[String]) -> Expr {
@@ -429,7 +484,7 @@ fn eq_for_typed_plain(fty0: TypeExpr, lhs: Expr, rhs: Expr, known_types: Array[S
       eq_for_typed_nonstandard_enum(head = "Option", args = args, lhs = lhs, rhs = rhs)
     } else if Array::length(args) == 1 {
       let t = Array::get(args, at = 0)
-      let inner_eq = eq_for_typed(fty0 = t, lhs = EIdent("__oeq_l", -1), rhs = EIdent("__oeq_r", -1), known_types = known_types)
+      let inner_eq = eq_for_typed(fty0 = eq_component_type(t), lhs = EIdent("__oeq_l", -1), rhs = EIdent("__oeq_r", -1), known_types = known_types)
       let some_inner = EMatch(rhs, Array::slice([
         (PCtor("Some", Array::slice([PBind("__oeq_r")], start = 0, end = 1)), inner_eq),
         // review-lint: allow-fixed-synthetic-name -- existing generated comparator payload binder preserved by the module split
@@ -462,8 +517,8 @@ fn eq_for_typed_plain(fty0: TypeExpr, lhs: Expr, rhs: Expr, known_types: Array[S
     } else if Array::length(args) == 2 {
       let t = Array::get(args, at = 0)
       let e = Array::get(args, at = 1)
-      let ok_eq = eq_for_typed(fty0 = t, lhs = EIdent("__req_l", -1), rhs = EIdent("__req_r", -1), known_types = known_types)
-      let err_eq = eq_for_typed(fty0 = e, lhs = EIdent("__req_l", -1), rhs = EIdent("__req_r", -1), known_types = known_types)
+      let ok_eq = eq_for_typed(fty0 = eq_component_type(t), lhs = EIdent("__req_l", -1), rhs = EIdent("__req_r", -1), known_types = known_types)
+      let err_eq = eq_for_typed(fty0 = eq_component_type(e), lhs = EIdent("__req_l", -1), rhs = EIdent("__req_r", -1), known_types = known_types)
       let ok_inner = EMatch(rhs, Array::slice([
         (PCtor("Ok", Array::slice([PBind("__req_r")], start = 0, end = 1)), ok_eq),
         // review-lint: allow-fixed-synthetic-name -- existing generated comparator payload binder preserved by the module split
@@ -506,7 +561,7 @@ fn eq_for_typed_plain(fty0: TypeExpr, lhs: Expr, rhs: Expr, known_types: Array[S
       let mut conj = EBool(true)
       let mut j = n - 1
       while j >= 0 {
-        let cmp = eq_for_typed(fty0 = Array::get(ts, at = j), lhs = EIdent(String::concat(lpfx, idx_str(j)), -1), rhs = EIdent(String::concat(rpfx, idx_str(j)), -1), known_types = known_types)
+        let cmp = eq_for_typed(fty0 = eq_component_type(Array::get(ts, at = j)), lhs = EIdent(String::concat(lpfx, idx_str(j)), -1), rhs = EIdent(String::concat(rpfx, idx_str(j)), -1), known_types = known_types)
         conj = EBinOp("&&", cmp, conj, -1)
         j = j - 1
       }
@@ -584,7 +639,7 @@ fn eq_for_typed_nonstandard_enum(head: String, args: Array[TypeExpr], lhs: Expr,
     } else {
       fail_closed
     }
-  } else if eq_ty_has_formal(TyApp(head, args)) {
+  } else if eq_ty_has_formal(eq_component_type(TyApp(head, args))) {
     if eq_generic_enum_payloads_concrete_comparable(head) {
       ECall(EIdent(qualified_name(tname = head, method = "equals"), -1), Array::slice([
         lhs,
@@ -621,7 +676,7 @@ export fn eq_for_typed_declared_app(fty: TypeExpr, n: String, args: Array[TypeEx
     // `enum Wrap[T]`): a concrete instantiation takes its specialized
     // comparator (#2467), the rest is decided in eq_for_typed_nonstandard_enum.
     eq_for_typed_nonstandard_enum(head = n, args = args, lhs = lhs, rhs = rhs)
-  } else if generic_eq_struct_declared(n) && Array::length(args) > 0 && !eq_ty_has_formal(fty) {
+  } else if generic_eq_struct_declared(n) && Array::length(args) > 0 && !eq_ty_has_formal(eq_component_type(fty)) {
     let canonical_args = for arg in args {
       eq_expand_alias_ty(arg)
     }

@@ -1,0 +1,141 @@
+// The dictionary of a trait that extends others carries their methods too. For
+// a generic type, `equals` compares at the type's arguments, as the dictionary
+// of `Eq` does; a method comes from the impl of the trait that declares it; and
+// a method that stands at another place in the dictionary of the subtrait is
+// still the one that is called (#4299).
+struct Cell[A] {
+  v: A
+} derive (Eq)
+
+enum Pick[A] {
+  Has(A);
+  Nope
+} derive (Eq)
+
+struct Named[A] {
+  v: A;
+  id: Int
+}
+
+trait Label {
+  label(Self) -> String
+}
+
+trait Key: Eq {
+  key(Self) -> Int
+}
+
+trait Both: Label + Eq {
+  both(Self) -> Int
+}
+
+impl [A] Key for Cell[A] {
+  key(self: Cell[A]) -> Int {
+    1
+  }
+}
+
+impl [A] Key for Pick[A] {
+  key(self: Pick[A]) -> Int {
+    2
+  }
+}
+
+impl [A] Eq for Named[A] {
+  equals(a: Named[A], b: Named[A]) -> Bool {
+    a.id == b.id
+  }
+}
+
+impl [A] Key for Named[A] {
+  key(self: Named[A]) -> Int {
+    self.id
+  }
+}
+
+impl [A] Label for Cell[A] {
+  label(self: Cell[A]) -> String {
+    "cell"
+  }
+}
+
+impl [A] Both for Cell[A] {
+  both(self: Cell[A]) -> Int {
+    3
+  }
+}
+
+fn same[T: Eq](_ a: T, _ b: T) -> Bool {
+  a == b
+}
+
+fn same_key[T: Key](_ a: T, _ b: T) -> Bool {
+  a == b
+}
+
+fn same_key_called[T: Key](_ a: T, _ b: T) -> Bool {
+  T::equals(a, b)
+}
+
+fn same_key_passed[T: Key](_ a: T, _ b: T) -> Bool {
+  same(a, b)
+}
+
+fn same_payload[T: Key](_ a: Option[T], _ b: Option[T]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => T::equals(x, y),
+    _ => false
+  }
+}
+
+fn same_both[T: Both](_ a: T, _ b: T) -> Bool {
+  a == b
+}
+
+fn same_both_passed[T: Both](_ a: T, _ b: T) -> Bool {
+  same(a, b)
+}
+
+fn describe[T: Both](_ a: T) -> String {
+  "\{a.label()} \{a.both()}"
+}
+
+test "equals inherited from Eq compares a struct at its arguments" {
+  let a: Cell[Array[Int]] = Cell::{ v: [1] }
+  let b: Cell[Array[Int]] = Cell::{ v: [1] }
+  let c: Cell[Array[Int]] = Cell::{ v: [2] }
+  inspect("\{same_key(a, b)} \{same_key(a, c)}", content = "true false")
+  inspect("\{same_key_called(a, b)} \{same_key_called(a, c)}", content = "true false")
+  inspect("\{same_key_passed(a, b)} \{same_key_passed(a, c)}", content = "true false")
+  inspect("\{same_payload(Some(a), Some(b))} \{same_payload(Some(a), Some(c))}", content = "true false")
+}
+
+test "an element and an enum are compared at their arguments" {
+  let xs: Array[Cell[Array[Int]]] = [
+    Cell::{ v: [1] },
+    Cell::{ v: [1] },
+    Cell::{ v: [2] }
+  ]
+  inspect("\{same_key(xs[0], xs[1])} \{same_key(xs[0], xs[2])}", content = "true false")
+  let p: Pick[Float64] = Has(1.5)
+  let q: Pick[Float64] = Has(1.5)
+  let r: Pick[Float64] = Has(2.5)
+  inspect("\{same_key(p, q)} \{same_key(p, r)}", content = "true false")
+}
+
+test "equals written for a generic type answers for the subtrait" {
+  let a: Named[Array[Int]] = Named::{ v: [1], id: 7 }
+  let b: Named[Array[Int]] = Named::{ v: [2], id: 7 }
+  let c: Named[Array[Int]] = Named::{ v: [1], id: 8 }
+  inspect("\{same_key(a, b)} \{same_key(a, c)}", content = "true false")
+  inspect("\{same_key_called(a, b)} \{same_key_called(a, c)}", content = "true false")
+}
+
+test "a dictionary carries the methods of every parent" {
+  let a: Cell[Array[Int]] = Cell::{ v: [1] }
+  let b: Cell[Array[Int]] = Cell::{ v: [1] }
+  let c: Cell[Array[Int]] = Cell::{ v: [2] }
+  inspect("\{same_both(a, b)} \{same_both(a, c)}", content = "true false")
+  inspect("\{same_both_passed(a, b)} \{same_both_passed(a, c)}", content = "true false")
+  inspect(describe(a), content = "cell 3")
+}

@@ -338,6 +338,29 @@ if VIBE_TEST_CLI_WASM="$CLI_WASM" VIBE_TEST_BACKEND=gc \
     fixtures/type_alias_collision_import_test.vibe \
     fixtures/trait_ref_imported_alias_shadow_test.vibe \
     fixtures/type_alias_collision_importer_decls_test.vibe \
+    fixtures/type_alias_collision_values_test.vibe \
+    fixtures/type_alias_collision_companion_test.vibe \
+    fixtures/applied_element_witness_test.vibe \
+    fixtures/generic_result_witness_test.vibe \
+    fixtures/inherited_trait_witness_test.vibe \
+    fixtures/unannotated_value_witness_test.vibe \
+    fixtures/eq_pattern_bound_witness_test.vibe \
+    fixtures/formal_argument_witness_test.vibe \
+    fixtures/generic_result_in_generic_test.vibe \
+    fixtures/phantom_argument_witness_test.vibe \
+    fixtures/phantom_argument_container_test.vibe \
+    fixtures/derived_constructor_parameter_test.vibe \
+    fixtures/inherited_trait_method_slot_test.vibe \
+    fixtures/derived_show_witness_test.vibe \
+    fixtures/builtin_alias_beside_formal_test.vibe \
+    fixtures/function_alias_witness_test.vibe \
+    fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe \
+    fixtures/formal_beside_imported_type/nested_formal_beside_type_test.vibe \
+    fixtures/formal_beside_imported_type/several_names_beside_formals_test.vibe \
+    fixtures/formal_beside_imported_type/unimported_name_beside_formal_test.vibe \
+    fixtures/formal_beside_container_test.vibe \
+    fixtures/formal_beside_imported_type/constructor_argument_beside_formal_test.vibe \
+    fixtures/formal_beside_imported_type/generic_impl_beside_formal_test.vibe \
     lib/@vibe/compiler/tests/generic_formal_shadow_import_test.vibe \
     fixtures/trait_bound_through_type_alias_test.vibe \
     fixtures/trait_bound_through_imported_alias_test.vibe \

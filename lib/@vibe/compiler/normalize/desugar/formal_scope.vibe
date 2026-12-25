@@ -5,7 +5,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  type_param_name
+  type_param_arity, type_param_name
 }
 
 import @vibe/core {
@@ -15,6 +15,7 @@ import @vibe/core {
 import ./state.vibe {
   dtd_eq_type_owners,
   dtd_scope_formal_bounds,
+  dtd_scope_formal_constructors,
   dtd_scope_formal_marks,
   dtd_scope_formal_nested,
   dtd_scope_formals,
@@ -30,6 +31,7 @@ export fn scope_formals_reset() -> Unit {
   Array::truncate(dtd_scope_formals, length = 0)
   Array::truncate(dtd_scope_formal_bounds, length = 0)
   Array::truncate(dtd_scope_formal_nested, length = 0)
+  Array::truncate(dtd_scope_formal_constructors, length = 0)
   Array::truncate(dtd_scope_formal_marks, length = 0)
 }
 
@@ -76,6 +78,7 @@ export fn scope_formals_push(tparams: Array[String], bounds: Array[(String, Arra
     Array::push(dtd_scope_formals, value = type_param_name(raw))
     Array::push(dtd_scope_formal_bounds, value = scope_bound_keys_of(bounds = bounds, tp = raw))
     Array::push(dtd_scope_formal_nested, value = nested)
+    Array::push(dtd_scope_formal_constructors, value = type_param_arity(raw) > 0)
     i = i + 1
   }
 }
@@ -89,6 +92,7 @@ export fn scope_formals_pop() -> Unit {
     Array::truncate(dtd_scope_formals, length = mark)
     Array::truncate(dtd_scope_formal_bounds, length = mark)
     Array::truncate(dtd_scope_formal_nested, length = mark)
+    Array::truncate(dtd_scope_formal_constructors, length = mark)
   }
 }
 
@@ -96,8 +100,29 @@ export fn formal_in_scope(_ n: String) -> Bool {
   str_array_contains(arr = dtd_scope_formals, val = n)
 }
 
+/// Whether `n` is a type constructor of an enclosing function: the innermost type
+/// parameter of that name is a `F[_]`.
+export fn constructor_in_scope(_ n: String) -> Bool {
+  let mut i = Array::length(dtd_scope_formals) - 1
+  while i >= 0 && dtd_scope_formals[i] != n {
+    i = i - 1
+  }
+  i >= 0 && dtd_scope_formal_constructors[i]
+}
+
 export fn mark_formal_name(_ n: String) -> String {
   String::concat(scope_formal_mark_prefix, n)
+}
+
+/// The name recorded for a call's result that is the type parameter `n` of the
+/// called function. No scope declares it: `made`'s `A` is not the `A` of a
+/// caller with a type parameter of that name (#4315).
+export fn mark_called_formal_name(_ n: String) -> String {
+  mark_formal_name(String::concat("?", n))
+}
+
+export fn is_called_formal_name(_ n: String) -> Bool {
+  String::starts_with(n, prefix = mark_called_formal_name(""))
 }
 
 export fn is_marked_formal_name(_ n: String) -> Bool {
@@ -117,9 +142,9 @@ fn subst_formals_ty(ty: TypeExpr, formals: Array[String]) -> TypeExpr {
 }
 
 /// The source spelling of a formal `mark_formal_name` marked; any other name
-/// is itself.
+/// is itself, one that `mark_called_formal_name` marked included.
 export fn unmark_formal_name(_ n: String) -> String {
-  if is_marked_formal_name(n) {
+  if is_marked_formal_name(n) && !is_called_formal_name(n) {
     String::substring(n, start = String::length(scope_formal_mark_prefix), end = String::length(n))
   } else {
     n
@@ -145,6 +170,9 @@ export fn rename_type_names(t: TypeExpr, rename: (String) -> String) -> TypeExpr
 
 /// `t` with the names in `formals` marked, inside function types too.
 export fn mark_formal_names(t: TypeExpr, formals: Array[String]) -> TypeExpr {
+  if Array::length(formals) == 0 {
+    return t
+  }
   rename_type_names(t = t, rename = (n) -> {
     if formals_contain_source_name(formals = formals, n = n) {
       mark_formal_name(n)
@@ -266,6 +294,12 @@ fn collect_expr_type_param_names(e: Expr, acc: Array[String]) -> Unit {
     EFn(tparams, _, _, _, _, _) => push_names_once(acc = acc, names = tparams),
     _ => ()
   }
+  collect_inner_type_param_names(e = e, acc = acc)
+}
+
+/// `collect_expr_type_param_names` over the children of `e`: the binders inside
+/// it, its own left out.
+fn collect_inner_type_param_names(e: Expr, acc: Array[String]) -> Unit {
   let mark = expr_children_push(e)
   let end = expr_children_top()
   let mut i = mark
@@ -296,34 +330,47 @@ export fn type_param_names_reset(found: Array[String], known_types: Array[String
 }
 
 /// Every type parameter the statements bind, as its binder writes it
-/// (`type_param_key`), once each.
-export fn bound_type_param_keys(_ stmts: Array[Stmt]) -> Array[String] {
+/// (`type_param_key`), once each. The second list has those a binder inside an
+/// expression binds (a nested lambda's), which are in the first one too.
+export fn bound_type_param_keys(_ stmts: Array[Stmt]) -> (Array[String], Array[String]) {
+  let inner = empty_str_array()
   let found = empty_str_array()
   let mut i = 0
   while i < Array::length(stmts) {
     match Array::get(stmts, at = i) {
       SStruct(_, _, _, _, _, tparams) => push_names_once(acc = found, names = tparams),
       SEnum(_, _, tparams, _, _) => push_names_once(acc = found, names = tparams),
-      SLet(_, _, _, _, e) => collect_expr_type_param_names(e = e, acc = found),
-      SLetMut(_, _, e) => collect_expr_type_param_names(e = e, acc = found),
-      SLetPat(_, e) => collect_expr_type_param_names(e = e, acc = found),
-      SExpr(e) => collect_expr_type_param_names(e = e, acc = found),
-      STest(_, e) => collect_expr_type_param_names(e = e, acc = found),
-      SBench(_, e) => collect_expr_type_param_names(e = e, acc = found),
+      SLet(_, _, _, _, e) => {
+        match e {
+          EFn(tparams, _, _, _, _, _) => push_names_once(acc = found, names = tparams),
+          _ => ()
+        }
+        collect_inner_type_param_names(e = e, acc = inner)
+      },
+      SLetMut(_, _, e) => collect_expr_type_param_names(e = e, acc = inner),
+      SLetPat(_, e) => collect_expr_type_param_names(e = e, acc = inner),
+      SExpr(e) => collect_expr_type_param_names(e = e, acc = inner),
+      STest(_, e) => collect_expr_type_param_names(e = e, acc = inner),
+      SBench(_, e) => collect_expr_type_param_names(e = e, acc = inner),
       _ => ()
     }
     i = i + 1
   }
-  found
+  push_names_once(acc = found, names = inner)
+  (found, inner)
 }
 
-/// Every type parameter the program binds, by its source name. A trait method's
-/// own (`same: [X: Eq](Self, X, X) -> Bool`) is read from the trait, because the
+/// Every type parameter the program binds (`keys`), by its source name, and in
+/// `inner` those of `dtd_inner_formal_names` (`inner_keys`). A trait method's own
+/// (`same: [X: Eq](Self, X, X) -> Bool`) is read from the trait, because the
 /// impl's function receives it only later.
-export fn bound_type_param_names(stmts: Array[Stmt], keys: Array[String]) -> Array[String] {
+export fn bound_type_param_names(stmts: Array[Stmt], keys: Array[String], inner_keys: Array[String], inner: Array[String]) -> Array[String] {
   let names = empty_str_array()
   for key in keys {
     push_name_once(acc = names, name = type_param_name(key))
+  }
+  for key in inner_keys {
+    push_name_once(acc = inner, name = type_param_name(key))
   }
   for stmt in stmts {
     match stmt {
@@ -331,6 +378,7 @@ export fn bound_type_param_names(stmts: Array[Stmt], keys: Array[String]) -> Arr
         for method in method_gens {
           for key in method.1 {
             push_name_once(acc = names, name = type_param_name(key))
+            push_name_once(acc = inner, name = type_param_name(key))
           }
         }
       },

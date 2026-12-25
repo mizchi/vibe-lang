@@ -1,0 +1,77 @@
+// A type argument that a derived method reads no value of needs no witness
+// inside a builtin container either, also where a local type parameter has the
+// name of that container (`[Option]`): the recorded `Option` then carries the
+// mark of a declared type.
+struct Marker[B] {
+  n: Int
+} derive (Eq, Show)
+
+struct Box[A] {
+  v: A
+} derive (Eq, Show)
+
+type Maybe[A] = Option[A]
+
+type Rows[A] = Array[Maybe[A]]
+
+trait Show {
+  to_string(Self) -> String
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn show[T: Show](_ x: T) -> String {
+  "<\{x}>"
+}
+
+fn option_same[B](_ x: Box[Option[Marker[B]]], _ y: Box[Option[Marker[B]]]) -> Bool {
+  let inner = [Option](o: Option) -> Bool {
+    let _ = o
+    same(x, y)
+  }
+  inner(1)
+}
+
+fn maybe_same[B](_ x: Box[Maybe[Marker[B]]], _ y: Box[Maybe[Marker[B]]]) -> Bool {
+  same(x, y)
+}
+
+fn rows_same[B](_ x: Box[Rows[Marker[B]]], _ y: Box[Rows[Marker[B]]]) -> Bool {
+  let inner = [Array](a: Array) -> Bool {
+    let _ = a
+    same(x, y)
+  }
+  inner(1)
+}
+
+fn maybe_show[B](_ x: Box[Maybe[Marker[B]]]) -> String {
+  show(x)
+}
+
+fn rows_show[B](_ x: Box[Rows[Marker[B]]]) -> String {
+  show(x)
+}
+
+fn maybe_of(_ n: Int) -> Box[Maybe[Marker[String]]] {
+  Box::{ v: Some(Marker::{ n: n }) }
+}
+
+fn rows_of(_ n: Int) -> Box[Rows[Marker[String]]] {
+  Box::{ v: [None, Some(Marker::{ n: n })] }
+}
+
+test "compared" {
+  assert_eq(option_same(maybe_of(1), maybe_of(1)), true)
+  assert_eq(option_same(maybe_of(1), maybe_of(2)), false)
+  assert_eq(maybe_same(maybe_of(1), maybe_of(1)), true)
+  assert_eq(maybe_same(maybe_of(1), maybe_of(2)), false)
+  assert_eq(rows_same(rows_of(1), rows_of(1)), true)
+  assert_eq(rows_same(rows_of(1), rows_of(2)), false)
+}
+
+test "printed" {
+  assert_eq(maybe_show(maybe_of(1)), "<Box { v: Some(Marker { n: 1 }) }>")
+  assert_eq(rows_show(rows_of(2)), "<Box { v: [None, Some(Marker { n: 2 })] }>")
+}

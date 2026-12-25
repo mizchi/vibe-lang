@@ -12,6 +12,7 @@ import ./binding_shape_queries.vibe {
   array_elem_key,
   array_elem_type_of,
   called_fn_fact,
+  constructor_binding_is_unknown,
   ctor_payload_idx_key,
   ctor_payload_key,
   dtd_array_elem_of_ann_opt,
@@ -26,6 +27,10 @@ import ./binding_shape_queries.vibe {
   starts_upper
 }
 
+import ./constructor_annotations.vibe {
+  dtd_tuple_parts_of_shape
+}
+
 import ./constructor_environments.vibe {
   extend_var_types
 }
@@ -35,7 +40,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_subst_ty
+  declared_type_name, member_type_at, written_type
 }
 
 import ./equality_content_types.vibe {
@@ -47,11 +52,11 @@ import ./equality_registry.vibe {
 }
 
 import ./equality_shape_queries.vibe {
-  fn_eq_shape_key, shape_to_eq_ty
+  eq_formal_shape_of_name, eq_shape_head_param_arity, fn_eq_shape_key, shape_to_eq_ty, shape_type_args
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_row_shape
 }
 
 import ./formal_scope.vibe {
@@ -63,15 +68,15 @@ import ./shape_environment.vibe {
 }
 
 import ./state.vibe {
-  dtd_eq_generic_structs, dtd_show_generic_enums, dtd_show_generic_structs, dtd_struct_field_decls
+  dtd_eq_generic_structs, dtd_show_generic_enums, dtd_show_generic_structs, dtd_struct_field_decls, scope_formal_mark_prefix
 }
 
 import ./type_names.vibe {
-  fn_return_type
+  dtd_tuple_index_of, fn_return_type
 }
 
 import ./typed_rendering.vibe {
-  dtd_typed_item_shape_for
+  dtd_typed_item_shape_for, eq_ty_mentions_scope_formal
 }
 
 import ./utilities.vibe {
@@ -206,12 +211,12 @@ export fn infer_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_
   //
   // The annotation is in the AST even for a LOCAL let -- `ELet` has no
   // annotation field, but the parser rewrites `let x: T = v` into
-  // `((__asc: T) -> __asc)(v)` (ascribe_wrap). `ty_to_eq_shape` renders a
+  // `((__asc: T) -> __asc)(v)` (ascribe_wrap). `ty_to_row_shape` renders a
   // TypeExpr into exactly the encoding this function produces (`Array[Int]` ->
   // "[Int]", same as the literal path), so the two answers are interchangeable
   // and everything downstream is unchanged.
   //
-  // `interp_shape` is REQUIRED here, not decoration. `ty_to_eq_shape` speaks
+  // `interp_shape` is REQUIRED here, not decoration. `ty_to_row_shape` speaks
   // equality's grammar, which is a strict superset of the renderer's: it also
   // emits `{o:..}` / `{r:..}` for Option / Result. `interp_expand_shape`
   // distinguishes only tuples (leading `(`) and treats every other composite as
@@ -230,7 +235,7 @@ export fn infer_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_
   // separate change.
   match dtd_ascribed_type(e) {
     Some(ann) => {
-      let sh = interp_shape(ty_to_eq_shape(ann))
+      let sh = interp_shape(ty_to_row_shape(ann))
       if String::length(sh) > 0 {
         sh
       } else {
@@ -335,7 +340,8 @@ fn infer_shape_by_syntax(e: Expr, struct_sets: Array[(String, Array[String])], v
         let mut ti = 0
         while ti < Array::length(formals) {
           let arg_sh = if Array::length(rtargs) == Array::length(formals) {
-            ty_to_eq_shape(Array::get(rtargs, at = ti))
+            ty_to_row_shape(written_type(t = Array::get(rtargs, at = ti), formals = [
+            ]))
           } else {
             record_formal_shape(f = Array::get(formals, at = ti), dfields = dfields, rfields = rfields, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
           }
@@ -448,7 +454,7 @@ fn infer_shape_by_syntax(e: Expr, struct_sets: Array[(String, Array[String])], v
           // annotation is recorded only there, so the render reached codegen
           // unexpanded, where #2987 refuses it.
           None => match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n) {
-            Some(esh) => if (String::starts_with(esh, prefix = "{g:") || String::starts_with(esh, prefix = "(")) && String::length(interp_shape(esh)) > 0 {
+            Some(esh) => if String::length(interp_shape(esh)) > 0 && (String::starts_with(esh, prefix = "{g:") || String::starts_with(esh, prefix = "(") || !shape_lacks_arguments(esh)) {
               esh
             } else {
               match infer_arg_type_name(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
@@ -474,8 +480,8 @@ fn infer_shape_by_syntax(e: Expr, struct_sets: Array[(String, Array[String])], v
     // #3074: a `derive (Show)` generic enum constructor describes its own
     // instantiation the same way, `GA(true)` -> `{g:G,Bool}`.
     ECall(callee, cargs, _, _) => match callee {
-      EIdent(fname, _) => if (fname == "Some" || fname == "Option::Some") && Array::length(cargs) == 1 && String::length(infer_shape(e = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)) > 0 {
-        String::concat("{o:", String::concat(infer_shape(e = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), "}"))
+      EIdent(fname, _) => if (fname == "Some" || fname == "Option::Some") && Array::length(cargs) == 1 && String::length(infer_argument_shape(e = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)) > 0 {
+        String::concat("{o:", String::concat(infer_argument_shape(e = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), "}"))
       } else if String::length(show_generic_enum_ctor_shape(fname = fname, cargs = cargs, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)) > 0 {
         show_generic_enum_ctor_shape(fname = fname, cargs = cargs, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       } else match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = fname) {
@@ -578,6 +584,101 @@ export fn generic_record_inferred_args(name: String, rfields: Array[(String, Exp
   out
 }
 
+/// `infer_shape` of a value whose type an enclosing shape spells as an argument
+/// (`a` in `Some(a)` and `Cell::{ v: a }`). For `a: Row` with `type Row =
+/// Option[Bool]` that may be the name `Option` alone, which does not tell how to
+/// render the payload: the record of the value's whole type answers then.
+fn infer_argument_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
+  let sh = infer_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  if shape_lacks_arguments(sh) {
+    let whole = interp_shape(recorded_whole_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
+    if shape_lacks_arguments(whole) || String::contains(whole, needle = scope_formal_mark_prefix) {
+      sh
+    } else {
+      whole
+    }
+  } else {
+    sh
+  }
+}
+
+/// Whether `sh` leaves out a type, or the arguments of one.
+fn shape_lacks_arguments(_ sh: String) -> Bool {
+  type_lacks_arguments(shape_to_eq_ty(sh))
+}
+
+fn type_lacks_arguments(_ t: TypeExpr) -> Bool {
+  match t {
+    TyName(n) => {
+      let name = declared_type_name(n)
+      name == "?EqUnknown" || name == "Array" || name == "Map" || show_generic_known(name)
+    },
+    TyApp(head, args) => {
+      let mut found = false
+      let mut i = 0
+      while i < Array::length(args) && !found {
+        // A constructor argument (`Option` for `F[_]`) is a name alone.
+        found = eq_shape_head_param_arity(head = head, index = i) <= 0 && type_lacks_arguments(Array::get(args, at = i))
+        i = i + 1
+      }
+      found
+    },
+    TyTuple(items) => Array::any(items, f = type_lacks_arguments),
+    _ => false
+  }
+}
+
+/// The shape of a part taken out of a recorded value (`c[0].0`) that has no
+/// name of its own, or "" where the record does not spell its type, or a type
+/// parameter is in it.
+export fn recorded_part_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
+  let whole = recorded_whole_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  if String::length(whole) == 0 || shape_lacks_arguments(whole) || eq_ty_mentions_scope_formal(shape_to_eq_ty(whole)) {
+    ""
+  } else if shape_is_composite(whole) {
+    interp_shape(whole)
+  } else {
+    whole
+  }
+}
+
+/// The shape of the type recorded for a name, or for a part taken out of a
+/// recorded value, arguments included; "" for any other expression.
+fn recorded_whole_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
+  match e {
+    EIdent(n, _) => if constructor_binding_is_unknown(var_types = var_types, name = n) {
+      ""
+    } else match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = n) {
+      Some(sh) => sh,
+      // A name whose type has a type parameter in it: a part of the type may
+      // have none.
+      None => eq_formal_shape_of_name(var_types = var_types, n = n)
+    },
+    ECall(EIdent(fname, _), cargs, _, _) => if (fname == "Array::get" || fname == "__index") && Array::length(cargs) == 2 {
+      let sh = recorded_whole_shape(e = Array::get(cargs, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      if String::starts_with(sh, prefix = "[") {
+        shape_inner(sh)
+      } else {
+        ""
+      }
+    } else {
+      ""
+    },
+    EDot(obj, field, _, _) => match dtd_tuple_index_of(field) {
+      Some(at) => {
+        let parts = dtd_tuple_parts_of_shape(Some(recorded_whole_shape(e = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)))
+        if at < Array::length(parts) {
+          Array::get(parts, at = at)
+        } else {
+          ""
+        }
+      },
+      None => declared_field_shape(obj = obj, field = field, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    },
+    _ => ""
+  }
+}
+
 /// #3007: the shape of formal `f` in a generic struct literal, read from the
 /// first field declared exactly `f`, or "".
 fn record_formal_shape(f: String, dfields: Array[(String, TypeExpr)], rfields: Array[(String, Expr)], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
@@ -591,7 +692,7 @@ fn record_formal_shape(f: String, dfields: Array[(String, TypeExpr)], rfields: A
         while j < Array::length(rfields) {
           let (rn, rv) = Array::get(rfields, at = j)
           if rn == dname {
-            out = infer_shape(e = rv, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+            out = infer_argument_shape(e = rv, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
           } else {
             ()
           }
@@ -648,11 +749,18 @@ fn dtd_field_generic_shape(obj: Expr, field: String, struct_sets: Array[(String,
   if Array::length(dtd_show_generic_structs) == 0 && Array::length(dtd_show_generic_enums) == 0 {
     ""
   } else {
-    dtd_field_generic_shape_scan(obj = obj, field = field, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    let sh = declared_field_shape(obj = obj, field = field, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    if String::starts_with(sh, prefix = "{g:") && show_generic_known(generic_shape_head(sh)) {
+      sh
+    } else {
+      ""
+    }
   }
 }
 
-fn dtd_field_generic_shape_scan(obj: Expr, field: String, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
+/// The shape of the type the struct of `obj` declares for `field`, with the
+/// type arguments of `obj`, or "" where the struct or an argument is not known.
+fn declared_field_shape(obj: Expr, field: String, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
   let recv_sh = interp_shape(infer_shape(e = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
   let recv_head = if String::starts_with(recv_sh, prefix = "{g:") {
     generic_shape_head(recv_sh)
@@ -666,29 +774,18 @@ fn dtd_field_generic_shape_scan(obj: Expr, field: String, struct_sets: Array[(St
   let mut i = 0
   while i < Array::length(dtd_struct_field_decls) {
     let (sname, formals, fields) = Array::get(dtd_struct_field_decls, at = i)
-    if sname == recv_head && !formal_in_scope(sname) {
-      let targs = empty_type_exprs()
-      if String::starts_with(recv_sh, prefix = "{g:") {
-        let gparts = shape_split(String::substring(recv_sh, start = 3, end = String::length(recv_sh) - 1))
-        let mut ai = 1
-        while ai < Array::length(gparts) {
-          Array::push(targs, value = shape_to_eq_ty(Array::get(gparts, at = ai)))
-          ai = ai + 1
-        }
+    if sname == declared_type_name(recv_head) && !formal_in_scope(recv_head) {
+      let targs = if String::starts_with(recv_sh, prefix = "{g:") {
+        shape_type_args(recv_sh)
       } else {
-        ()
+        empty_type_exprs()
       }
       if Array::length(targs) == Array::length(formals) {
         let mut fi = 0
         while fi < Array::length(fields) {
           let (fname, fty) = Array::get(fields, at = fi)
           if fname == field {
-            let sh = ty_to_eq_shape(eq_subst_ty(ty = fty, params = formals, args = targs))
-            out = if String::starts_with(sh, prefix = "{g:") && show_generic_known(generic_shape_head(sh)) {
-              sh
-            } else {
-              ""
-            }
+            out = ty_to_row_shape(member_type_at(t = fty, formals = formals, args = targs))
           } else {
             ()
           }
@@ -723,7 +820,7 @@ fn show_generic_enum_ctor_shape(fname: String, cargs: Array[Expr], struct_sets: 
         while pi < Array::length(ptys) && String::length(sh) == 0 {
           match Array::get(ptys, at = pi) {
             TyName(tn) => if tn == f {
-              sh = infer_shape(e = Array::get(cargs, at = pi), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+              sh = infer_argument_shape(e = Array::get(cargs, at = pi), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
             } else {
               ()
             },
@@ -753,6 +850,6 @@ export fn infer_item_shape(e: Expr, struct_sets: Array[(String, Array[String])],
   if String::length(typed) > 0 {
     typed
   } else {
-    infer_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    infer_argument_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   }
 }

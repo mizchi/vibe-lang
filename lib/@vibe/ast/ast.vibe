@@ -595,11 +595,42 @@ fn impl_target_from_key_at(key: String, pos: Int) -> Option[(TypeExpr, Int)] {
   }
 }
 
+// The key last read in each slot, and what it stands for. A name in a key is
+// built a byte at a time, so reading one again costs more than a copy.
+let impl_read_keys: Array[String] = []
+
+let impl_read_targets: Array[TypeExpr] = []
+
+fn impl_read_slot(_ key: String) -> Int {
+  let n = String::length(key)
+  let mut hash = n
+  let mut i = n - 1
+  while i >= 0 && i > n - 24 {
+    hash = (hash * 31 + String::char_code_at(key, at = i)) % 65521
+    i = i - 1
+  }
+  hash % 256
+}
+
 export fn impl_target_from_key(_ key: String) -> Option[TypeExpr] {
+  if Array::length(impl_read_keys) == 0 {
+    let mut i = 0
+    while i < 256 {
+      Array::push(impl_read_keys, value = "")
+      Array::push(impl_read_targets, value = TyUnit)
+      i = i + 1
+    }
+  } else ()
+  let slot = impl_read_slot(key)
+  if key != "" && Array::get(impl_read_keys, at = slot) == key {
+    return Some(impl_key_copy(Array::get(impl_read_targets, at = slot)))
+  } else ()
   match impl_target_from_key_at(key = key, pos = 0) {
     Some(parsed) => {
       let (target, next) = parsed
       if next == String::length(key) {
+        Array::set(impl_read_keys, at = slot, value = key)
+        Array::set(impl_read_targets, at = slot, value = impl_key_copy(target))
         Some(target)
       } else {
         None

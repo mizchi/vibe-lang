@@ -1,0 +1,210 @@
+// The witness that prints or compares a value of a `derive` generic type reads
+// the type's arguments, and a value without an annotation tells them: by what it
+// is built from, by the other argument of the call, or by the binding it is read
+// from. A witness built for the bare `Cell` printed the address of its field, and
+// compared two equal arrays by identity.
+struct Cell[A] {
+  v: A
+} derive (Eq, Show)
+
+struct Cells[A] {
+  vs: Array[A]
+} derive (Eq, Show)
+
+enum Pick[A] {
+  Full(A);
+  Nope
+} derive (Eq, Show)
+
+enum Either[A, B] {
+  Lft(A);
+  Rgt(B)
+} derive (Eq, Show)
+
+struct Item {
+  weight: Float64
+}
+
+trait Show {
+  to_string(Self) -> String
+}
+
+trait Key: Eq {
+  key(Self) -> Int
+}
+
+impl [A] Show for Pick[A] {
+}
+
+impl [A, B] Show for Either[A, B] {
+}
+
+impl [A] Key for Cell[A] {
+  key(self: Cell[A]) -> Int {
+    1
+  }
+}
+
+impl [A] Key for Cells[A] {
+  key(self: Cells[A]) -> Int {
+    2
+  }
+}
+
+impl [A] Key for Pick[A] {
+  key(self: Pick[A]) -> Int {
+    3
+  }
+}
+
+fn show_of[T: Show](_ x: T) -> String {
+  x.to_string()
+}
+
+fn show_some[T: Show](_ o: Option[T]) -> String {
+  match o {
+    Some(x) => x.to_string(),
+    None => "none"
+  }
+}
+
+fn show_two[T: Show](_ x: T, _ y: T) -> String {
+  "\{x.to_string()} \{y.to_string()}"
+}
+
+fn show_given[T: Show](_ make: () -> T) -> String {
+  make().to_string()
+}
+
+fn same[T: Key](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn same_eq[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn keep[A](_ a: A) -> A {
+  a
+}
+
+fn half(_ n: Int) -> Float64 {
+  Int::to_float64(n) / 2.0
+}
+
+test "a constructor and a struct literal" {
+  inspect(show_of(Full(1.5)), content = "Full(1.5)")
+  inspect(show_of(Cell::{ v: [1, 2] }), content = "Cell { v: [1, 2] }")
+  inspect(show_of(Cells::{ vs: [1.5, 2.5] }), content = "Cells { vs: [1.5, 2.5] }")
+  inspect(show_of(Full(Cell::{ v: 1.5 })), content = "Full(Cell { v: 1.5 })")
+  inspect(show_some(Some(Full([1]))), content = "Full([1])")
+  inspect(show_given(() -> Full(1.5)), content = "Full(1.5)")
+}
+
+test "a value that holds none of a type argument" {
+  inspect(show_of(Lft(1.5)), content = "Lft(1.5)")
+  inspect(show_two(Lft(1.5), Rgt([1])), content = "Lft(1.5) Rgt([1])")
+  inspect(show_two(Nope, Full(1.5)), content = "Nope Full(1.5)")
+  inspect(show_two(Full(1.5), Nope), content = "Full(1.5) Nope")
+  inspect(show_of(Cells::{ vs: [None, Some(1.5)] }), content = "Cells { vs: [None, Some(1.5)] }")
+  inspect(show_some(Some(Nope)), content = "Nope")
+}
+
+test "a binding without an annotation" {
+  let full = Full(1.5)
+  let cell = Cell::{ v: [1] }
+  let mut changed = Full(1.5)
+  changed = Nope
+  let cells = [Full(1.5), Nope]
+  inspect(show_of(full), content = "Full(1.5)")
+  inspect(show_of(cell), content = "Cell { v: [1] }")
+  inspect(show_of(changed), content = "Nope")
+  inspect("\{show_of(cells[0])} \{show_of(cells[1])}", content = "Full(1.5) Nope")
+}
+
+test "a part that a branch, a block or a closure gives" {
+  let wide = Array::length([1, 2]) > 1
+  let mk = () -> 1.5
+  inspect(show_of(Full(if wide {
+    1.5
+  } else {
+    2.5
+  })), content = "Full(1.5)")
+  inspect(show_of(if wide {
+    Full(1.5)
+  } else {
+    Nope
+  }), content = "Full(1.5)")
+  inspect(show_of(Cell::{
+    v: {
+      let z = 1.5
+      z
+    }
+  }), content = "Cell { v: 1.5 }")
+  inspect(show_of(Full(mk())), content = "Full(1.5)")
+}
+
+test "a part that a pattern or a loop binds" {
+  let held = Full(1.5)
+  let of_arm = match held {
+    Full(z) => show_of(Cell::{ v: z }),
+    Nope => "none"
+  }
+  inspect(of_arm, content = "Cell { v: 1.5 }")
+  let seen: Array[String] = []
+  for z in [0.5, 1.5] {
+    Array::push(seen, value = show_of(Full(z)))
+  }
+  inspect(seen, content = "[Full(0.5), Full(1.5)]")
+}
+
+test "a part that a call or an operation gives" {
+  let item = Item::{ weight: 1.5 }
+  let xs = [1.5, 2.5]
+  inspect(show_of(Full(half(3))), content = "Full(1.5)")
+  inspect(show_of(Full(keep(1.5))), content = "Full(1.5)")
+  inspect(show_of(Full(Int::to_float64(1) + 0.5)), content = "Full(1.5)")
+  inspect(show_of(Full(item.weight)), content = "Full(1.5)")
+  inspect(show_of(Full(xs[1])), content = "Full(2.5)")
+  inspect(show_of(Cell::{ v: Array::slice(xs, start = 0, end = 1) }), content = "Cell { v: [1.5] }")
+}
+
+test "equality compares the parts by content" {
+  inspect("\{same(Full([1]), Full([1]))} \{same(Full([1]), Full([2]))}", content = "true false")
+  inspect("\{same(Full(1.5), Full(1.5))} \{same(Nope, Full(1.5))}", content = "true false")
+  let a = Cell::{ v: Array::slice([1, 2], start = 0, end = 1) }
+  let b = Cell::{ v: [1] }
+  let c = Cell::{ v: [2] }
+  inspect("\{same(a, b)} \{same(a, c)}", content = "true false")
+  let xs = Cells::{ vs: [[1], [2]] }
+  inspect("\{same(xs, Cells::{ vs: [[1], [2]] })} \{same(xs, Cells::{ vs: [[1], [3]] })}", content = "true false")
+}
+
+// #4297: the type of a field that only the called function or a branch tells.
+test "a struct literal of a call or a branch under an Eq bound" {
+  let n = Array::length([1, 2, 3])
+  let a = Cell::{ v: Int::to_float64(n) }
+  let b = Cell::{ v: Int::to_float64(3) }
+  let c = Cell::{ v: Int::to_float64(n + 1) }
+  inspect("\{same_eq(a, b)} \{same_eq(a, c)}", content = "true false")
+  let d = Cell::{ v: Bytes::from_array([1]) }
+  let e = Cell::{ v: Bytes::from_array([1]) }
+  let f = Cell::{ v: Bytes::from_array([2]) }
+  inspect("\{same_eq(d, e)} \{same_eq(d, f)}", content = "true false")
+  let g = Cell::{ v: if n > 1 { [n] } else { [0] } }
+  let h = Cell::{ v: if n > 5 { [0] } else { [n] } }
+  let i = Cell::{ v: if n > 5 { [n] } else { [0] } }
+  inspect("\{same_eq(g, h)} \{same_eq(g, i)}", content = "true false")
+}
+
+test "an assignment keeps the type of the binding" {
+  let mut z = 1.5
+  z += 1.0
+  inspect(show_of(Full(z)), content = "Full(2.5)")
+  inspect(show_of({
+    let mut w = 1.5
+    w = 0.5
+    Full(w)
+  }), content = "Full(0.5)")
+  inspect(show_of(Full(!(z > 1.0))), content = "Full(false)")
+}

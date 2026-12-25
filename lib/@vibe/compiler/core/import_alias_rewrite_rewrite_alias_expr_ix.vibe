@@ -2714,13 +2714,20 @@ export fn rename_exported_type_alias_stmts(stmts: Array[Stmt], renames: Array[(S
           None => renamed
         },
         // A companion declared on the alias (`fn Alias::tag()`) follows it,
-        // as its calls do (Codex on #3942).
+        // as its calls do (Codex on #3942). A diagnostic and the program's
+        // entry read the name it is written with.
         SLet(exported, is_rec, name, ty, body) => match alias_companion_rename(name = name, renames = renames) {
-          Some(next) => SLet(exported, is_rec, next, ty, body),
+          Some(next) => {
+            record_namespace_rename_original(original = name, mangled = next)
+            SLet(exported, is_rec, next, ty, body)
+          },
           None => renamed
         },
         SFnDecl(exported, name, body, attrs, off) => match alias_companion_rename(name = name, renames = renames) {
-          Some(next) => SFnDecl(exported, next, body, attrs, off),
+          Some(next) => {
+            record_namespace_rename_original(original = name, mangled = next)
+            SFnDecl(exported, next, body, attrs, off)
+          },
           None => renamed
         },
         // A renamed companion's positional-slot rows go with it.
@@ -2729,6 +2736,13 @@ export fn rename_exported_type_alias_stmts(stmts: Array[Stmt], renames: Array[(S
           match alias_companion_rename(name = fname, renames = renames) {
             Some(next) => (next, slots),
             None => row
+          }
+        }),
+        // `export { Alias::tag }` publishes the renamed companion.
+        SExport(items) => SExport(for item in items {
+          match alias_companion_rename(name = item, renames = renames) {
+            Some(next) => next,
+            None => item
           }
         }),
         _ => renamed

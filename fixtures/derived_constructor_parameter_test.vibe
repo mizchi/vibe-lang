@@ -1,0 +1,185 @@
+// `derive (Eq, Show)` where a type argument is a type constructor, or is made
+// by one. A field `v: F[Int]` holds an array where `F` is `Array`: its renderer
+// printed the address of it. Inside a function with a type parameter `F[_]`, a
+// derived method that reads no value of an `F[Int]` needs no witness for one;
+// one that reads it is refused (`err_{eq,show}_erased_constructor_*`).
+struct Cell[A] {
+  a: A
+} derive (Eq, Show)
+
+struct Kept[F[_]] {
+  v: F[Int]
+} derive (Eq, Show)
+
+struct Applied[F[_], A] {
+  v: F[A]
+} derive (Eq, Show)
+
+struct Outer[F[_]] {
+  k: Kept[F]
+} derive (Eq, Show)
+
+struct Row[A] {
+  k: A
+} derive (Eq, Show)
+
+enum Maybe[F[_]] {
+  Has(F[Int]);
+  Nope
+} derive (Eq, Show)
+
+struct Marker[B] {
+  n: Int
+} derive (Eq, Show)
+
+struct Pair[A, B] {
+  value: A;
+  tag: Marker[B]
+} derive (Eq, Show)
+
+struct Loose[F[_]] {
+  n: Int;
+  m: Marker[F[Int]]
+} derive (Eq, Show)
+
+enum Choice[A, B] {
+  One(A);
+  Two(A, Marker[B])
+} derive (Eq, Show)
+
+trait Show {
+  to_string(Self) -> String
+}
+
+trait Key: Eq {
+  key(Self) -> Int
+}
+
+trait Disp: Show {
+  disp(Self) -> Int
+}
+
+impl [A] Key for Row[A] {
+  key(self: Row[A]) -> Int {
+    1
+  }
+}
+
+impl [A, B] Key for Choice[A, B] {
+  key(self: Choice[A, B]) -> Int {
+    1
+  }
+}
+
+impl [A, B] Disp for Choice[A, B] {
+  disp(self: Choice[A, B]) -> Int {
+    1
+  }
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn same_key[T: Key](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn shown[T: Show](_ x: T) -> String {
+  x.to_string()
+}
+
+fn shown_disp[T: Disp](_ x: T) -> String {
+  "<\{x}>"
+}
+
+fn pair_same[F[_]](_ x: Pair[Float64, F[Int]], _ y: Pair[Float64, F[Int]]) -> Bool {
+  same(x, y)
+}
+
+fn pair_shown[F[_]](_ x: Pair[Float64, F[Int]]) -> String {
+  shown(x)
+}
+
+fn loose_same[F[_]](_ x: Loose[F], _ y: Loose[F]) -> Bool {
+  same(x, y)
+}
+
+fn loose_shown[F[_]](_ x: Loose[F]) -> String {
+  shown(x)
+}
+
+fn choice_same[F[_]](_ x: Choice[Float64, F[Int]], _ y: Choice[Float64, F[Int]]) -> Bool {
+  same_key(x, y)
+}
+
+fn choice_shown[F[_]](_ x: Choice[Float64, F[Int]]) -> String {
+  shown_disp(x)
+}
+
+test "a constructor argument is printed by what it makes" {
+  let a: Kept[Array] = Kept::{ v: [1, 2] }
+  let o: Kept[Option] = Kept::{ v: Some(1) }
+  let c: Kept[Cell] = Kept::{ v: Cell::{ a: 1 } }
+  assert_eq("\{a} \{o} \{c}", "Kept { v: [1, 2] } Kept { v: Some(1) } Kept { v: Cell { a: 1 } }")
+  assert_eq(Kept::to_string(a), "Kept { v: [1, 2] }")
+  assert_eq("\{[a]} \{(a, 1)}", "[Kept { v: [1, 2] }] (Kept { v: [1, 2] }, 1)")
+  let h: Maybe[Array] = Has([1, 2])
+  let n: Maybe[Array] = Nope
+  assert_eq("\{h} \{n}", "Has([1, 2]) Nope")
+  let w: Applied[Array, Bool] = Applied::{ v: [true] }
+  assert_eq("\{w}", "Applied { v: [true] }")
+  let d: Outer[Array] = Outer::{ k: a }
+  assert_eq("\{d}", "Outer { k: Kept { v: [1, 2] } }")
+}
+
+test "the same through a bound" {
+  let a: Kept[Array] = Kept::{ v: [1, 2] }
+  let o: Kept[Option] = Kept::{ v: Some(1) }
+  let c: Kept[Cell] = Kept::{ v: Cell::{ a: 1 } }
+  assert_eq(shown(a), "Kept { v: [1, 2] }")
+  assert_eq(shown(o), "Kept { v: Some(1) }")
+  assert_eq(shown(c), "Kept { v: Cell { a: 1 } }")
+  let w: Applied[Array, Float64] = Applied::{ v: [1.5] }
+  let x: Applied[Option, Float64] = Applied::{ v: Some(1.5) }
+  assert_eq(shown(w), "Applied { v: [1.5] }")
+  assert_eq(shown(x), "Applied { v: Some(1.5) }")
+  let d: Outer[Array] = Outer::{ k: a }
+  assert_eq(shown(d), "Outer { k: Kept { v: [1, 2] } }")
+}
+
+test "compared through a bound" {
+  let a: Kept[Cell] = Kept::{ v: Cell::{ a: 1 } }
+  let b: Kept[Cell] = Kept::{ v: Cell::{ a: 1 } }
+  let c: Kept[Cell] = Kept::{ v: Cell::{ a: 2 } }
+  assert_eq(same(a, b), true)
+  assert_eq(same(a, c), false)
+  let r: Row[Kept[Cell]] = Row::{ k: a }
+  let s: Row[Kept[Cell]] = Row::{ k: b }
+  let t: Row[Kept[Cell]] = Row::{ k: c }
+  assert_eq(same(r, s), true)
+  assert_eq(same(r, t), false)
+  assert_eq(same_key(r, s), true)
+  assert_eq(same_key(r, t), false)
+}
+
+test "a constructor parameter whose values a method does not read" {
+  let a: Pair[Float64, Array[Int]] = Pair::{ value: 1.5, tag: Marker::{ n: 2 } }
+  let b: Pair[Float64, Array[Int]] = Pair::{ value: 1.5, tag: Marker::{ n: 2 } }
+  let c: Pair[Float64, Array[Int]] = Pair::{ value: 2.5, tag: Marker::{ n: 2 } }
+  assert_eq(pair_same(a, b), true)
+  assert_eq(pair_same(a, c), false)
+  assert_eq(pair_shown(a), "Pair { value: 1.5, tag: Marker { n: 2 } }")
+  let k: Loose[Array] = Loose::{ n: 1, m: Marker::{ n: 2 } }
+  let l: Loose[Array] = Loose::{ n: 1, m: Marker::{ n: 2 } }
+  let m: Loose[Array] = Loose::{ n: 1, m: Marker::{ n: 3 } }
+  assert_eq(loose_same(k, l), true)
+  assert_eq(loose_same(k, m), false)
+  assert_eq(loose_shown(k), "Loose { n: 1, m: Marker { n: 2 } }")
+  let p: Choice[Float64, Array[Int]] = Two(1.5, Marker::{ n: 2 })
+  let q: Choice[Float64, Array[Int]] = Two(1.5, Marker::{ n: 2 })
+  let r: Choice[Float64, Array[Int]] = Two(2.5, Marker::{ n: 2 })
+  assert_eq(choice_same(p, q), true)
+  assert_eq(choice_same(p, r), false)
+  assert_eq(choice_shown(p), "<Two(1.5, Marker { n: 2 })>")
+}

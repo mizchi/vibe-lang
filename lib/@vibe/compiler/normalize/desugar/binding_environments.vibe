@@ -32,6 +32,10 @@ import ./binding_shape_queries.vibe {
   dtd_ascribed_type, shape_is_composite
 }
 
+import ./equality_aliases.vibe {
+  written_type
+}
+
 import ./equality_inference.vibe {
   infer_eq_shape
 }
@@ -41,7 +45,7 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_row_shape
 }
 
 import ./generic_equality.vibe {
@@ -69,7 +73,7 @@ import ./type_names.vibe {
 }
 
 import ./witness_targets.vibe {
-  impl_target_rows_into
+  held_type_row_into, impl_target_rows_into
 }
 
 /// #3065: a KINDED exception arm (`Exception[K]::Throw(e)`) binds `e` at the
@@ -127,7 +131,7 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
     EIdent(n, _) => eq_formal_shape_of_name(var_types = var_types, n = n),
     EDot(obj, field, _, _) => match dtd_field_projection(obj = obj, field = field, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
       FieldTyped(t) => if eq_ty_has_formal(t) {
-        ty_to_eq_shape(t)
+        ty_to_row_shape(t)
       } else {
         ""
       },
@@ -137,7 +141,7 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
     _ => match element_read_array(val) {
       Some(arr) => match array_element_type(arr = arr, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
         Some(t) => if mentions_scope_formal(t) {
-          ty_to_eq_shape(t)
+          ty_to_row_shape(t)
         } else {
           ""
         },
@@ -159,6 +163,7 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
     ()
   }
   declared_call_result_row_into(rows = rows, name = name, val = val)
+  held_type_row_into(rows = rows, name = name, value = val, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   match val {
     EIdent(source, _) => alias_rows_into(rows = rows, name = name, source = source, env = var_types, fn_returns = fn_returns),
     _ => ()
@@ -168,8 +173,9 @@ export fn let_rows(name: String, val: Expr, inferred: Option[String], struct_set
 
 /// The result type the program declares for the function `val` is: the
 /// annotation of the binding (`let mk: () -> Option[Int] = ..`), or the lambda's
-/// own (`() -> Option[Int] { .. }`). One that names a type parameter of the
-/// lambda is not a type at a call.
+/// own (`() -> Option[Int] { .. }`), read through its aliases like the
+/// annotation. One that names a type parameter of the lambda is not a type at a
+/// call.
 fn declared_call_result(_ val: Expr) -> Option[TypeExpr] {
   match dtd_ascribed_type(val) {
     Some(ann) => callable_result_type(t = ann, formals = []),
@@ -177,7 +183,7 @@ fn declared_call_result(_ val: Expr) -> Option[TypeExpr] {
       EFn(tparams, _, _, Some(ret), _, _) => if ty_mentions_name_in(t = ret, names = tparams) {
         None
       } else {
-        Some(ret)
+        Some(written_type(t = ret, formals = tparams))
       },
       _ => None
     }
@@ -250,7 +256,7 @@ fn eq_shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, st
   // Falls through to the arms below when the annotation yields no shape, so
   // this is strictly additive.
   let ann_sh = match dtd_ascribed_type(val) {
-    Some(ann) => ty_to_eq_shape(ann),
+    Some(ann) => ty_to_row_shape(written_type(t = ann, formals = [])),
     None => ""
   }
   let sh = if String::length(ann_sh) > 0 {
@@ -261,7 +267,7 @@ fn eq_shape_rows_into(rows: Array[(String, String)], name: String, val: Expr, st
         Some(rt) => if ty_mentions_name_in(t = rt, names = tparams) {
           ""
         } else {
-          ty_to_eq_shape(rt)
+          ty_to_row_shape(written_type(t = rt, formals = tparams))
         },
         None => if Array::length(tparams) > 0 {
           ""

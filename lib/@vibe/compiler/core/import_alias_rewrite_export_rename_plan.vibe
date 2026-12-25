@@ -57,21 +57,25 @@ import ./import_alias_rewrite_pat_binds_shadowing_name.vibe {
 }
 
 import ./import_alias_rewrite_reexport_edges_into.vibe {
+  AliasCompanion,
   ExportRenamePlan,
   KnownPaths,
+  alias_companions,
   collect_export_def_value_names,
   collect_reexport_edges_into,
   colliding_exported_type_alias_names,
   colliding_type_alias_renames_enabled,
   enum_alias_target_is_formal,
   exported_type_alias_names,
+  is_renamed_alias,
   known_paths_index,
   namespace_exported_def_name,
   namespace_exported_name,
   plan_rename_key,
   record_colliding_type_alias_names,
   reexport_enum_origin,
-  resolve_known_import_path_in
+  resolve_known_import_path_in,
+  unwritten_alias_name
 }
 
 import ./import_alias_rewrite_rewrite_alias_expr_ix.vibe {
@@ -1326,7 +1330,7 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
   let known = known_paths_index(paths)
   let def_names_list = array_empty()
   let mut fi = 0
-  // #3929: on the gc merge an exported alias name two files publish is
+  // #3929: in the grouped merge an exported alias name that collides is
   // renamed per provider, through the same plan as an exported value.
   let colliding_aliases = if colliding_type_alias_renames_enabled() {
     colliding_exported_type_alias_names(stmts_list)
@@ -1356,10 +1360,6 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
     collect_reexport_edges_into(path = Array::get(paths, at = ei), stmts = Array::get(stmts_list, at = ei), known_paths = paths, edge_from = edge_from, edge_pub = edge_pub, edge_tpath = edge_tpath, edge_tname = edge_tname, builtin_iterator_paths = builtin_iterator_paths)
     ei = ei + 1
   }
-  // The origins of the entry file's re-export surface are program ABI (wasm
-  // export names of a linked library / component entry) and stay bare.
-  let excluded_paths = empty_strings()
-  let excluded_names = empty_strings()
   // #2479: the three lookups below used to scan their parallel arrays per
   // edge (`file_idx_of` over `paths`, `plan_triple_lookup` over the edge
   // arrays and over the exclusions) -- 150 ms of a warm compiler-closure
@@ -1531,6 +1531,18 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
     }
     eai = eai + 1
   }
+  // `fn Alias::tag(..)` is renamed with `Alias`, in whichever file declares it.
+  let companions = if Array::length(colliding_aliases) > 0 {
+    alias_companions(paths = paths, stmts_list = stmts_list, import_paths = enum_import_paths, import_names = enum_import_names)
+  } else {
+    array_empty()
+  }
+  let companion_idx: MutMap[String, AliasCompanion] = MutMap::new_string()
+  for companion in companions {
+    MutMap::set(companion_idx, k = plan_rename_key(path = companion.path, name = companion.name), v = companion)
+  }
+  // The origins of the entry file's re-export surface are program ABI (wasm
+  // export names of a linked library / component entry) and stay bare.
   let excluded_idx: MutMap[String, Bool] = MutMap::new_string()
   let file_idx_of: (String) -> Int = (path) -> {
     match MutMap::get(path_idx, k = path) {
@@ -1552,10 +1564,13 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
           import_alias_rewrite_string_array_contains(items = Array::get(def_names_list, at = idx), target = cur_name)
         }
         if is_def {
-          Array::push(excluded_paths, value = cur_path)
-          Array::push(excluded_names, value = cur_name)
           MutMap::set(excluded_idx, k = plan_rename_key(path = cur_path, name = cur_name), v = true)
           depth = 16
+        } else if MutMap::get(companion_idx, k = plan_rename_key(path = cur_path, name = cur_name)) is Some(companion) {
+          // The function keeps its name, so the alias it is declared on does.
+          cur_path = companion.alias_path
+          cur_name = companion.alias_name
+          depth = depth + 1
         } else {
           match MutMap::get(edge_idx, k = plan_rename_key(path = cur_path, name = cur_name)) {
             Some(eidx) => {
@@ -1615,7 +1630,12 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
         if excluded {
           ()
         } else {
-          let mangled = namespace_exported_def_name(path = path, name = name)
+          let provided = namespace_exported_def_name(path = path, name = name)
+          let mangled = if import_alias_rewrite_string_array_contains(items = colliding_aliases, target = name) {
+            unwritten_alias_name(provided, stmts_list = stmts_list)
+          } else {
+            provided
+          }
           add_rename(path, name, mangled)
           let key = plan_rename_key(path = path, name = name)
           if !MutMap::has(rename_idx, k = key) {
@@ -1658,6 +1678,17 @@ export fn build_export_rename_plan(paths: Array[String], stmts_list: Array[Array
   let mut changed = true
   while changed {
     changed = false
+    for companion in companions {
+      let key = plan_rename_key(path = companion.path, name = companion.name)
+      match MutMap::get(rename_idx, k = plan_rename_key(path = companion.alias_path, name = companion.alias_name)) {
+        Some(mangled) => if companion.path != entry_path && !MutMap::has(rename_idx, k = key) && is_renamed_alias(mangled, aliases = colliding_aliases) {
+          add_rename(companion.path, companion.name, mangled + "::" + companion.operation)
+          MutMap::set(rename_idx, k = key, v = mangled + "::" + companion.operation)
+          changed = true
+        },
+        None => ()
+      }
+    }
     let mut ci = 0
     while ci < Array::length(edge_from) {
       let from = Array::get(edge_from, at = ci)
@@ -2091,113 +2122,6 @@ export fn apply_export_renames_stmts(stmts: Array[Stmt], renames: Array[(String,
         SLetPat(pat, body) => SLetPat(pat, rewrite_alias_expr_ix(expr = body, am = am)),
         _ => stmt
       }
-    }
-  }
-}
-
-/// `export let eq: (Float, Float) -> Bool = float_eq` binds a NAME to another
-/// top-level function. The backend function tables register such non-EFn lets
-/// as 0-parameter thunks, so a CALL through the alias emits N arguments
-/// against a 0-param function — invalid wasm (stack imbalance), on every
-/// backend and for any arity (found while fixing #716: @vibe/builtin/float.vibe
-/// exports its whole API this way). Rewrite every reference to a top-level
-/// function alias (chains followed, ≤16) to the final EFn def's name. The
-/// alias def itself stays: it is inert once nothing refers to it, and its
-/// export flag keeps the wasm export surface unchanged.
-export fn rewrite_top_level_fn_alias_refs(_ stmts: Array[Stmt]) -> Unit {
-  apply_top_level_fn_alias_renames(stmts = stmts, renames = collect_top_level_fn_alias_renames(stmts))
-}
-
-/// The (alias -> final EFn name) renames `rewrite_top_level_fn_alias_refs`
-/// derives, WITHOUT applying them.
-///
-/// Split out for the per-module prelude (#2647 Codex round 3). The map is a
-/// WHOLE-PROGRAM fact: the alias declaration and the call through it routinely
-/// live in different modules, and a partition holding only the call has no
-/// alias to find, so the rewrite silently does nothing -- and an unrewritten
-/// call through a non-`EFn` alias emits N arguments against the 0-parameter
-/// thunk the backend registers, which is invalid wasm on every backend. So the
-/// map is collected once on the merged program and handed to every module.
-export fn collect_top_level_fn_alias_renames(_ stmts: Array[Stmt]) -> Array[(String, String)] {
-  let fn_names = empty_strings()
-  let alias_names = empty_strings()
-  let alias_targets = empty_strings()
-  let mut i = 0
-  while i < Array::length(stmts) {
-    match Array::get(stmts, at = i) {
-      SLet(_, _, name, _, expr) => match expr {
-        EFn(_, _, _, _, _, _) => Array::push(fn_names, value = name),
-        EIdent(target, _) => {
-          Array::push(alias_names, value = name)
-          Array::push(alias_targets, value = target)
-        },
-        _ => ()
-      },
-      _ => ()
-    }
-    i = i + 1
-  }
-  if Array::length(alias_names) == 0 {
-    empty_aliases()
-  } else {
-    let renames = empty_aliases()
-    let mut ai = 0
-    while ai < Array::length(alias_names) {
-      let mut target = Array::get(alias_targets, at = ai)
-      let mut final_target = ""
-      let mut depth = 0
-      while depth < 16 {
-        if import_alias_rewrite_string_array_contains(items = fn_names, target = target) {
-          final_target = target
-          depth = 16
-        } else {
-          let mut hop = false
-          let mut aj = 0
-          while aj < Array::length(alias_names) && !hop {
-            if Array::get(alias_names, at = aj) == target {
-              target = Array::get(alias_targets, at = aj)
-              hop = true
-            } else {
-              aj = aj + 1
-            }
-          }
-          if hop {
-            depth = depth + 1
-          } else {
-            depth = 16
-          }
-        }
-      }
-      if final_target != "" && final_target != Array::get(alias_names, at = ai) {
-        Array::push(renames, value = (Array::get(alias_names, at = ai), final_target))
-      } else {
-        ()
-      }
-      ai = ai + 1
-    }
-    renames
-  }
-}
-
-/// Apply a rename map collected by `collect_top_level_fn_alias_renames`,
-/// possibly from a LARGER program than `stmts`.
-export fn apply_top_level_fn_alias_renames(stmts: Array[Stmt], renames: Array[(String, String)]) -> Unit {
-  if Array::length(renames) == 0 {
-    ()
-  } else {
-    let ram = aliasidx_build(renames)
-    let mut si = 0
-    while si < Array::length(stmts) {
-      match Array::get(stmts, at = si) {
-        SLet(exported, is_rec, name, ty, body) => Array::set(stmts, at = si, value = SLet(exported, is_rec, name, ty, rewrite_alias_expr_ix(expr = body, am = ram))),
-        SLetMut(name, ty, body) => Array::set(stmts, at = si, value = SLetMut(name, ty, rewrite_alias_expr_ix(expr = body, am = ram))),
-        STest(name, body) => Array::set(stmts, at = si, value = STest(name, rewrite_alias_expr_ix(expr = body, am = ram))),
-        SBench(name, body) => Array::set(stmts, at = si, value = SBench(name, rewrite_alias_expr_ix(expr = body, am = ram))),
-        SExpr(body) => Array::set(stmts, at = si, value = SExpr(rewrite_alias_expr_ix(expr = body, am = ram))),
-        SLetPat(pat, body) => Array::set(stmts, at = si, value = SLetPat(pat, rewrite_alias_expr_ix(expr = body, am = ram))),
-        _ => ()
-      }
-      si = si + 1
     }
   }
 }

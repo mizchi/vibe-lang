@@ -1043,9 +1043,11 @@ it went through the erased `==`, where `W(64 << 32) == W(65 << 32)` answered
 `true`), and `Wrap[String]` / `Wrap[Array[Int]]` compare by content where they
 used to trap — directly and through the untyped-empty arm alike. A program's
 own `Wrap::equals` still wins for exactly the instantiation its parameters
-name. What still fails closed: an instantiation whose argument is a formal of
-an enclosing binder (unless no payload reads it), and a non-regular recursion
-(`Nest[T]` holding `Nest[Array[T]]`), whose specializations never close.
+name. An instantiation at a type parameter (`Wrap[T]` inside `[T: Eq]`)
+compares through the `Eq` witness of `T`, a recursive one (`List[T]`) included.
+What still fails closed: a type parameter without that bound (unless no payload
+reads it), and a non-regular recursion (`Nest[T]` holding `Nest[Array[T]]`),
+whose specializations never close.
 
 A declared name is excluded when any field has **no structural comparator**,
 transitively and through type aliases — the exclusion follows fields so a

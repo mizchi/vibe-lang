@@ -21,7 +21,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  eq_expand_alias_ty, eq_ty_mentions_alias, expand_aliases_beside
+  declared_row_name, declared_type_name, eq_expand_alias_ty, written_type
 }
 
 import ./equality_registry.vibe {
@@ -41,7 +41,7 @@ import ./shape_environment.vibe {
 }
 
 import ./state.vibe {
-  dtd_eq_enum_decls, dtd_eq_generic_structs, dtd_scope_formals
+  dtd_eq_enum_decls, dtd_eq_generic_structs
 }
 
 import ./type_names.vibe {
@@ -137,8 +137,9 @@ export fn eq_shape_key(_ pname: String) -> String {
 
 /// #3287: a parameter whose annotation mentions a type FORMAL records its
 /// equality shape here rather than under `eq_shape_key`, whose other readers
-/// (rendering, tuple projection) take it as a concrete type. Read only by the
-/// witnessed `==` rung, and only while it is the name's most recent binding.
+/// (rendering, tuple projection) take it as a concrete type. Read by the
+/// witnessed `==` rung and for a part without a formal (`recorded_whole_shape`),
+/// only while it is the name's most recent binding.
 export fn eq_formal_shape_key(_ pname: String) -> String {
   String::concat(eq_formal_shape_key_prefix(), pname)
 }
@@ -188,18 +189,7 @@ export fn eq_fn_result_of_name(var_types: Array[(String, String)], n: String) ->
 /// other type. A type formal in scope, or one of `formals`, hides an alias of
 /// its spelling, so it stays as written.
 export fn callable_result_type(t: TypeExpr, formals: Array[String]) -> Option[TypeExpr] {
-  let read = if eq_ty_mentions_alias(t) {
-    let hidden = for name in dtd_scope_formals {
-      name
-    }
-    for name in formals {
-      Array::push(hidden, value = name)
-    }
-    expand_aliases_beside(t = t, formals = hidden)
-  } else {
-    t
-  }
-  match read {
+  match written_type(t = t, formals = formals) {
     TyFn(_, result, _) => Some(result),
     _ => None
   }
@@ -245,23 +235,34 @@ fn shape_is_bare_name(_ sh: String) -> Bool {
 
 /// The arity of the `index`th type parameter `head`'s generic struct or enum
 /// declaration names, or -1 when there is no such declaration or parameter.
-fn eq_shape_head_param_arity(head: String, index: Int) -> Int {
+export fn eq_shape_head_param_arity(head: String, index: Int) -> Int {
+  let name = declared_type_name(head)
   let mut out = 0 - 1
   for decl in dtd_eq_generic_structs {
-    if decl.0 == head && index < Array::length(decl.1) {
+    if decl.0 == name && index < Array::length(decl.1) {
       out = type_param_arity(Array::get(decl.1, at = index))
     } else {
       ()
     }
   }
   for edecl in dtd_eq_enum_decls {
-    if edecl.0 == head && index < Array::length(edecl.1) {
+    if edecl.0 == name && index < Array::length(edecl.1) {
       out = type_param_arity(Array::get(edecl.1, at = index))
     } else {
       ()
     }
   }
   out
+}
+
+/// Whether `arg`, the argument at `index` of the generic type `head`, is a type
+/// constructor: `Option` in `Kept[Option]` with `struct Kept[F[_]]`. Its name is
+/// all of it, where `Option` as the type of a value lacks its argument.
+export fn is_constructor_argument(head: String, index: Int, arg: TypeExpr) -> Bool {
+  match arg {
+    TyName(_) => eq_shape_head_param_arity(head = head, index = index) > 0,
+    _ => false
+  }
 }
 
 /// The type name a composite shape stands for (`[Int]` is an `Array`), or `None`
@@ -280,6 +281,8 @@ export fn shape_type_head(_ sh: String) -> Option[String] {
 /// structural match with unknown payloads — the same upgrade the bare-`==`
 /// name path applies via `opt_eq_match` — while a bare "Array"/"Tuple"/"Map"
 /// head carries nothing to dispatch on and stays unknown.
+/// The brackets of a shape stand for the builtin container, so its head is
+/// marked where a type parameter has its name.
 export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
   if String::length(sh) == 0 {
     TyName("?EqUnknown")
@@ -295,15 +298,17 @@ export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
     }
     TyTuple(ts)
   } else if String::starts_with(sh, prefix = "[") {
-    TyApp("Array", Array::slice([shape_to_eq_ty(shape_inner(sh))], start = 0, end = 1))
+    TyApp(declared_row_name("Array"), Array::slice([
+      shape_to_eq_ty(shape_inner(sh))
+    ], start = 0, end = 1))
   } else if String::starts_with(sh, prefix = "{o:") {
-    TyApp("Option", Array::slice([
+    TyApp(declared_row_name("Option"), Array::slice([
       shape_to_eq_ty(String::substring(sh, start = 3, end = String::length(sh) - 1))
     ], start = 0, end = 1))
   } else if String::starts_with(sh, prefix = "{m:") {
     let parts = shape_split(String::substring(sh, start = 3, end = String::length(sh) - 1))
     if Array::length(parts) == 2 {
-      TyApp("Map", Array::slice([
+      TyApp(declared_row_name("Map"), Array::slice([
         shape_to_eq_ty(Array::get(parts, at = 0)),
         shape_to_eq_ty(Array::get(parts, at = 1))
       ], start = 0, end = 2))
@@ -313,7 +318,7 @@ export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
   } else if String::starts_with(sh, prefix = "{r:") {
     let parts = shape_split(String::substring(sh, start = 3, end = String::length(sh) - 1))
     if Array::length(parts) == 2 {
-      TyApp("Result", Array::slice([
+      TyApp(declared_row_name("Result"), Array::slice([
         shape_to_eq_ty(Array::get(parts, at = 0)),
         shape_to_eq_ty(Array::get(parts, at = 1))
       ], start = 0, end = 2))
@@ -333,14 +338,25 @@ export fn shape_to_eq_ty(_ sh: String) -> TypeExpr {
     } else {
       TyName("?EqUnknown")
     }
-  } else if sh == "Option" {
-    TyApp("Option", Array::slice([TyName("?EqUnknown")], start = 0, end = 1))
-  } else if sh == "Result" {
-    TyApp("Result", Array::slice([TyName("?EqUnknown"), TyName("?EqUnknown")], start = 0, end = 2))
+  } else if declared_type_name(sh) == "Option" {
+    TyApp(declared_row_name("Option"), Array::slice([TyName("?EqUnknown")], start = 0, end = 1))
+  } else if declared_type_name(sh) == "Result" {
+    TyApp(declared_row_name("Result"), Array::slice([
+      TyName("?EqUnknown"),
+      TyName("?EqUnknown")
+    ], start = 0, end = 2))
   } else if sh == "Array" || sh == "Tuple" || sh == "Map" {
     TyName("?EqUnknown")
   } else {
     TyName(sh)
+  }
+}
+
+/// The type arguments in the shape `sh` of a generic type (`{g:Head,..}`).
+export fn shape_type_args(_ sh: String) -> Array[TypeExpr] {
+  match shape_to_eq_ty(sh) {
+    TyApp(_, args) => args,
+    _ => []
   }
 }
 
@@ -727,10 +743,14 @@ export fn infer_static_eq_type_binop(l: Expr, r: Expr) -> Option[TypeExpr] {
 /// #825: shapes worth dispatching through `eq_for_typed` at a bare `==` site.
 /// Only the aggregate shapes the runtime word-compare gets wrong; scalars keep
 /// the raw binop and anything unrecognized falls back to the name-based
-/// dispatch (which preserves the pre-#825 behavior).
+/// dispatch (which preserves the pre-#825 behavior). The mark of a declared type
+/// does not count: `eq_for_typed` drops it.
 export fn static_eq_dispatchable(_ t: TypeExpr) -> Bool {
   match t {
-    TyApp(n, args) => (n == "Option" && Array::length(args) == 1) || (n == "Result" && Array::length(args) == 2) || (n == "Array" && Array::length(args) == 1) || (generic_eq_struct_declared(n) && Array::length(args) > 0) || (eq_generic_enum_declared(n) && Array::length(args) > 0),
+    TyApp(head, args) => {
+      let n = declared_type_name(head)
+      (n == "Option" && Array::length(args) == 1) || (n == "Result" && Array::length(args) == 2) || (n == "Array" && Array::length(args) == 1) || (generic_eq_struct_declared(n) && Array::length(args) > 0) || (eq_generic_enum_declared(n) && Array::length(args) > 0)
+    },
     TyTuple(_) => true,
     _ => false
   }

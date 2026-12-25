@@ -325,6 +325,19 @@ export let dtd_show_inline_stack: Array[String] = array_empty()
 /// declared ones.
 export let dtd_show_inline_arr_elems: Array[TypeExpr] = array_empty()
 
+/// How many witness renderers (`derived_show_witness`) are being generated.
+/// Their arrays are rendered in place: the `__arr_to_string__` helpers were
+/// emitted before any witness is built.
+export let dtd_show_witness_depth: Array[Int] = [0]
+
+/// The type parameters that the type of the witness renderer being generated
+/// names, each with the dictionary that renders it.
+export let dtd_show_formal_witnesses: Array[(String, String)] = []
+
+/// The declared types whose `to_string` the witness renderer being generated
+/// calls. A generated renderer cannot tell whether that function exists.
+export let dtd_show_witness_calls: Array[String] = []
+
 /// #3082: refusals found while generating a derived renderer, reported by
 /// `show_refusals_report` where the pass can throw.
 export let dtd_show_refusals: Array[String] = array_empty()
@@ -408,6 +421,9 @@ export let dtd_scope_formal_bounds: Array[Array[String]] = []
 // binder that is not one.
 export let dtd_scope_formal_nested: Array[Bool] = []
 
+// Whether each entry of `dtd_scope_formals` is a type constructor (`F[_]`).
+export let dtd_scope_formal_constructors: Array[Bool] = []
+
 // #2141: a formal's spelling, re-spelled so no declared type can collide with
 // it. A generated helper's KEY, BINDER and element semantics all derive from
 // the element TypeExpr's spellings -- `Array[T]` where `T` is a formal next to
@@ -418,6 +434,14 @@ export let dtd_scope_formal_nested: Array[Bool] = []
 // follow: distinct key, bound binder (collect_ty_var_names recognizes the
 // prefix), and the raw `==` element compare a variable requires.
 export let scope_formal_mark_prefix: String = "__Vfp_"
+
+// #4284: the counterpart for a DECLARED type that an alias names, where a type
+// parameter that can hide it has the same spelling: `z: Fixed` in the body of
+// `[Item: Tag]`, with `type Fixed = Item`. Its name is recorded marked, so no
+// reader takes it for the parameter. Reading through aliases drops the mark
+// (`eq_expand_alias_ty`), as do `declared_type_name` and, for a table every body
+// reads, `declared_names_here`.
+export let declared_type_mark_prefix: String = "__Vdt_"
 
 /// The fail-closed `==` result: trap, never a guessed answer.
 /// #2475: the structural-equality refusals this run decided it cannot answer.
@@ -517,6 +541,10 @@ export let dtd_eq_generic_types: Array[String] = array_empty()
 // after the rewrite, like the recorded Array comparators.
 export let dtd_eq_generic_structs: Array[(String, Array[String], Array[(String, TypeExpr)])] = array_empty()
 
+/// The generic structs with a `mut` field, which can hold another value than
+/// the one a literal gives it.
+export let dtd_mutable_generic_structs: Array[String] = array_empty()
+
 /// #3008: the generic structs and enums that `derive (Eq)`. Their derived
 /// `equals` is generated once with the formals erased, so a `[T: Eq]` witness
 /// built from it compared a `Box[Double]` field by reference. The witness for a
@@ -546,16 +574,29 @@ export let dtd_show_generic_enums: Array[(String, Array[String], Array[(String, 
 /// projection's declared type can be read here.
 export let dtd_struct_field_decls: Array[(String, Array[String], Array[(String, TypeExpr)])] = array_empty()
 
+/// The top-level functions whose result mentions their own type parameters:
+/// (type parameters, parameters, result, whether the parameters are read
+/// through the aliases). The table of the functions holds a position in here,
+/// because a module imports many of them and calls few.
+export let dtd_generic_signatures: Array[(Array[String], Array[(String, Option[TypeExpr])], TypeExpr, Bool)] = array_empty()
+
 /// #3287: (formal spelling, witness dictionary parameter) for every formal the
 /// `==` being lowered compares through its `Eq` witness. The rewrite's
 /// witnessed rung sets it around ONE comparison and restores it after, so it
 /// is empty everywhere else and `eq_for_typed` behaves as before.
 export let dtd_eq_formal_witnesses: Array[(String, String)] = []
 
-/// #3287: generic heads being expanded inline under a witness, so a recursive
-/// type (`enum List[T] { Cons(T, List[T]); Nil }`) fails closed at its second
-/// visit instead of expanding forever.
-export let dtd_eq_witness_inline_stack: Array[String] = []
+/// #3287: the generic types being expanded inline under a witness: the head, the
+/// number of names in the type, the type's key and the name of its comparator.
+export let dtd_eq_witness_inline_stack: Array[(String, Int, String, String)] = [
+]
+
+/// The comparators on that stack that a recursive type calls again (`enum List[T]
+/// { Cons(T, List[T]); Nil }`).
+export let dtd_eq_witness_recursive: Array[String] = []
+
+/// How many comparisons under a witness could not be generated and trap.
+export let dtd_eq_witness_unclosed: Array[Int] = [0]
 
 /// Codex round 7 on #2456: every declared enum -- (name, formals, variants
 /// with their payload types) -- so a generic enum's payloads can be read
@@ -610,9 +651,17 @@ export let dtd_eq_explicit_equals_param: Array[(String, TypeExpr)] = array_empty
 export let dtd_eq_type_aliases: Array[(String, Array[String], TypeExpr)] = array_empty()
 
 // #4265: every name the program binds as a type parameter, a declared type's
-// name included (`dtd_type_param_names` leaves those out). Empty when the
-// program declares no alias: `expand_aliases_beside` is its one reader.
+// name included (`dtd_type_param_names` leaves those out).
 export let dtd_bound_formal_names: Array[String] = array_empty()
+
+// #4284: the ones a recorded name can come under after it is recorded: a nested
+// lambda's (`let z: Fixed = ..` read in the body of a later `[Item](..) -> ..`)
+// and a trait method's own, which its impl's function receives later.
+export let dtd_inner_formal_names: Array[String] = array_empty()
+
+// #4284: the declared types whose names `expand_aliases_beside` marked in this
+// program's tables. Almost always empty.
+export let dtd_marked_declared_names: Array[String] = array_empty()
 
 // Source declarations that own a type spelling. This is deliberately
 // separate from `dtd_eq_known_types`: effects do not have generated
@@ -654,8 +703,9 @@ export let dtd_eq_nonenum_builtin_heads: Array[String] = array_empty()
 /// pairs whose payloads are being walked.
 export let dtd_eq_enum_formal_visit_stack: Array[String] = array_empty()
 
-/// Recursion guard for `eq_generic_enum_instantiation_content_comparable`:
-/// the instantiations whose payloads are being walked.
+/// Recursion guard for `eq_generic_enum_instantiation_content_comparable` and
+/// `generic_eq_struct_fields_content_comparable`: the instantiations whose
+/// payloads or fields are being walked.
 export let dtd_eq_enum_inst_check_stack: Array[TypeExpr] = array_empty()
 
 /// #2388: the top-level declaration whose body is being hoisted, and the

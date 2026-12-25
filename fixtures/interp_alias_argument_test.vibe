@@ -1,0 +1,107 @@
+// An alias of an applied type, held by another value: the interpolation renders
+// the payload at the type the alias names. `Row` is known as `Option` where it
+// is an argument of `Cell`, and the `Bool` in it was printed as `1`.
+struct Item {
+  n: Int
+} derive (Show)
+
+struct Cell[T] {
+  v: T
+} derive (Show)
+
+type Items = Array[Item]
+
+type Maybe = Option[Bool]
+
+struct Facts[T] {
+  v: T;
+  items: Items;
+  seen: Maybe
+} derive (Show)
+
+enum Held[T] {
+  Full(T);
+  Empty
+} derive (Show)
+
+type Row = Option[Bool]
+
+type Names = Array[String]
+
+type Count = Cell[Int]
+
+struct Owner {
+  row: Row;
+  names: Names;
+  count: Count
+}
+
+fn own(_ row: Row, _ names: Names) -> Owner {
+  Owner::{ row: row, names: names, count: Cell::{ v: 4 } }
+}
+
+fn row(_ b: Bool) -> Row {
+  Some(b)
+}
+
+fn held(_ a: Row, _ xs: Array[Row], _ t: (Row, Int), _ o: Owner) -> String {
+  let b = a
+  let c = Full(a)
+  "\{Cell::{ v: a }} \{c} \{Full(b)} \{[a]} \{Full(xs[0])} \{Full(t.0)} \{Full(o.row)} \{Full(row(true))}"
+}
+
+fn beside_option[Option](_ x: Option, _ a: Row, _ xs: Array[Row], _ t: (Row, Int), _ o: Owner) -> String {
+  let b = a
+  let c = Full(a)
+  "\{Cell::{ v: a }} \{c} \{Full(b)} \{[a]} \{Full(xs[0])} \{Full(t.0)} \{Full(o.row)} \{Full(row(true))}"
+}
+
+fn beside_bool[Bool](_ x: Bool, _ a: Row, _ xs: Array[Row]) -> String {
+  let c = Full(a)
+  "\{Cell::{ v: a }} \{c} \{[a]} \{Full(xs[0])}"
+}
+
+fn beside_array[Array](_ x: Array, _ a: Names, _ o: Owner) -> String {
+  let c = Full(a)
+  "\{Cell::{ v: a }} \{c} \{Full(o.names)}"
+}
+
+fn beside_int[Int](_ x: Int, _ a: Count, _ t: (Count, Int)) -> String {
+  let c: Array[Count] = [a]
+  let each = (rows: Array[Count]) -> "\{rows}"
+  "\{a} \{c} \{Full(a)} \{Full(t.0)} \{each([a])}"
+}
+
+fn facts[Option, Array](_ x: Option, _ y: Array, _ a: Items) -> String {
+  let c: Facts[Items] = Facts::{ v: a, items: a, seen: Some(false) }
+  "\{c}"
+}
+
+test "an alias as the argument of a declared generic type" {
+  inspect(held(Some(true), [Some(true)], (Some(true), 1), own(Some(true), ["s"])), content = "Cell { v: Some(true) } Full(Some(true)) Full(Some(true)) [Some(true)] Full(Some(true)) Full(Some(true)) Full(Some(true)) Full(Some(true))")
+}
+
+test "beside a type parameter named like the type it applies" {
+  inspect(beside_option(1, Some(true), [Some(true)], (Some(true), 1), own(Some(true), [
+    "s"
+  ])), content = "Cell { v: Some(true) } Full(Some(true)) Full(Some(true)) [Some(true)] Full(Some(true)) Full(Some(true)) Full(Some(true)) Full(Some(true))")
+  inspect(beside_array(1, ["s"], own(None, ["t"])), content = "Cell { v: [s] } Full([s]) Full([t])")
+}
+
+test "beside a type parameter named like its argument" {
+  inspect(beside_bool(1, Some(true), [Some(false)]), content = "Cell { v: Some(true) } Full(Some(true)) [Some(true)] Full(Some(false))")
+  inspect(beside_int("x", Cell::{ v: 4 }, (Cell::{ v: 5 }, "y")), content = "Cell { v: 4 } [Cell { v: 4 }] Full(Cell { v: 4 }) Full(Cell { v: 5 }) [Cell { v: 4 }]")
+}
+
+fn part[Int](_ x: Int, _ a: Count) -> String {
+  let c: Array[(Count, Int)] = [(a, x)]
+  "\{c[0].0}"
+}
+
+test "a part of an element beside a type parameter named like its argument" {
+  inspect(part("x", Cell::{ v: 4 }), content = "Cell { v: 4 }")
+}
+
+test "a field declared with an alias" {
+  inspect(facts(1, "y", [Item::{ n: 1 }]), content = "Facts { v: [Item { n: 1 }], items: [Item { n: 1 }], seen: Some(false) }")
+}

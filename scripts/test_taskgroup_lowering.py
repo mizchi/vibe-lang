@@ -268,10 +268,10 @@ def refusal_parity(repo, env, runner, root):
     and the build reports them once for the program, as the serial build
     does: both modules' `==` refusals in program order, and no refusal of a
     32-bit `Add` row that only the importer's call consumes."""
-    cell = ("struct Cell[T] {\n  v: T\n} derive (Eq)\n\nfn same_cell[T: Eq](x: T, y: T) -> Bool {\n"
-            "  let a = Cell::{ v: x }\n  let b = Cell::{ v: y }\n  a == b\n}\n\n")
-    box = ("struct Box[T] {\n  v: T\n} derive (Eq)\n\nexport fn same_box[T: Eq](x: T, y: T) -> Bool {\n"
-           "  let a = Box::{ v: x }\n  let b = Box::{ v: y }\n  a == b\n}\n")
+    cell = ("struct Cell[A, T] {\n  first: Option[A];\n  v: T\n} derive (Eq)\n\nfn same_cell[T: Eq](x: T, y: T) -> Bool {\n"
+            "  let a = Cell::{ first: None, v: x }\n  let b = Cell::{ first: None, v: y }\n  a == b\n}\n\n")
+    box = ("struct Box[A, T] {\n  first: Option[A];\n  v: T\n} derive (Eq)\n\nexport fn same_box[T: Eq](x: T, y: T) -> Bool {\n"
+           "  let a = Box::{ first: None, v: x }\n  let b = Box::{ first: None, v: y }\n  a == b\n}\n")
     programs = {
         "eqeq": ("import ./leaf.vibe {\n  same_box\n}\n\n" + cell + "fn main() -> Int {\n"
                  "  if same_box(x = 1, y = 1) && same_cell(x = 1, y = 1) {\n    1\n  } else {\n    0\n  }\n}\n", box),

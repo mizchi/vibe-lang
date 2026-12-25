@@ -21,15 +21,29 @@ import ./constructor_environments.vibe {
 }
 
 import ./env_keys.vibe {
-  array_elem_key_prefix, constructor_mask_key_prefix, fn_alias_key_prefix, hidden_fn_mask_fact, lookup_var_type_keyed, shape_key_prefix
+  array_elem_key_prefix,
+  constructor_mask_key_prefix,
+  eq_shape_key_prefix,
+  fn_alias_key_prefix,
+  hidden_fn_mask_fact,
+  lookup_var_type_keyed,
+  shape_key_prefix
+}
+
+import ./equality_aliases.vibe {
+  declared_row_name, declared_type_name, ty_name_is_ambiguous, written_type
 }
 
 import ./equality_registry.vibe {
-  generic_shape_head, show_generic_known
+  eq_generic_enum_declared, generic_eq_struct_declared, generic_shape_head, show_generic_known
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_row_shape
+}
+
+import ./formal_scope.vibe {
+  is_marked_formal_name
 }
 
 import ./shape_environment.vibe {
@@ -74,6 +88,29 @@ export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -
   }
 }
 
+/// The type name of an element of the array `name`, an application of a
+/// declared generic type included: `Cell` for `Array[Cell[Int]]`, whose element
+/// `array_elem_type_of` leaves out because the name alone is not its type.
+export fn array_elem_head_of(var_types: Array[(String, String)], name: String) -> Option[String] {
+  match array_elem_type_of(var_types = var_types, name = name) {
+    Some(t) => Some(t),
+    None => match lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = name) {
+      Some(sh) => if String::starts_with(sh, prefix = "[{g:") {
+        let head = generic_shape_head(shape_inner(sh))
+        let recorded = declared_row_name(head)
+        if is_marked_formal_name(head) || ty_name_is_ambiguous(TyName(recorded)) {
+          None
+        } else {
+          Some(recorded)
+        }
+      } else {
+        None
+      },
+      None => None
+    }
+  }
+}
+
 /// #1199 follow-up (Codex review on the original fix): the let-bound sibling
 /// of `seed_var_types`' Array[T]-parameter element tracking. Without this,
 /// `let xs = [1, 2]; Set::from_array(xs)` left `xs`'s element type
@@ -99,6 +136,9 @@ export fn array_elem_type_of(var_types: Array[(String, String)], name: String) -
 /// The shape is precise: `__asc` is a dedicated internal name, and a real user
 /// IIFE will not have a single param literally named `__asc` whose body is
 /// exactly `EIdent("__asc", _)`.
+///
+/// The type comes back read through its aliases (`written_type`): for
+/// `type Fixed = Item`, `let z: Fixed = ..` is an `Item` to every reader.
 export fn dtd_ascribed_type(_ val: Expr) -> Option[TypeExpr] {
   match val {
     ECall(callee, _args, _, _) => match callee {
@@ -112,7 +152,11 @@ export fn dtd_ascribed_type(_ val: Expr) -> Option[TypeExpr] {
               if pname == "__asc" {
                 match body {
                   EIdent(bname, _) => if bname == "__asc" {
-                    pann
+                    match pann {
+                      Some(written) => Some(written_type(t = written, formals = [
+                      ])),
+                      None => None
+                    }
                   } else {
                     None
                   },
@@ -138,7 +182,7 @@ export fn dtd_ascribed_type(_ val: Expr) -> Option[TypeExpr] {
 /// a nested element type stays untracked rather than recorded imprecisely.
 fn dtd_array_elem_of_ann(_ ty: TypeExpr) -> Option[String] {
   match ty {
-    TyApp(head, targs) => if head == "Array" && Array::length(targs) == 1 {
+    TyApp(head, targs) => if declared_type_name(head) == "Array" && Array::length(targs) == 1 {
       match Array::get(targs, at = 0) {
         TyName(elem) => Some(elem),
         _ => None
@@ -184,25 +228,12 @@ export fn ctor_payload_key(pname: String, ctor: String) -> String {
   String::concat("__ctorpay$", String::concat(ctor, String::concat("$", pname)))
 }
 
-/// Split a `tuple_shape_key` value back into its per-element type names.
-/// Written by hand rather than via `String::split` because an EMPTY element
-/// (an uninferable one) must survive as an empty entry -- it is what keeps the
-/// entry count equal to the tuple's arity.
+/// Split a `tuple_shape_key` value back into its per-element entries, on the
+/// top-level commas only: an entry is a type name or the shape of a composite
+/// element (`{g:Cell,Int}`), and an uninferable element is an EMPTY entry,
+/// which keeps the entry count equal to the tuple's arity.
 export fn tuple_shape_parts(_ sentinel: String) -> Array[String] {
-  let out = empty_str_array()
-  let mut rest = sentinel
-  let mut go = true
-  while go {
-    let comma = String::index_of(rest, needle = ",")
-    if comma < 0 {
-      Array::push(out, value = rest)
-      go = false
-    } else {
-      Array::push(out, value = String::substring(rest, start = 0, end = comma))
-      rest = String::substring(rest, start = comma + 1, end = String::length(rest))
-    }
-  }
-  out
+  shape_split(sentinel)
 }
 
 /// #2128: a `(A, B, ..)` annotation -> the `tuple_shape_key` sentinel (the
@@ -221,6 +252,12 @@ export fn dtd_tuple_elem_names_of_ann(_ ann: Option[TypeExpr]) -> Option[String]
         while i < Array::length(elems) {
           let tn = match Array::get(elems, at = i) {
             TyName(n) => n,
+            // The equality record of the binding keeps the arguments.
+            TyApp(n, _) => if generic_eq_struct_declared(declared_type_name(n)) || eq_generic_enum_declared(declared_type_name(n)) {
+              n
+            } else {
+              ""
+            },
             _ => ""
           }
           acc = if i == 0 {
@@ -365,7 +402,7 @@ export fn shape_inner(_ sh: String) -> String {
 /// to nothing here.
 ///
 /// The result goes through `interp_shape` for the same reason `infer_shape`
-/// does: `ty_to_eq_shape` speaks equality's grammar, a strict superset of the
+/// does: `ty_to_row_shape` speaks equality's grammar, a strict superset of the
 /// renderer's, and letting an Option/Result encoding through would emit
 /// `Array::length` against a non-array.
 export fn dtd_map_callback_shape(fname: String, cargs: Array[Expr]) -> String {
@@ -373,7 +410,7 @@ export fn dtd_map_callback_shape(fname: String, cargs: Array[Expr]) -> String {
     match Array::get(cargs, at = 1) {
       EFn(_, _, _, ret, _, _) => match ret {
         Some(rt) => {
-          let elem = ty_to_eq_shape(rt)
+          let elem = ty_to_row_shape(written_type(t = rt, formals = []))
           if String::length(elem) == 0 {
             ""
           } else {
