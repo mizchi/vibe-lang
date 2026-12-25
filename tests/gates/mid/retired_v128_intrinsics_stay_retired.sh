@@ -951,6 +951,15 @@ for set_lane in rc shadow; do
 done
 rm -rf "$set_dir"
 
+# A `for` over an array that a pattern binds releases what the bind retained.
+gate_workdir for_dir "_build/_gate_for_pattern_binding"
+for for_lane in rc shadow; do
+  gate_fs_compile_on "$for_lane" fixtures/rc_for_over_pattern_binding_test.vibe "$for_dir/$for_lane.wasm" main
+  gate_require_artifact "$for_dir/$for_lane.wasm" "for over a pattern binding did not compile ($for_lane)"
+  node --experimental-wasm-exnref "$ROOT_DIR/tests/gates/mid/parse_answer_ownership.cjs" "$for_dir/$for_lane.wasm" 15
+done
+rm -rf "$for_dir"
+
 echo "[compiler-gate] 40f-b7h/40 railway statement reconstruction releases the original node (#2509)"
 gate_workdir railway_dir "_build/_gate_railway_stmt_ownership"
 for railway_lane in rc shadow; do

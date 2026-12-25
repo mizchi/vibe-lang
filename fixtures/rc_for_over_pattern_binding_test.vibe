@@ -1,0 +1,318 @@
+// A `for` reads the array that a pattern binds and leaves it to its owner. Each
+// array in `answers` has one reference left after the loop
+// (tests/gates/mid/parse_answer_ownership.cjs counts them), and the array stays
+// alive when the arm assigns to the variable that owns it.
+enum S {
+  A(Int, String);
+  B
+}
+
+struct P {
+  xs: Array[S]
+}
+
+let answers: Array[Array[S]] = []
+
+fn mk() -> Array[S] {
+  let r = [A(1, "x")]
+  Array::push(answers, value = r)
+  r
+}
+
+fn tuple_parameter(us: (String, Array[S])) -> Int {
+  let (_, xs) = us
+  let mut n = 0
+  for x in xs {
+    n = n + 1
+  }
+  n
+}
+
+fn tuple_element(us: Array[(String, Array[S])]) -> Int {
+  let (_, xs) = Array::get(us, at = 0)
+  let mut n = 0
+  for x in xs {
+    n = n + 1
+  }
+  n
+}
+
+fn tuple_projection(us: Array[(String, Array[S])]) -> Int {
+  let xs = Array::get(us, at = 0).1
+  let mut n = 0
+  for x in xs {
+    n = n + 1
+  }
+  n
+}
+
+fn array_element(us: Array[Array[S]]) -> Int {
+  let xs = Array::get(us, at = 0)
+  let mut n = 0
+  for x in xs {
+    n = n + 1
+  }
+  n
+}
+
+fn field_binding(p: P) -> Int {
+  let xs = p.xs
+  let mut n = 0
+  for x in xs {
+    n = n + 1
+  }
+  n
+}
+
+fn field(p: P) -> Int {
+  let mut n = 0
+  for x in p.xs {
+    n = n + 1
+  }
+  n
+}
+
+fn option_payload(p: Option[Array[S]]) -> Int {
+  let mut n = 0
+  match p {
+    Some(xs) => for x in xs {
+      n = n + 1
+    },
+    None => ()
+  }
+  n
+}
+
+fn tuple_in_loop(us: Array[(String, Array[S])]) -> Int {
+  let mut n = 0
+  for u in us {
+    let (_, xs) = u
+    for x in xs {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn projection_in_loop(us: Array[(String, Array[S])]) -> Int {
+  let mut n = 0
+  for u in us {
+    for x in u.1 {
+      n = n + 1
+    }
+  }
+  n
+}
+
+fn projection_in_while(us: Array[(String, Array[S])]) -> Int {
+  let mut n = 0
+  let mut i = 0
+  while i < 1 {
+    let xs = Array::get(us, at = i).1
+    for x in xs {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+fn element_in_while(us: Array[Array[S]]) -> Int {
+  let mut n = 0
+  let mut i = 0
+  while i < 1 {
+    let xs = Array::get(us, at = i)
+    for x in xs {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+fn collected_tuple(us: Array[(String, Array[S])]) -> Array[Int] {
+  let (_, xs) = Array::get(us, at = 0)
+  for x in xs {
+    1
+  }
+}
+
+fn collected_payload(o: Option[Array[S]]) -> Array[S] {
+  match o {
+    Some(xs) => for x in xs {
+      x
+    },
+    None => []
+  }
+}
+
+fn two_loops(o: Option[Array[S]]) -> Int {
+  let mut n = 0
+  match o {
+    Some(xs) => {
+      for x in xs {
+        n = n + 1
+      }
+      for x in xs {
+        n = n + 1
+      }
+    },
+    None => ()
+  }
+  n
+}
+
+fn capture(p: (String, Array[S])) -> Int {
+  let xs = p.1
+  let f = () -> {
+    let mut n = 0
+    for x in xs {
+      n = n + 1
+    }
+    n
+  }
+  f() + f()
+}
+
+fn main() -> Array[Array[S]] {
+  let _ = tuple_parameter(us = ("a", mk()))
+  let _ = tuple_element(us = [("a", mk())])
+  let _ = tuple_projection(us = [("a", mk())])
+  let _ = array_element(us = [mk()])
+  let _ = field_binding(p = P::{ xs: mk() })
+  let _ = field(p = P::{ xs: mk() })
+  let _ = option_payload(p = Some(mk()))
+  let _ = tuple_in_loop(us = [("a", mk())])
+  let _ = projection_in_loop(us = [("a", mk())])
+  let _ = projection_in_while(us = [("a", mk())])
+  let _ = element_in_while(us = [mk()])
+  let _ = collected_tuple(us = [("a", mk())])
+  let _ = collected_payload(o = Some(mk()))
+  let _ = two_loops(o = Some(mk()))
+  let _ = capture(p = ("a", mk()))
+  answers
+}
+
+fn items(k: Int) -> Array[S] {
+  [A(k, "x\{k}"), A(k + 1, "y\{k}"), B]
+}
+
+/// Reuses the memory of what is released.
+fn junk() -> Int {
+  let mut i = 0
+  let mut n = 0
+  while i < 20 {
+    let xs = [i, i, i, i]
+    n = n + Array::length(xs)
+    i = i + 1
+  }
+  n
+}
+
+fn val(_ s: S) -> Int {
+  match s {
+    A(k, t) => k + String::length(t),
+    B => 100
+  }
+}
+
+fn reassign() -> Int {
+  let mut o = Some(items(k = 1))
+  let mut n = 0
+  match o {
+    Some(xs) => for x in xs {
+      o = None
+      let _ = junk()
+      n = n + val(x)
+    },
+    None => ()
+  }
+  n
+}
+
+fn fresh() -> Int {
+  let mut n = 0
+  match Some(items(k = 1)) {
+    Some(xs) => for x in xs {
+      let _ = junk()
+      n = n + val(x)
+    },
+    None => ()
+  }
+  n
+}
+
+fn later() -> Array[S] {
+  match Some(items(k = 1)) {
+    Some(xs) => {
+      let mut n = 0
+      for x in xs {
+        n = n + val(x)
+      }
+      let _ = junk()
+      xs
+    },
+    None => []
+  }
+}
+
+fn kept() -> Array[S] {
+  match Some(items(k = 1)) {
+    Some(xs) => for x in xs {
+      x
+    },
+    None => []
+  }
+}
+
+fn returned() -> S {
+  match Some(items(k = 1)) {
+    Some(xs) => {
+      for x in xs {
+        return x
+      }
+      B
+    },
+    None => B
+  }
+}
+
+fn slot_write() -> Int {
+  let arr = [Some(items(k = 1))]
+  let mut n = 0
+  match Array::get(arr, at = 0) {
+    Some(xs) => for x in xs {
+      Array::set(arr, at = 0, value = None)
+      let _ = junk()
+      n = n + val(x)
+    },
+    None => ()
+  }
+  n
+}
+
+fn sum(xs: Array[S]) -> Int {
+  let mut n = 0
+  let mut i = 0
+  while i < Array::length(xs) {
+    n = n + val(Array::get(xs, at = i))
+    i = i + 1
+  }
+  n
+}
+
+test "each array has the answer of its loop" {
+  assert_eq(Array::length(main()), 15)
+}
+
+test "the array lives when its owner is assigned in the loop" {
+  assert_eq(reassign(), 107)
+  assert_eq(slot_write(), 107)
+}
+
+test "the array lives after the loop" {
+  assert_eq(fresh(), 107)
+  assert_eq(sum(xs = later()), 107)
+  assert_eq(sum(xs = kept()), 107)
+  assert_eq(val(returned()), 3)
+}
