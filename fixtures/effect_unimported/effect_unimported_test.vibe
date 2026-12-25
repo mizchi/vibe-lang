@@ -1,0 +1,47 @@
+// #4306: operations of effects this file does not import are performed and
+// handled at the types their declarations give them.
+import ./dep.vibe {
+  count, gen
+}
+
+import ./mid.vibe {
+  gen_twice
+}
+
+fn describe() -> String with Dice {
+  let n = gen() + perform Dice::Next(5)
+  let name = perform Dice::Name()
+  "\{name}:\{n}"
+}
+
+test "an effect of an imported row" {
+  let got = handle {
+    describe()
+  } with { Dice::Next(hi) => resume(hi * 10); Dice::Name() => resume("d10") }
+  inspect(got, "d10:70")
+}
+
+test "an effect declared two modules away" {
+  let got = handle {
+    gen_twice()
+  } with { Dice::Next(hi) => resume(hi + 1); Dice::Name() => resume("") }
+  inspect(got, "6")
+}
+
+test "a generic effect its module does not export" {
+  let got = handle {
+    count()
+  } with { Tally::Add(n) => resume(n + 1) }
+  inspect(got, "4")
+}
+
+test "a payload has the operation's type" {
+  let seen: Array[String] = []
+  let _ = handle {
+    describe()
+  } with { Dice::Next(hi) => {
+    Array::push(seen, value = "\{hi}")
+    resume(hi)
+  }; Dice::Name() => resume("") }
+  inspect(String::join(seen, sep = ","), "2,5")
+}
