@@ -33,7 +33,7 @@ import ./env_keys.vibe {
 }
 
 import ./equality_aliases.vibe {
-  written_type
+  declared_type_name, written_type
 }
 
 import ./equality_shape_queries.vibe {
@@ -154,7 +154,7 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
     match ann {
       Some(TyFn(_, fret, _)) => match fret {
         TyName(rh) => Array::push(out, value = (dtd_interp_lamret_key(pname), dtd_interp_lamret_type(rh))),
-        TyApp(rc, rargs) => if rc == "Array" && Array::length(rargs) == 1 {
+        TyApp(rc, rargs) => if declared_type_name(rc) == "Array" && Array::length(rargs) == 1 {
           match Array::get(rargs, at = 0) {
             TyName(eh) => Array::push(out, value = (dtd_interp_lamret_key(pname), dtd_interp_lamret_elem(dtd_interp_lamret_type(eh)))),
             _ => ()
@@ -239,12 +239,13 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
         } else {
           ()
         }
-        if tn == "Array" && Array::length(targs) == 1 {
+        let container = declared_type_name(tn)
+        if container == "Array" && Array::length(targs) == 1 {
           match Array::get(targs, at = 0) {
             TyName(elem) => Array::push(out, value = (array_elem_key(pname), elem)),
             _ => ()
           }
-        } else if tn == "Option" && Array::length(targs) == 1 {
+        } else if container == "Option" && Array::length(targs) == 1 {
           // #1445 cause 3: `o: Option[P]` -- the HEAD alone ("Option") is what
           // reaches `var_types`, so a `match o { Some(v) => "\{v}" }` had no
           // type for `v` at all and fell to the ADR-0058 pointer heuristic.
@@ -258,7 +259,7 @@ export fn seed_var_types(params: Array[(String, Option[TypeExpr])], tparams: Arr
           // pointer decimal while `Option[P]` rendered fine -- the `TyName`-only
           // match silently recorded nothing for the nested case.
           seed_ctor_payload(out = out, pname = pname, ctor = "Some", payload = Array::get(targs, at = 0))
-        } else if tn == "Result" && Array::length(targs) == 2 {
+        } else if container == "Result" && Array::length(targs) == 2 {
           seed_ctor_payload(out = out, pname = pname, ctor = "Ok", payload = Array::get(targs, at = 0))
           seed_ctor_payload(out = out, pname = pname, ctor = "Err", payload = Array::get(targs, at = 1))
         } else {

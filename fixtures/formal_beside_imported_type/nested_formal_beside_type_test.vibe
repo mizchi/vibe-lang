@@ -1,0 +1,117 @@
+// An imported type written by its own name, and read where a nested type
+// parameter hides that name. No file here declares a type alias.
+import ./parts.vibe {
+  Mark, part, struct Part
+}
+
+struct Cell[A] {
+  value: A
+} derive (Eq, Show)
+
+struct Pair {
+  left: Cell[(Int, Part)];
+  right: Cell[(Int, Part)]
+}
+
+fn same[T: Eq](_ x: T, _ y: T) -> Bool {
+  x == y
+}
+
+fn mark_of[T: Mark](_ x: T) -> Int {
+  T::mark(x)
+}
+
+fn keep[A](_ x: A) -> A {
+  x
+}
+
+fn cell(_ n: Int) -> Cell[(Int, Part)] {
+  Cell::{ value: (1, part(n)) }
+}
+
+fn witnessed(_ x: Cell[(Int, Part)], _ y: Cell[(Int, Part)]) -> Bool {
+  let inner = [Part: Eq](p: Part) -> Bool {
+    p == p && same(x, y)
+  }
+  inner(1.5)
+}
+
+fn compared(_ x: Cell[(Int, Part)], _ y: Cell[(Int, Part)]) -> Bool {
+  let inner = [Part: Eq](p: Part) -> Bool {
+    p == p && x == y
+  }
+  inner(1.5)
+}
+
+fn from_field(_ pair: Pair) -> Bool {
+  let x = pair.left
+  let y = pair.right
+  let inner = [Part: Eq](p: Part) -> Bool {
+    p == p && same(x, y)
+  }
+  inner(1.5)
+}
+
+fn from_call(_ a: Int, _ b: Int) -> Bool {
+  let made = (n: Int) -> Cell[(Int, Part)] {
+    cell(n)
+  }
+  let x = made(a)
+  let y = made(b)
+  let inner = [Part: Eq](p: Part) -> Bool {
+    p == p && x == y
+  }
+  inner(1.5)
+}
+
+fn unannotated(_ a: Int, _ b: Int) -> Array[Bool] {
+  let x = if a > 0 {
+    part(a)
+  } else {
+    part(b)
+  }
+  let y = keep(part(b))
+  let inner = [Part: Eq](p: Part) -> Array[Bool] {
+    [
+      p == p && x == y,
+      match (Some(x), Some(part(b))) {
+        (Some(v), Some(w)) => v == w,
+        _ => false
+      }
+    ]
+  }
+  inner(1.5)
+}
+
+fn marks(_ x: Part, _ n: Int) -> Array[Int] {
+  let kept = keep(part(n))
+  let chosen = if n > 0 {
+    part(n)
+  } else {
+    x
+  }
+  let inner = [Part: Mark](p: Part) -> Array[Int] {
+    [p.mark(), x.mark(), mark_of(x), kept.mark(), chosen.mark()]
+  }
+  inner(1.5)
+}
+
+test "a witness for a type whose name a nested type parameter hides" {
+  assert(witnessed(cell(1), cell(1)))
+  assert(!witnessed(cell(1), cell(2)))
+  assert(from_field(Pair::{ left: cell(1), right: cell(1) }))
+  assert(!from_field(Pair::{ left: cell(1), right: cell(2) }))
+}
+
+test "== at such a type" {
+  assert(compared(cell(1), cell(1)))
+  assert(!compared(cell(1), cell(2)))
+  assert(from_call(1, 1))
+  assert(!from_call(1, 2))
+  assert_eq(unannotated(1, 1), [true, true])
+  assert_eq(unannotated(1, 2), [false, false])
+}
+
+test "a method of such a type" {
+  assert_eq(marks(part(1), 2), [300, 100, 100, 100, 100])
+}

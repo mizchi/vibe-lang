@@ -33,6 +33,10 @@ import ./equality_aliases.vibe {
   declared_type_name
 }
 
+import ./equality_inference.vibe {
+  marked_value_type
+}
+
 import ./models.vibe {
   DictGen
 }
@@ -77,7 +81,7 @@ export fn dtd_forin_map_iterand(iter: Expr, riter: Expr, for_off: Int, struct_se
   let verdict = dtd_forin_verdict(iter = iter, for_off = for_off)
   let spelled = if String::length(verdict) == 0 {
     match infer_arg_type_name(arg = iter, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(t) => t,
+      Some(t) => declared_type_name(t),
       None => ""
     }
   } else {
@@ -196,14 +200,25 @@ export fn dtd_method_receiver_head(obj: Expr, method: String, off: Int, dict_bin
   let typed = dtd_typed_row_verdict_for(dtd_typed_index_offs = dtd_typed_method_offs, dtd_typed_index_verdicts = dtd_typed_method_heads, off = off)
   if typed != "" && typed != typed_index_open_verdict() && find_dict_for_method(dict_binds = dict_binds, head = typed, member = method) is Some(_) {
     // The checker's row spells a type parameter and a declared type of its name
-    // alike. The receiver's own row marks the declared type.
-    match infer_arg_type_name(arg = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(own) => if own != typed && declared_type_name(own) == typed {
-        Some(own)
+    // alike. What is recorded of the receiver marks the declared type.
+    let own = match infer_arg_type_name(arg = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(name) => name,
+      None => typed
+    }
+    if own != typed && declared_type_name(own) == typed {
+      Some(own)
+    } else match marked_value_type(e = obj, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+      Some(TyName(name)) => Some(if declared_type_name(name) == typed {
+        name
       } else {
-        Some(typed)
-      },
-      None => Some(typed)
+        typed
+      }),
+      Some(TyApp(name, _)) => Some(if declared_type_name(name) == typed {
+        name
+      } else {
+        typed
+      }),
+      _ => Some(typed)
     }
   } else if typed != "" && typed != typed_index_open_verdict() && fn_exists(fn_returns = fn_returns, fname = dtd_program_fn_name(fn_returns = fn_returns, qual = typed + "::" + method)) {
     Some(typed)
@@ -300,7 +315,7 @@ export fn map_index_rewrite(callee: Expr, args: Array[Expr], rwargs: Array[Expr]
       // would otherwise be rewritten to `Map::get`.
       let spelled = if String::length(verdict) == 0 {
         match infer_arg_type_name(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(t) => t,
+          Some(t) => declared_type_name(t),
           None => ""
         }
       } else {
@@ -432,7 +447,7 @@ export fn iterator_array_intrinsic(name: String, args: Array[Expr], gens: Array[
     // Array pay abstraction overhead solely because its receiver is not a
     // literal or a named binding.
     let is_array = match infer_constructor_arg_type_name(arg = Array::get(args, at = 0), gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(receiver) => receiver == "Array",
+      Some(receiver) => declared_type_name(receiver) == "Array",
       None => false
     }
     if !is_array {

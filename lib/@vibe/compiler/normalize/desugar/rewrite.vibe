@@ -47,7 +47,7 @@ import ./binding_environments.vibe {
 }
 
 import ./binding_shape_inference.vibe {
-  infer_shape, recorded_part_shape, shape_rows_of_binding_into
+  infer_shape, shape_rows_of_binding_into
 }
 
 import ./binding_shape_queries.vibe {
@@ -83,7 +83,7 @@ import ./empty_array_inference.vibe {
 }
 
 import ./equality_aliases.vibe {
-  declared_type_name, eq_expand_alias_ty, member_type_at
+  declared_type_name, eq_expand_alias_ty, marked_type_name, member_type_at
 }
 
 import ./equality_content_types.vibe {
@@ -91,7 +91,7 @@ import ./equality_content_types.vibe {
 }
 
 import ./equality_inference.vibe {
-  eq_marked_operand_type, eq_var_shape_dispatch
+  eq_marked_operand_type, eq_var_shape_dispatch, recorded_render_shape
 }
 
 import ./equality_registry.vibe {
@@ -303,7 +303,8 @@ import ./typed_rendering.vibe {
   dtd_typed_render_row_is_unrenderable,
   dtd_typed_render_row_names_formal,
   dtd_typed_render_shape_for,
-  dtd_unnamed_head_row
+  dtd_unnamed_head_row,
+  eq_ty_mentions_scope_formal
 }
 
 import ./typed_row_queries.vibe {
@@ -729,7 +730,7 @@ fn interp_expand_by_head(arg: Expr, head: String, derived_only: Bool, gens: Arra
 /// this pass has no shape to work from and the `__to_string` call must stand.
 fn interp_expand(arg: Expr, derived_only: Bool, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[Expr] with Exception {
   let erased_throw_head = if derived_only {
-    dtd_erased_top_formal_head(arg = arg, dict_binds = dict_binds, traits = traits, struct_sets = struct_sets, var_types = render_classify_var_types(var_types = var_types, arg = arg), fn_returns = fn_returns)
+    dtd_erased_top_formal_head(arg = arg, dict_binds = dict_binds, traits = traits, struct_sets = struct_sets, var_types = render_classify_var_types(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns)
   } else {
     ""
   }
@@ -773,7 +774,7 @@ fn derived_generic_show_call(callee: Expr, args: Array[Expr], off: Int, struct_s
       let head = String::substring(n, start = 0, end = String::length(n) - 11)
       if show_generic_known(head) && has_derived_renderer(head) {
         let arg = Array::get(args, at = 0)
-        let syn_sh = interp_shape(infer_shape(e = arg, struct_sets = struct_sets, var_types = render_classify_var_types(var_types = var_types, arg = arg), fn_returns = fn_returns))
+        let syn_sh = interp_shape(infer_shape(e = arg, struct_sets = struct_sets, var_types = render_classify_var_types(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns))
         let sh = if String::starts_with(syn_sh, prefix = "{g:") {
           syn_sh
         } else {
@@ -781,7 +782,7 @@ fn derived_generic_show_call(callee: Expr, args: Array[Expr], off: Int, struct_s
         }
         if String::starts_with(sh, prefix = "{g:") && generic_shape_head(sh) == head {
           true
-        } else if !in_derived_renderer() && infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = render_classify_var_types(var_types = var_types, arg = arg), fn_returns = fn_returns) == Some(head) {
+        } else if !in_derived_renderer() && infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = render_classify_var_types(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns) == Some(head) {
           // An `H` whose type arguments are not known here (a generic
           // function's parameter): the derived renderer would print a field
           // through the erased formal, so refuse, as `"\{x}"` does (#3082).
@@ -829,7 +830,7 @@ fn derived_generic_show_unknown_msg(head: String, off: Int) -> String {
   }
 }
 
-fn render_classify_var_types(var_types: Array[(String, String)], arg: Expr) -> Array[(String, String)] {
+fn render_classify_var_types(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)] {
   match arg {
     EIdent(n, off) => if off >= 0 && render_masked(var_types = var_types, name = n) {
       match dtd_typed_render_row_arg(arg) {
@@ -855,7 +856,9 @@ fn render_classify_var_types(var_types: Array[(String, String)], arg: Expr) -> A
       // renderer to seed.
       match dtd_typed_render_row_arg(arg) {
         Some(TyUnit) => seed_var_types(params = [(n, Some(TyName("Unit")))], tparams = dtd_scope_formals, base = var_types),
-        Some(ty) => if fresh_render_row_needs_seeding(ty) {
+        // A row with a type parameter's name in it does not say that the name is
+        // the parameter: what is recorded of `n` tells.
+        Some(ty) => if fresh_render_row_needs_seeding(ty) && !(eq_ty_mentions_scope_formal(ty) && recorded_render_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) != "") {
           seed_var_types(params = [(n, Some(ty))], tparams = dtd_scope_formals, base = var_types)
         } else {
           var_types
@@ -941,7 +944,7 @@ fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], tr
   refuse_unrenderable_render_row(var_types = var_types, arg = arg)
   // #3434: a masked name is read as the binding in scope, not through the
   // stale entries of an outer one it shadows (`render_classify_var_types`).
-  let var_types = render_classify_var_types(var_types = var_types, arg = arg)
+  let var_types = render_classify_var_types(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   dtd_check_top_interp(arg = arg, dict_binds = dict_binds, traits = traits, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   let head = match infer_arg_type_name(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(h) => h,
@@ -960,6 +963,8 @@ fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], tr
   // An index `xs[0]` has a row under its `[` (`typed_render_row_offset`).
   let typed_sh = if typed_render_row_offset(arg) < 0 {
     interp_shape(dtd_offsetless_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
+  } else if (declared_type_name(head) == "Array" || dtd_interp_expands_itself(sh = syn_sh, head = head)) && dtd_typed_render_row_names_formal(arg) {
+    interp_shape(recorded_render_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns))
   } else if dtd_interp_expands_itself(sh = syn_sh, head = head) {
     dtd_typed_render_shape_for(arg)
   } else if String::length(head) == 0 || dtd_head_is_leaked_formal(head) {
@@ -970,7 +975,7 @@ fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], tr
     // callee's own formal (`pass(Some(true))` answers `T`); the gc lane
     // printed its address.
     dtd_unnamed_head_row(arg = arg, head = head)
-  } else if head == "Array" {
+  } else if declared_type_name(head) == "Array" {
     // #3032: an `Array` this pass can name but not shape -- a field declared
     // `Array[String]` (`bx.tags`) has a head and no element. The checker's
     // row spells the element; with no row it stays unshaped and is refused
@@ -989,7 +994,7 @@ fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], tr
   // is `Item`, which is also the type parameter; the record of `c` tells them
   // apart.
   let part_sh = if String::length(sh) == 0 && String::length(head) == 0 && dtd_typed_render_row_names_formal(arg) {
-    recorded_part_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+    recorded_render_shape(e = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
   } else {
     ""
   }
@@ -1008,7 +1013,7 @@ fn interp_expand_checked(arg: Expr, derived_only: Bool, gens: Array[DictGen], tr
       Some(dict_pname) => Some(ECall(EDot(EIdent(dict_pname, -1), "to_string", -1, -1), [
         arg
       ], -1, [])),
-      None => interp_expand_local(arg = arg, head = head, derived_only = derived_only, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
+      None => interp_expand_local(arg = arg, head = declared_type_name(head), derived_only = derived_only, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
     }
   }
 }
@@ -1138,7 +1143,7 @@ fn assert_eq_concat(a: Expr, b: Expr) -> Expr {
 /// (`derived_only`) so a missing Show becomes `<unprintable>` instead of a
 /// pointer decimal or a compile error.
 fn assert_eq_render(arg: Expr, gens: Array[DictGen], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], struct_sets: Array[(String, Array[String])], dict_binds: Array[(String, String, String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr with Exception {
-  let target = interp_show_target(arg = arg, derived_only = true, struct_sets = struct_sets, var_types = render_classify_var_types(var_types = var_types, arg = arg), fn_returns = fn_returns)
+  let target = interp_show_target(arg = arg, derived_only = true, struct_sets = struct_sets, var_types = render_classify_var_types(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns), fn_returns = fn_returns)
   if target != "" {
     ECall(EIdent(target, -1), Array::slice([arg], start = 0, end = 1), -1, [])
   } else {
@@ -1360,7 +1365,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // can see renders field by field (`interp_expand_shape`'s `{g:` arm);
         // its one derived `to_string` erases the formals.
         // #3434: the type queries below read a masked name as unknown.
-        let cvt = render_classify_var_types(var_types = var_types, arg = Array::get(args, at = 0))
+        let cvt = render_classify_var_types(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
         match generic_value_render_type(arg = Array::get(args, at = 0), off = off, struct_sets = struct_sets, var_types = cvt, fn_returns = fn_returns) {
           Some(t) => {
             let v = show_tmp_name()
@@ -2288,9 +2293,12 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
                     }
                   },
                   None => {
-                    let ty = match infer_arg_type_name(arg = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+                    let ty = match marked_type_name(sty) {
                       Some(t) => Some(t),
-                      None => infer_arg_type_name(arg = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+                      None => match infer_arg_type_name(arg = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+                        Some(t) => Some(t),
+                        None => infer_arg_type_name(arg = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+                      }
                     }
                     match ty {
                       Some(t) => match dtd_eq_witness_dict(dict_binds = dict_binds, traits = traits, t = t) {

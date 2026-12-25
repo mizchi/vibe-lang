@@ -402,10 +402,13 @@ a `let z: Fixed` that recorded `Fixed` was printed as its address. A
 type formal hides an alias of its spelling in the body and the parameters of
 its binder, and a declared
 result or field of the top level is the alias, also when such a body reads it.
-Where a type parameter that can hide the declared type an alias names has its
-spelling, the recorded name is marked as the declared type's
-(`declared_type_mark_prefix`): for an imported `type Fixed = Item`, `Item` would
-be read as the type parameter inside `fn go[Item: Tag]`. Those are the
+Where a type parameter that can hide a declared type has its spelling, the
+recorded name is marked as the declared type's (`declared_type_mark_prefix`),
+whether it is written or named by an alias: `Item`, or an imported `type Fixed =
+Item`, would be read as the type parameter inside `fn go[Item: Tag]`. Each name
+of a type is marked on its own (`Cell[(Int, Fixed)]` beside `[Item]` and
+`[Cell]`), and a value without an annotation is read by its parts
+(`marked_value_type`). Those are the
 parameters in scope and the ones a nested lambda binds. A table every body reads
 (a function's declared result, a field's type) is marked beside any parameter in
 the program, and a read outside the binder drops the mark (`declared_names_here`,
@@ -423,7 +426,8 @@ Row = Option[Bool]` is an `Option` by name, which would print its payload as `1`
 A field or a payload of an applied type is read at the arguments of the value
 (`member_type_at`). A part with no name of its own (`c[0].0`) is read from the
 record of `c` (`recorded_part_shape`): the checker's row does not tell a declared
-type from a type parameter of its name. Neither prefix can be written in a program: a type
+type from a type parameter of its name. An interpolation whose row has such a
+name in it takes what is recorded of the value (`recorded_render_shape`). Neither prefix can be written in a program: a type
 declaration or a type parameter spelled with `__Vfp_` or `__Vdt_` is refused.
 An element or payload of an applied type
 (`Array[Cell[Int]]`) is known by that type's name too (`array_elem_head_of`).
@@ -509,6 +513,10 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/alias_reads_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/nested_formal_beside_type_test.vibe`,
+`fixtures/formal_beside_imported_type/several_names_beside_formals_test.vibe`,
+`fixtures/formal_beside_imported_type/unimported_name_beside_formal_test.vibe`,
+`fixtures/formal_beside_container_test.vibe`,
 `fixtures/formal_beside_imported_type/constructor_argument_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/generic_impl_beside_formal_test.vibe`,
 `fixtures/async_for_alias_beside_formal_test.vibe`,

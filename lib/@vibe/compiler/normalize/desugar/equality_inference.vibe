@@ -5,11 +5,11 @@ import @vibe/compiler/core {
 }
 
 import ./binding_shape_inference.vibe {
-  infer_shape
+  infer_shape, recorded_part_shape
 }
 
 import ./binding_shape_queries.vibe {
-  called_fn_fact, shape_is_composite
+  called_fn_fact, interp_shape, shape_is_composite
 }
 
 import ./env_keys.vibe {
@@ -25,7 +25,11 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./equality_type_shapes.vibe {
-  ty_to_eq_shape
+  ty_to_eq_shape, ty_to_row_shape
+}
+
+import ./formal_positions.vibe {
+  has_missing_arguments
 }
 
 import ./state.vibe {
@@ -37,7 +41,7 @@ import ./type_names.vibe {
 }
 
 import ./witness_targets.vibe {
-  infer_impl_target_expr
+  infer_impl_target_expr, value_part_type
 }
 
 /// The dispatchable shape type of ONE bare-`==` operand reached through a
@@ -161,7 +165,7 @@ export fn infer_eq_shape(e: Expr, struct_sets: Array[(String, Array[String])], v
       // declared result mentions a formal has that type, so `Some(make())`
       // for `make: () -> T` is `Option[T]`, not an unknown payload.
       let local_shape = match eq_fn_result_of_name(var_types = var_types, n = fname) {
-        Some(rt) => Some(ty_to_eq_shape(rt)),
+        Some(rt) => Some(ty_to_row_shape(rt)),
         None => lookup_var_type_keyed(var_types = var_types, prefix = eq_shape_key_prefix(), name = fname)
       }
       match local_shape {
@@ -211,36 +215,36 @@ fn eq_operand_shape_ty(e: Expr, struct_sets: Array[(String, Array[String])], var
 /// The complete type of an operand whose shape marks a declared type that a
 /// type parameter hides here (`declared_row_name`). The other operand has the
 /// same type, and its shape may spell that declared type like the parameter or
-/// leave it unknown. An operand with no shape (`let a = xs[0]`) has the type its
-/// witness is chosen by.
+/// leave it unknown.
 export fn eq_marked_operand_type(l: Expr, r: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
   if Array::length(dtd_scope_formals) == 0 {
     None
-  } else {
-    let complete = (t: TypeExpr) -> Option[TypeExpr] {
-      if mentions_declared_mark(t) && !ty_contains_eq_unknown(t) {
-        Some(t)
-      } else {
-        None
-      }
-    }
-    let marked = (e: Expr) -> Option[TypeExpr] {
-      let sh = infer_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
-      if shape_is_composite(sh) {
-        complete(shape_to_eq_ty(sh))
-      } else if Array::length(dtd_marked_declared_names) == 0 {
-        None
-      } else {
-        match infer_impl_target_expr(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(t) => complete(t),
-          None => None
-        }
-      }
-    }
-    match marked(l) {
-      Some(t) => Some(t),
-      None => marked(r)
-    }
+  } else match marked_value_type(e = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => Some(t),
+    None => marked_value_type(e = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  }
+}
+
+/// The complete type of `e` where it marks a declared type: its shape, or, of a
+/// value with no shape (`let a = xs[0]`, `let a = if c { x } else { y }`), what
+/// its parts tell.
+export fn marked_value_type(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  let sh = infer_eq_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  let read = if shape_is_composite(sh) {
+    Some(shape_to_eq_ty(sh))
+  } else if Array::length(dtd_marked_declared_names) == 0 {
+    None
+  } else match infer_impl_target_expr(arg = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => Some(t),
+    None => value_part_type(value = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  }
+  match read {
+    Some(t) => if mentions_declared_mark(t) && !ty_contains_eq_unknown(t) && !has_missing_arguments(t) {
+      Some(t)
+    } else {
+      None
+    },
+    None => None
   }
 }
 
@@ -248,5 +252,26 @@ export fn eq_var_shape_dispatch(l: Expr, r: Expr, struct_sets: Array[(String, Ar
   match eq_operand_shape_ty(e = l, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
     Some(t) => Some(t),
     None => eq_operand_shape_ty(e = r, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  }
+}
+
+/// The shape to render `e` by where the checker's row for it has a type
+/// parameter's name in it: the one recorded of `e` (a scalar's name included),
+/// or that of its type where a declared type of the name is marked. "" where
+/// neither spells the type.
+export fn recorded_render_shape(e: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String {
+  let recorded = recorded_part_shape(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+  if String::length(recorded) > 0 {
+    recorded
+  } else match marked_value_type(e = e, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+    Some(t) => {
+      let sh = ty_to_row_shape(t)
+      if shape_is_composite(sh) {
+        interp_shape(sh)
+      } else {
+        sh
+      }
+    },
+    None => ""
   }
 }

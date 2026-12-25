@@ -100,6 +100,11 @@ fn ty_any_name(t: TypeExpr, holds: (String) -> Bool) -> Bool {
   }
 }
 
+/// Whether `t` spells one of `names`, an applied head included.
+fn ty_spells_one_of(t: TypeExpr, names: Array[String]) -> Bool {
+  Array::length(names) > 0 && ty_any_name(t = t, holds = (n) -> str_array_contains(arr = names, val = n))
+}
+
 fn tys_any_name(ts: Array[TypeExpr], holds: (String) -> Bool) -> Bool {
   let mut i = 0
   let mut found = false
@@ -131,9 +136,7 @@ export fn expand_recorded_type(_ t: TypeExpr) -> TypeExpr {
 }
 
 export fn eq_expand_alias_ty(_ ty: TypeExpr) -> TypeExpr {
-  if Array::length(dtd_eq_type_aliases) == 0 {
-    ty
-  } else if !eq_ty_mentions_alias(ty) {
+  if !eq_ty_mentions_alias(ty) {
     ty
   } else {
     eq_expand_alias_ty_seen(ty = ty, seen = array_empty())
@@ -144,33 +147,33 @@ export fn eq_expand_alias_ty(_ ty: TypeExpr) -> TypeExpr {
 /// `formals` is a type parameter and not the alias of the same spelling (`type
 /// G[A] = Array[A]` beside `[G[_]: Pick]`).
 ///
-/// Where the expansion spells a name that some binder uses for a type parameter,
-/// that name is marked as the declared type's: for `type Fixed = Item` with
-/// `struct Item` in another module, `Fixed` is not the `Item` of
+/// Where the result spells a name that some binder uses for a type parameter,
+/// that name is marked as the declared type's: with `struct Item` in another
+/// module, neither `Item` nor `Fixed` of `type Fixed = Item` is the `Item` of
 /// `fn go[Item: Tag]`. A reader outside such a binder drops the mark
 /// (`declared_names_here`, `declared_type_here`).
 export fn expand_aliases_beside(t: TypeExpr, formals: Array[String]) -> TypeExpr {
-  if eq_ty_mentions_alias(t) {
+  if is_read_beside_formals(t) {
     expand_marking(t = t, formals = formals, clashing = dtd_bound_formal_names)
   } else {
     t
   }
 }
 
-/// The aliases of `t` expanded beside `formals`, with the declared types the
-/// expansion names and `clashing` holds marked.
+/// Whether `expand_aliases_beside` can change `t`.
+export fn is_read_beside_formals(_ t: TypeExpr) -> Bool {
+  eq_ty_mentions_alias(t) || ty_spells_one_of(t = t, names = dtd_bound_formal_names)
+}
+
+/// The aliases of `t` expanded beside `formals`, with each declared type that
+/// `clashing` names marked, whether `t` writes it or the expansion does.
 fn expand_marking(t: TypeExpr, formals: Array[String], clashing: Array[String]) -> TypeExpr {
-  let marked = mark_formal_names(t = t, formals = formals)
-  let expanded = eq_expand_alias_ty(marked)
-  if ty_any_name(t = marked, holds = (n) -> str_array_contains(arr = clashing, val = n)) {
-    rename_type_names(t = expanded, rename = unmark_formal_name)
+  let expanded = eq_expand_alias_ty(mark_formal_names(t = t, formals = formals))
+  rename_type_names(t = expanded, rename = (n) -> if str_array_contains(arr = clashing, val = n) {
+    marked_declared_name(n)
   } else {
-    rename_type_names(t = expanded, rename = (n) -> if str_array_contains(arr = clashing, val = n) {
-      marked_declared_name(n)
-    } else {
-      unmark_formal_name(n)
-    })
-  }
+    unmark_formal_name(n)
+  })
 }
 
 /// The name of the declared type that `n` stands for, without its mark
@@ -180,6 +183,19 @@ export fn declared_type_name(_ n: String) -> String {
     String::substring(n, start = String::length(declared_type_mark_prefix), end = String::length(n))
   } else {
     n
+  }
+}
+
+/// The name of the type `t`, mark included, where it is a declared type marked
+/// as one.
+export fn marked_type_name(_ t: Option[TypeExpr]) -> Option[String] {
+  match t {
+    Some(TyName(n)) => if declared_type_name(n) == n {
+      None
+    } else {
+      Some(n)
+    },
+    _ => None
   }
 }
 
@@ -201,7 +217,7 @@ export fn array_type_element(_ t: TypeExpr) -> Option[TypeExpr] {
 /// parameter can hide it: a shape spells a parameter with a mark of its own, a
 /// row does not.
 export fn declared_row_name(_ n: String) -> String {
-  if declared_type_name(n) == n && Array::length(dtd_eq_type_aliases) > 0 && declared_name_is_hidden(n) {
+  if declared_type_name(n) == n && declared_name_is_hidden(n) {
     marked_declared_name(n)
   } else {
     n
@@ -217,15 +233,11 @@ export fn declared_row_type(_ t: TypeExpr) -> TypeExpr {
 /// The type a shape spells with its declared types as `declared_row_name` has
 /// them; a type parameter keeps the mark the shape gives it.
 export fn mark_declared_names(_ t: TypeExpr) -> TypeExpr {
-  if Array::length(dtd_eq_type_aliases) == 0 {
-    t
+  rename_type_names(t = t, rename = (n) -> if is_marked_formal_name(n) {
+    n
   } else {
-    rename_type_names(t = t, rename = (n) -> if is_marked_formal_name(n) {
-      n
-    } else {
-      declared_row_name(n)
-    })
-  }
+    declared_row_name(n)
+  })
 }
 
 /// Whether `t` spells a name that is both a type parameter in scope and a
@@ -332,7 +344,7 @@ fn is_name_byte(_ b: Int) -> Bool {
 /// of `formals`, hides the alias of its spelling. Only those parameters, and
 /// the ones a nested binder adds later, can hide a declared type from it.
 export fn written_type(t: TypeExpr, formals: Array[String]) -> TypeExpr {
-  if eq_ty_mentions_alias(t) {
+  if eq_ty_mentions_alias(t) || ty_spells_one_of(t = t, names = dtd_inner_formal_names) {
     let hidden = for name in dtd_scope_formals {
       name
     }
