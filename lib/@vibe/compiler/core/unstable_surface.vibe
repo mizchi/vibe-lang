@@ -54,8 +54,15 @@ export fn text_mentions_unstable_package(_ text: String) -> Bool {
     let mut i = first
     let mut found = false
     while !found && i < n {
-      if String::byte_at(text, at = i) == '@' && unstable_name_at(text = text, at = i) && unstable_mention_may_import(text = text, at = i) {
-        found = true
+      if String::byte_at(text, at = i) == '@' && unstable_name_at(text = text, at = i) && unstable_mention_follows_import(text = text, at = i) {
+        // A comment line is left whole, so its other mentions are not asked.
+        if unstable_mention_in_comment_line(text = text, at = i) {
+          while i < n && String::byte_at(text, at = i) != '\n' {
+            i = i + 1
+          }
+        } else {
+          found = true
+        }
       }
       i = i + 1
     }
@@ -63,26 +70,24 @@ export fn text_mentions_unstable_package(_ text: String) -> Bool {
   }
 }
 
-fn unstable_mention_may_import(text: String, at: Int) -> Bool {
+fn unstable_mention_follows_import(text: String, at: Int) -> Bool {
   // The last non-blank byte before the mention on its own line, if any.
   let mut before = at - 1
   while before >= 0 && String::byte_at(text, at = before) != '\n' && String::byte_at(text, at = before) <= ' ' {
     before = before - 1
   }
-  if before < 0 || String::byte_at(text, at = before) == '\n' {
-    true
-  } else if before < 5 || String::substring(text, start = before - 5, end = before + 1) != "import" {
-    false
-  } else {
-    let mut line = before
-    while line > 0 && String::byte_at(text, at = line - 1) != '\n' {
-      line = line - 1
-    }
-    while String::byte_at(text, at = line) == ' ' || String::byte_at(text, at = line) == '\t' {
-      line = line + 1
-    }
-    !(String::byte_at(text, at = line) == '/' && String::byte_at(text, at = line + 1) == '/')
+  before < 0 || String::byte_at(text, at = before) == '\n' || before >= 5 && String::substring(text, start = before - 5, end = before + 1) == "import"
+}
+
+fn unstable_mention_in_comment_line(text: String, at: Int) -> Bool {
+  let mut line = at
+  while line > 0 && String::byte_at(text, at = line - 1) != '\n' {
+    line = line - 1
   }
+  while line < at && String::byte_at(text, at = line) <= ' ' {
+    line = line + 1
+  }
+  String::byte_at(text, at = line) == '/' && String::byte_at(text, at = line + 1) == '/'
 }
 
 fn unstable_name_at(text: String, at: Int) -> Bool {

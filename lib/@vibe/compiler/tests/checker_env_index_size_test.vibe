@@ -1,0 +1,72 @@
+//# Imports
+
+// The checker keeps an index over the environment of a list with 32 or more
+// statements, renews it every 32 statements and rebuilds it every 512. A
+// program's diagnostics must not depend on which of those it reached, so each
+// row here is checked alone and with that many unrelated functions around it.
+
+import @vibe/compiler/checker {
+  check_program
+}
+
+import @vibe/compiler/syntax {
+  lex, parse_program
+}
+
+//# Functions
+
+fn report(_ source: String) -> String {
+  handle {
+    let _ = check_program(parse_program(lex(source)), checked_error_row = false)
+    ""
+  } with { Exception::Throw(e) => "\{e}" }
+}
+
+fn filler(tag: String, count: Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < count {
+    StringBuilder::push(sb, value = "fn filler_\{tag}_\{i}(x: Int) -> Int { x + \{i} }\n")
+    i = i + 1
+  }
+  StringBuilder::freeze(sb)
+}
+
+fn same_at_every_size(_ source: String) -> String {
+  let alone = report(source)
+  for count in [20, 33, 70, 300] {
+    let before = filler(tag = "before", count = count)
+    let after = filler(tag = "after", count = count)
+    assert_eq(report(String::concat(source, after)), alone)
+    assert_eq(report(String::concat(before, source)), alone)
+    assert_eq(report(String::concat(before, String::concat(source, after))), alone)
+  }
+  alone
+}
+
+//# Tests
+
+test "a local that shadows a function has its own type at every size" {
+  let ok = "fn width() -> Int { 1 }\nfn use_local() -> String { let width = \"w\"\n width }\nfn use_fn() -> Int { width() }\n"
+  inspect(same_at_every_size(ok), "")
+  let wrong = "fn width() -> Int { 1 }\nfn use_local() -> Int { let width = \"w\"\n width }\n"
+  inspect(same_at_every_size(wrong), "return type mismatch: expected Int, got String [@fn=use_local]")
+}
+
+test "an unknown name is reported at every size" {
+  assert(String::contains(same_at_every_size("fn f() -> Int { missing_name(1) }\n"), needle = "missing_name"))
+}
+
+test "a use before the declaration, and mutual recursion, resolve at every size" {
+  inspect(same_at_every_size("fn is_even(n: Int) -> Bool { if n == 0 { true } else { is_odd(n - 1) } }\nfn is_odd(n: Int) -> Bool { if n == 0 { false } else { is_even(n - 1) } }\nlet start = is_even(4)\n"), "")
+}
+
+test "a trait, its impl and a bound resolve at every size" {
+  let source = "struct P { v: Int }\ntrait Tag { tag(Self) -> Int }\nimpl Tag for P { tag(self: P) -> Int { self.v } }\nfn tag_of[T: Tag](x: T) -> Int { T::tag(x) }\n"
+  inspect(same_at_every_size(String::concat(source, "fn good() -> Int { tag_of(P::{ v: 1 }) }\n")), "")
+  assert(String::contains(same_at_every_size(String::concat(source, "fn bad() -> Int { tag_of(\"s\") }\n")), needle = "Tag"))
+}
+
+test "an effect a caller leaves out is reported at every size" {
+  inspect(same_at_every_size("fn reads() -> String with Fs + Exception { Fs::read_file(\"a\") }\nfn quiet() -> String { reads() }\n"), "effect row mismatch for 'quiet': missing { Fs } (no 'with' clause, requires { Fs })\nhint: declare 'fn quiet(...) -> T with Fs'")
+}
