@@ -292,7 +292,7 @@ export fn infer_partial_target_expr(arg: Expr, struct_sets: Array[(String, Array
       ETuple(items) => function_tuple_target(items = items, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns),
       ECall(EIdent("Some", _), args, _, _) => if Array::length(args) == 1 {
         match infer_partial_target_expr(arg = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-          Some(payload) => Some(TyApp("Option", [payload])),
+          Some(payload) => Some(TyApp(declared_row_name("Option"), [payload])),
           None => None
         }
       } else {
@@ -697,7 +697,7 @@ export fn value_part_type(value: Expr, struct_sets: Array[(String, Array[String]
     EIdent(name, _) => match recorded_held_type(name = name, var_types = var_types) {
       Some(t) => Some(t),
       None => if name == "None" || name == "Option::None" {
-        Some(TyApp("Option", [absent_argument()]))
+        Some(TyApp(declared_row_name("Option"), [absent_argument()]))
       } else {
         read_part_type(value = value, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       }
@@ -716,7 +716,7 @@ export fn value_part_type(value: Expr, struct_sets: Array[(String, Array[String]
           None => None
         }
       }
-      Some(TyApp("Array", [
+      Some(TyApp(declared_row_name("Array"), [
         match joined {
           Some(t) => changeable_part(t),
           None => unread_argument()
@@ -724,7 +724,7 @@ export fn value_part_type(value: Expr, struct_sets: Array[(String, Array[String]
       ]))
     },
     ECall(EIdent(name, _), args, _, _) => if (name == "Some" || name == "Option::Some") && Array::length(args) == 1 {
-      Some(TyApp("Option", [
+      Some(TyApp(declared_row_name("Option"), [
         match value_part_type(value = Array::get(args, at = 0), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
           Some(t) => t,
           None => unread_argument()
@@ -896,6 +896,10 @@ fn names_called_formal(_ t: TypeExpr) -> Bool {
   }
 }
 
+fn is_builtin_generic_name(_ n: String) -> Bool {
+  n == "Array" || n == "Option" || n == "Result" || n == "Map"
+}
+
 /// `t` with a generic type that stands without its arguments said to: an
 /// `Option` or a `Cell` known by its name only. A type parameter of a called
 /// function, which no argument tells, is not read either.
@@ -903,7 +907,7 @@ fn mark_unread_names(_ t: TypeExpr) -> TypeExpr {
   match t {
     TyName(n) => if names_called_formal(t) {
       unread_argument()
-    } else if n == "Array" || n == "Option" || n == "Result" || n == "Map" || str_array_contains(arr = dtd_eq_generic_types, val = declared_type_name(n)) {
+    } else if is_builtin_generic_name(declared_type_name(n)) || str_array_contains(arr = dtd_eq_generic_types, val = declared_type_name(n)) {
       type_with_unread_arguments(n)
     } else {
       t
