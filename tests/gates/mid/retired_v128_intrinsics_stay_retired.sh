@@ -954,7 +954,7 @@ rm -rf "$set_dir"
 # A `for` over an array that a pattern binds releases what the bind retained,
 # and another name for its element holds no reference to release.
 gate_workdir for_dir "_build/_gate_for_pattern_binding"
-for for_case in rc_for_over_pattern_binding_test:15 rc_for_element_alias_test:22; do
+for for_case in rc_for_over_pattern_binding_test:15 rc_for_element_alias_test:30; do
   for for_lane in rc shadow; do
     for_name="${for_case%:*}"
     gate_fs_compile_on "$for_lane" "fixtures/$for_name.vibe" "$for_dir/$for_name.$for_lane.wasm" main

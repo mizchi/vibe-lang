@@ -162,6 +162,81 @@ fn named() -> Array[Array[Int]] {
   xs
 }
 
+/// A block that assigns before its result still ends in a view.
+fn block_after_assignment() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = {
+      let mut i = 0
+      i = i + 1
+      x
+    }
+    r
+  }
+}
+
+fn branch_result() -> Array[Array[Int]] {
+  let xs = [[1, 2], [3]]
+  for x in xs {
+    let r = match Array::length(x) {
+      1 => x,
+      _ => if Array::length(xs) > 1 {
+        x
+      } else {
+        x
+      }
+    }
+    r
+  }
+}
+
+/// A field that ends a block, unlike `let r = x.items`, is not retained for
+/// the `let`.
+fn field_after_assignment() -> Array[Array[Int]] {
+  let xs = rows()
+  for x in xs {
+    let r = {
+      let mut i = 0
+      i += 1
+      x.items
+    }
+    r
+  }
+}
+
+/// The owner is assigned in the loop.
+fn owner_replaced() -> Array[Array[Int]] {
+  let mut o = Some([[1, 2], [3]])
+  match o {
+    Some(xs) => for x in xs {
+      let r = {
+        let mut i = 0
+        i = i + 1
+        x
+      }
+      o = None
+      r
+    },
+    None => []
+  }
+}
+
+fn read_after_assignment() -> Array[Array[Int]] {
+  let mut o = Some([[1, 2], [3]])
+  match o {
+    Some(xs) => for x in xs {
+      let r = {
+        let mut i = 0
+        i = i + 1
+        Array::get(xs, at = i - 1)
+      }
+      o = None
+      r
+    },
+    None => []
+  }
+}
+
 let answers: Array[Array[Int]] = []
 
 fn keep(_ made: Array[Array[Int]]) -> Unit {
@@ -184,6 +259,10 @@ fn main() -> Array[Array[Int]] {
   keep(fresh_payload_field())
   keep(block_item())
   keep(named())
+  keep(block_after_assignment())
+  keep(branch_result())
+  keep(field_after_assignment())
+  keep(owner_replaced())
   answers
 }
 
@@ -279,6 +358,11 @@ test "an element read through another name keeps its value" {
   assert_eq(total(xs = fresh_payload_field()), 2515)
   assert_eq(total(xs = block_item()), 123)
   assert_eq(total(xs = named()), 123)
+  assert_eq(total(xs = block_after_assignment()), 123)
+  assert_eq(total(xs = branch_result()), 123)
+  assert_eq(total(xs = field_after_assignment()), 124)
+  assert_eq(total(xs = owner_replaced()), 123)
+  assert_eq(total(xs = read_after_assignment()), 1212)
 }
 
 // #4294: the second and third call read memory that the first released.
