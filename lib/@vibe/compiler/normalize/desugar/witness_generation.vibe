@@ -322,8 +322,13 @@ fn erased_compared_constructor(target: TypeExpr, head: String) -> Option[String]
   found
 }
 
+/// `target` as the source spells it, without this pass's marks.
+fn shown_type(_ target: TypeExpr) -> String {
+  hk_type_text(rename_type_names(t = target, rename = (n) -> declared_type_name(unmark_formal_name(n))))
+}
+
 fn erased_constructor_msg(target: TypeExpr, formal: String) -> String {
-  let shown = hk_type_text(target)
+  let shown = shown_type(target)
   "compare at a concrete type, or take the comparison as a parameter (`(" + shown + ", " + shown + ") -> Bool`): the type parameter `" + formal + "` is erased here, so there is no `Eq` witness that compares a `" + shown + "` by content" + witness_call_marker()
 }
 
@@ -407,7 +412,7 @@ fn nested_target_dict(target: TypeExpr, trait_name: String, dict_binds: Array[(S
 fn formal_witnesses(target: TypeExpr, trait_name: String, read: TypeExpr, witness_of: (String) -> Option[String]) -> Array[(String, String)] with Exception {
   let out: Array[(String, String)] = []
   let wanted = trait_ref_name(trait_name)
-  let shown = hk_type_text(rename_type_names(t = target, rename = unmark_formal_name))
+  let shown = shown_type(target)
   for formal in formals_in_type(read) {
     if is_called_formal_name(formal) {
       throw(unknown_witness_type_msg(trait_name))
@@ -437,7 +442,7 @@ fn witnessed_equals_closure(target: TypeExpr, dict_binds: Array[(String, String,
   let body = eq_for_typed(fty0 = read, lhs = EIdent("__geq_a", -1), rhs = EIdent("__geq_b", -1), known_types = dtd_eq_known_types)
   Array::truncate(dtd_eq_formal_witnesses, length = saved)
   if Array::get(dtd_eq_witness_unclosed, at = 0) > unclosed {
-    let shown = hk_type_text(rename_type_names(t = target, rename = unmark_formal_name))
+    let shown = shown_type(target)
     throw("compare at a concrete type, or take the comparison as a parameter (`(" + shown + ", " + shown + ") -> Bool`): no `Eq` witness can be built for a `" + shown + "` whose type parameter is erased here" + witness_call_marker())
   }
   EFn([], [], [("__geq_a", None), ("__geq_b", None)], Some(TyName("Bool")), None, body)
@@ -464,7 +469,8 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, dict
   } else {
     eq_expand_alias_ty(raw_target)
   }
-  let cname = impl_target_head(actual_target)
+  // An impl is declared for the type by its written name.
+  let cname = declared_type_name(impl_target_head(actual_target))
   match lookup_trait_sigs(traits = traits, name = trait_ref_name(trait_name)) {
     Some(sigs) => {
       let mnames = method_names_of_sigs(sigs)
@@ -690,12 +696,12 @@ fn build_concrete_dict_for_target(raw_target: TypeExpr, trait_name: String, dict
                           // the type argument. Returning None here left the
                           // call one dictionary short, which the wasm validator
                           // rejected after a clean check.
-                          TyName(head) => throw("annotate the argument's full type before this trait call (for example `let x: " + head + "[Int] = ..`): the type argument `" + type_param + "` of `" + head + "` needed for its `" + trait_ref_name(btrait) + "` witness is not available here"),
+                          TyName(_) => throw("annotate the argument's full type before this trait call (for example `let x: " + cname + "[Int] = ..`): the type argument `" + type_param + "` of `" + cname + "` needed for its `" + trait_ref_name(btrait) + "` witness is not available here"),
                           // #3569: the type is known, but no `Self` position of
                           // the method spells `type_param` (nor the impl target),
                           // so nothing says which part of it the formal is.
                           // Leaving the dictionary out emitted the call short.
-                          TyApp(head, _) => throw("spell `" + type_param + "` in the type of `" + qm + "`'s `Self` parameter (for example `self: " + head + "[" + type_param + "]`), or replace `" + type_param + "` with the concrete type it stands for: the trait calls `" + qm + "` with a `" + head + "`, and the `" + trait_ref_name(btrait) + "` witness for `" + type_param + "` is read only from that parameter"),
+                          TyApp(_, _) => throw("spell `" + type_param + "` in the type of `" + qm + "`'s `Self` parameter (for example `self: " + cname + "[" + type_param + "]`), or replace `" + type_param + "` with the concrete type it stands for: the trait calls `" + qm + "` with a `" + cname + "`, and the `" + trait_ref_name(btrait) + "` witness for `" + type_param + "` is read only from that parameter"),
                           _ => ()
                         }
                         subok = false
@@ -991,7 +997,7 @@ fn trait_ref_text(_ key: String) -> String {
 /// and otherwise name the trait's argument in a bound.
 
 fn ambiguous_applied_trait_msg(trait_name: String, callee_type_params: Array[String], param_types: Array[Option[TypeExpr]], target: TypeExpr, candidates: Array[String], from_bounds: Bool) -> String {
-  let head = hk_type_text(target)
+  let head = shown_type(target)
   let trait_text = trait_ref_text(trait_name)
   let formals = empty_str_array()
   for formal in callee_type_params {

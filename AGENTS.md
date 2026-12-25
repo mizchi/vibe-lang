@@ -504,6 +504,7 @@ of an open one has no type to file. Pinned by
 `fixtures/formal_beside_imported_type/alias_equality_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/witness_beside_formal_test.vibe`,
 `fixtures/formal_beside_imported_type/constructor_argument_beside_formal_test.vibe`,
+`fixtures/formal_beside_imported_type/generic_impl_beside_formal_test.vibe`,
 `fixtures/async_for_alias_beside_formal_test.vibe`,
 `fixtures/builtin_alias_beside_formal_test.vibe`,
 `fixtures/function_alias_witness_test.vibe`,
