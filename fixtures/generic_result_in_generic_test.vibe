@@ -1,0 +1,101 @@
+// The bare type parameter that a called generic function returns
+// (`fn ident[A](a: A) -> A`) is not a type parameter of the caller, whatever its
+// spelling. Inside a generic body its value is compared and printed at the type
+// that the arguments of the call tell: `ident(x)` answered by identity and printed
+// an address (#4315).
+struct Pt {
+  n: Int
+} derive (Eq, Show)
+
+struct Cell[A] {
+  v: A
+} derive (Eq, Show)
+
+trait Show {
+  to_string(Self) -> String
+}
+
+impl Show for Int {
+  to_string(self: Int) -> String {
+    "#\{self}"
+  }
+}
+
+trait Tag {
+  tag(Self) -> Int
+}
+
+impl Tag for Float64 {
+  tag(self: Float64) -> Int {
+    1
+  }
+}
+
+impl Tag for Pt {
+  tag(self: Pt) -> Int {
+    self.n
+  }
+}
+
+fn ident[A](_ a: A) -> A {
+  a
+}
+
+fn ident_t[T](_ a: T) -> T {
+  a
+}
+
+fn head[A: Eq](_ xs: Array[A]) -> A {
+  Array::get(xs, at = 0)
+}
+
+fn call[A](_ make: () -> A) -> A {
+  make()
+}
+
+fn tag_of[A: Tag](_ a: A) -> Int {
+  a.tag()
+}
+
+fn compared[T: Eq](x: T, y: T) -> String {
+  let bare = ident(x) == ident(y)
+  let same_spelling = ident_t(x) == ident_t(y)
+  let held = Some(ident(x)) == Some(ident(y))
+  let field = Cell::{ v: ident(x) } == Cell::{ v: ident(y) }
+  let element = head([ident(x)]) == head([ident(y)])
+  let made = call(() -> x) == call(() -> {
+    y
+  })
+  "\{bare} \{same_spelling} \{held} \{field} \{element} \{made}"
+}
+
+fn printed[T: Eq + Show](x: T, y: T, first: Bool) -> String {
+  let bound = ident(x)
+  let bare = "\{ident(x)} \{ident_t(x)} \{bound}"
+  let held = "\{Some(ident(x))} \{(ident(x), 1)} \{[ident(x)]}"
+  let element = "\{head([ident(x)])} \{call(() -> x)}"
+  let branch = "\{if first { ident(x) } else { y }}"
+  bare + " / " + held + " / " + element + " / " + branch
+}
+
+fn tagged[T: Tag](_ x: T) -> Int {
+  tag_of(ident(x)) + tag_of(ident_t(ident(x)))
+}
+
+test "a returned type parameter is compared by content" {
+  inspect(compared(x = 1.5, y = 1.5), content = "true true true true true true")
+  inspect(compared(x = 1.5, y = 2.5), content = "false false false false false false")
+  inspect(compared(x = Pt::{ n: 3 }, y = Pt::{ n: 3 }), content = "true true true true true true")
+  inspect(compared(x = Pt::{ n: 3 }, y = Pt::{ n: 4 }), content = "false false false false false false")
+}
+
+test "a returned type parameter is printed by its renderer" {
+  inspect(printed(x = 1.5, y = 2.5, first = true), content = "1.5 1.5 1.5 / Some(1.5) (1.5, 1) [1.5] / 1.5 1.5 / 1.5")
+  inspect(printed(x = Pt::{ n: 3 }, y = Pt::{ n: 4 }, first = false), content = "Pt { n: 3 } Pt { n: 3 } Pt { n: 3 } / Some(Pt { n: 3 }) (Pt { n: 3 }, 1) [Pt { n: 3 }] / Pt { n: 3 } Pt { n: 3 } / Pt { n: 4 }")
+  inspect(printed(x = 7, y = 8, first = true), content = "#7 #7 #7 / Some(#7) (#7, 1) [#7] / #7 #7 / #7")
+}
+
+test "a returned type parameter reaches the caller's witness" {
+  inspect(tagged(1.5), content = "2")
+  inspect(tagged(Pt::{ n: 3 }), content = "6")
+}

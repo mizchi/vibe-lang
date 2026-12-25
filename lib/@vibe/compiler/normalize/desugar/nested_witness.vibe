@@ -21,7 +21,7 @@ import @vibe/core {
 }
 
 import ./equality_aliases.vibe {
-  array_type_element, declared_type_here, declared_type_name, eq_expand_alias_ty, eq_subst_ty, written_type
+  array_type_element, declared_type_here, declared_type_name, eq_expand_alias_ty, eq_subst_ty, expand_recorded_type, written_type
 }
 
 import ./equality_inference.vibe {
@@ -33,7 +33,7 @@ import ./equality_shape_queries.vibe {
 }
 
 import ./formal_scope.vibe {
-  mark_formal_name, mark_formal_names, rename_type_names, unmark_formal_name
+  is_called_formal_name, mark_formal_name, mark_formal_names, rename_type_names, unmark_formal_name
 }
 
 import ./type_names.vibe {
@@ -41,7 +41,15 @@ import ./type_names.vibe {
 }
 
 import ./formal_positions.vibe {
-  collect_formal_positions, drop_unread_arguments, has_unread_arguments, ty_mentions_name, unknown_marker
+  bound_type,
+  collect_formal_positions,
+  drop_unread_arguments,
+  fill_absent_arguments,
+  has_missing_arguments,
+  has_unread_arguments,
+  ty_mentions_name,
+  unknown_marker,
+  unread_argument
 }
 
 import ./state.vibe {
@@ -49,11 +57,17 @@ import ./state.vibe {
 }
 
 import ./utilities.vibe {
-  split_qualified
+  split_qualified, str_array_contains
 }
 
 import ./witness_targets.vibe {
-  function_arg_type, infer_impl_target_expr, infer_partial_target_expr
+  formal_positions_read,
+  function_arg_type,
+  infer_impl_target_expr,
+  infer_partial_target_expr,
+  join_values,
+  lacks_written_arguments,
+  value_part_type
 }
 
 /// What the call site learned about the formal.
@@ -81,8 +95,14 @@ fn absent_marker() -> String {
   "?EqAbsent"
 }
 
+/// `t` with the type parameters in scope by their source names. One of a called
+/// function is unknown here.
 fn unmark_formals(_ t: TypeExpr) -> TypeExpr {
-  rename_type_names(t = t, rename = unmark_formal_name)
+  rename_type_names(t = t, rename = (n) -> if is_called_formal_name(n) {
+    unknown_marker()
+  } else {
+    unmark_formal_name(n)
+  })
 }
 
 /// A parameter's annotation with its aliases expanded and the callee's own
@@ -371,7 +391,7 @@ fn candidate_arg_types(arg: Expr, heads: Bool, struct_sets: Array[(String, Array
   }
   if heads {
     match infer_partial_target_expr(arg = arg, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
-      Some(t) => if has_unread_arguments(t) {
+      Some(t) => if has_missing_arguments(t) {
         Array::push(out, value = unmark_formals(drop_unread_arguments(t)))
       } else {
         ()
@@ -398,14 +418,81 @@ fn constructor_formals(_ type_params: Array[String]) -> Array[String] {
   out
 }
 
+/// The type of `formal` at a call, where one argument alone does not have all
+/// of it: `same(Lft(1), Rgt("a"))` for `same[T](a: T, b: T)`. It is read off
+/// every argument that can bring a value of `formal` in. A type argument that
+/// none of them has a value of is `Unit`, because nothing can read it. None
+/// where one of the arguments is not readable or has a value of an unread type.
+export fn joined_argument_type(formal: String, type_params: Array[String], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] {
+  let constructors = constructor_formals(type_params)
+  let marked = mark_formal_name(formal)
+  let read: Array[Option[TypeExpr]] = []
+  let mut taken = false
+  for i, param in param_types {
+    match param {
+      Some(written) if i < Array::length(orig_args) => {
+        let ann = carrier_annotation(ann = written, type_params = type_params)
+        if only_takes(t = ann, name = marked) {
+          taken = true
+        } else if ty_mentions_name(t = ann, name = marked) {
+          let actual = match value_part_type(value = Array::get(orig_args, at = i), struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns) {
+            Some(t) => expand_recorded_type(t),
+            None => unread_argument()
+          }
+          for t in formal_positions_read(part = ann, actual = actual, formal = marked, constructors = constructors) {
+            Array::push(read, value = Some(t))
+          }
+        } else {
+          ()
+        }
+      },
+      _ => ()
+    }
+  }
+  let mut joined: Option[TypeExpr] = None
+  for i, t in read {
+    joined = if i == 0 {
+      t
+    } else {
+      join_values(first = joined, second = t)
+    }
+  }
+  match joined {
+    Some(written) => {
+      // A function that takes the value can store into what is empty now.
+      let t = if taken {
+        bound_type(t = written, mutable = false)
+      } else {
+        written
+      }
+      if has_unread_arguments(t) {
+        None
+      } else {
+        Some(fill_absent_arguments(t))
+      }
+    },
+    None => None
+  }
+}
+
+/// Whether `t` is a function that takes values of `name` and gives none.
+fn only_takes(t: TypeExpr, name: String) -> Bool {
+  match t {
+    TyFn(_, result, _) => ty_mentions_name(t = t, name = name) && !ty_mentions_name(t = result, name = name),
+    _ => false
+  }
+}
+
 /// The binding of `formal` at a call, from every parameter that carries it
 /// nested. `type_params` are the callee's, as its binder declares them. The
 /// first concrete reading wins. `NestedAbsent` needs EVERY position of the
-/// formal, in every carrying argument, to be provably empty. `heads` says that
-/// the caller needs only the name of a declared type, not its arguments.
+/// formal, in every carrying argument, to be provably empty. A generic type
+/// known by its name only is a reading with `heads` alone, for a caller that
+/// has none with the type's arguments.
 export fn nested_recv_binding(formal: String, type_params: Array[String], nested_recvs: Array[(String, Int, TypeExpr)], orig_args: Array[Expr], heads: Bool, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> NestedBinding {
   let constructors = constructor_formals(type_params)
   let marked = mark_formal_name(formal)
+  let constructor = str_array_contains(arr = constructors, val = marked)
   let mut found = None
   let mut all_absent = true
   let mut any_position = false
@@ -426,7 +513,7 @@ export fn nested_recv_binding(formal: String, type_params: Array[String], nested
             match p {
               TyName(pn) => if pn == absent_marker() {
                 ()
-              } else if pn == unknown_marker() {
+              } else if pn == unknown_marker() || !heads && !constructor && lacks_written_arguments(p) {
                 every_absent = false
               } else {
                 every_absent = false
@@ -434,7 +521,7 @@ export fn nested_recv_binding(formal: String, type_params: Array[String], nested
               },
               _ => {
                 every_absent = false
-                if !ty_contains_eq_unknown(p) && !ty_mentions_name(t = p, name = absent_marker()) && is_none(found) {
+                if !ty_contains_eq_unknown(p) && !ty_mentions_name(t = p, name = absent_marker()) && is_none(found) && (heads || !lacks_written_arguments(p)) {
                   found = Some(p)
                 } else {
                   ()

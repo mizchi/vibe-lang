@@ -1,0 +1,138 @@
+// A dictionary for a value whose type names a type parameter of the function that
+// calls (`same(a, b)` with `a: Cell[T]` inside `[T: Eq]`) compares and prints the
+// `T` in it through the dictionary of `T`. The derived `Cell::equals` sees the field
+// through an erased type parameter: it answered `false` for two equal `1.5`, and
+// `Cell::to_string` printed an address.
+struct Pt {
+  n: Int
+} derive (Eq, Show)
+
+struct Cell[A] {
+  v: A
+} derive (Eq, Show)
+
+struct Mixed[A] {
+  c: Cell[A];
+  t: (A, Int);
+  o: Option[Cell[A]];
+  xs: Array[A]
+} derive (Eq, Show)
+
+enum Chain[A] {
+  Link(A, Chain[A]);
+  Stop
+} derive (Eq)
+
+struct Tree[A] {
+  v: A;
+  kids: Array[Tree[A]]
+} derive (Eq)
+
+trait Show {
+  to_string(Self) -> String
+}
+
+trait Key: Eq {
+  key(Self) -> Int
+}
+
+impl [A] Key for Chain[A] {
+  key(self: Chain[A]) -> Int {
+    1
+  }
+}
+
+fn same[Q: Eq](_ a: Q, _ b: Q) -> Bool {
+  a == b
+}
+
+fn same_key[Q: Key](_ a: Q, _ b: Q) -> Bool {
+  a == b
+}
+
+fn same_some[Q: Eq](_ a: Option[Q], _ b: Option[Q]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x == y,
+    _ => false
+  }
+}
+
+fn show_of[Q: Show](_ a: Q) -> String {
+  a.to_string()
+}
+
+fn mixed[T](_ a: T) -> Mixed[T] {
+  Mixed::{ c: Cell::{ v: a }, t: (a, 1), o: Some(Cell::{ v: a }), xs: [a] }
+}
+
+fn parameters[T: Eq](_ a: Cell[T], _ b: Cell[T]) -> Bool {
+  same(a, b)
+}
+
+fn payloads[T: Eq](_ a: Option[Cell[T]], _ b: Option[Cell[T]]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => same_some(Some(x), Some(y)),
+    _ => false
+  }
+}
+
+fn wrapped[R: Eq](_ a: Cell[R], _ b: Cell[R]) -> Bool {
+  same(Cell::{ v: a }, Cell::{ v: b })
+}
+
+fn two_formals[T: Eq, U: Eq](_ a: T, _ b: T, _ c: U, _ d: U) -> Bool {
+  same(Cell::{ v: (a, c) }, Cell::{ v: (b, d) })
+}
+
+fn chains[T: Eq](_ a: Chain[T], _ b: Chain[T]) -> Bool {
+  same_key(a, b) && a == b
+}
+
+fn trees[T: Eq](_ a: Tree[T], _ b: Tree[T]) -> Bool {
+  same(a, b) && a == b
+}
+
+fn local(_ n: Float64) -> Bool {
+  let go = [T: Eq](x: T, y: T) -> Bool {
+    same(Cell::{ v: x }, Cell::{ v: y })
+  }
+  go(n, 1.5)
+}
+
+fn shown[T: Show](_ a: T) -> String {
+  show_of(mixed(a))
+}
+
+fn answers[T: Eq](_ a: T, _ b: T) -> Array[Bool] {
+  [
+    parameters(Cell::{ v: a }, Cell::{ v: b }),
+    payloads(Some(Cell::{ v: a }), Some(Cell::{ v: b })),
+    wrapped(Cell::{ v: a }, Cell::{ v: b }),
+    same(mixed(a), mixed(b)),
+    two_formals(a, b, "s", "s"),
+    chains(Link(a, Link(a, Stop)), Link(a, Link(b, Stop))),
+    trees(Tree::{ v: a, kids: [Tree::{ v: a, kids: [] }] }, Tree::{
+      v: a,
+      kids: [Tree::{ v: b, kids: [] }]
+    })
+  ]
+}
+
+test "equal contents are equal" {
+  inspect("\{answers(1.5, 1.5)}", content = "[true, true, true, true, true, true, true]")
+  inspect("\{answers(Pt::{ n: 1 }, Pt::{ n: 1 })}", content = "[true, true, true, true, true, true, true]")
+  inspect("\{answers("a", "a")}", content = "[true, true, true, true, true, true, true]")
+  assert_true(local(1.5))
+}
+
+test "different contents are not" {
+  inspect("\{answers(1.5, 2.5)}", content = "[false, false, false, false, false, false, false]")
+  inspect("\{answers(Pt::{ n: 1 }, Pt::{ n: 2 })}", content = "[false, false, false, false, false, false, false]")
+  assert_true(!local(2.5))
+  assert_true(!two_formals(1.5, 1.5, "s", "t"))
+}
+
+test "a printed value shows what it holds" {
+  inspect(shown(Pt::{ n: 1 }), content = "Mixed { c: Cell { v: Pt { n: 1 } }, t: (Pt { n: 1 }, 1), o: Some(Cell { v: Pt { n: 1 } }), xs: [Pt { n: 1 }] }")
+  inspect(shown(1.5), content = "Mixed { c: Cell { v: 1.5 }, t: (1.5, 1), o: Some(Cell { v: 1.5 }), xs: [1.5] }")
+}

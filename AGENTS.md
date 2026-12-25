@@ -348,8 +348,11 @@ a function-typed parameter has the type its annotation declares, so
 witnessed formal compares those positions through the witness
 (`witnessed_equality.vibe`): `Option` and tuples recurse; `Array[T]` and a
 declared generic enum or struct expand inline, because their generated helpers
-cannot see the dictionary; a recursive generic, or a `Map` holding the formal,
-fails closed. A formal whose bound promises `equals` but that no witness
+cannot see the dictionary; a recursive generic (`List[T]`) compares through a
+local recursive function generated in place; a `Map` holding the formal, or a
+generic whose argument grows at each step, fails closed. An operand without an
+annotation (a pattern's payload, an element, #4301) is typed by
+`held_operand_type`. A formal whose bound promises `equals` but that no witness
 reaches is refused at the comparison with the edit, rather than compared by
 identity. Pinned by `fixtures/eq_bound_nested_witness_test.vibe` and the
 `fixtures/err_eq_{nested_witness_unreadable,nested_witness_fn_unreadable,witness_missing}_refused.vibe`
@@ -430,16 +433,36 @@ of two equal `Cell[Array[Int]]` by identity. A field that applies a constructor
 parameter (`Cell[F[Int]]`) has no such witness, and the call is refused
 (`fixtures/err_eq_erased_constructor_witness_refused.vibe`).
 The arguments of the result of `fn made[A](a: A) -> Cell[A]` are read off the
-arguments of the call (`formal_at_call`). Where they cannot be read
-(`made(Array::slice(xs, ..))`), the type says so (`has_unread_arguments`): a
-trait whose methods read no argument is chosen by the name `Cell`, and one that
-reads them is refused
+arguments of the call (`formal_at_call`), and those of a value without an
+annotation off what it is built from (`value_part_type`): a literal, a branch, a
+block, a closure's body, a builtin's declared result, a pattern or a loop binder.
+A binder's type that only such a reader uses has a row of its own
+(`held_type_key_prefix`), so `==` and interpolation do not see it. Where an
+argument cannot be read (`made(given((n) -> [n]))`: the lambda says nothing), the
+type says so (`has_unread_arguments`): a trait whose methods read no argument is
+chosen by the name `Cell`, and one that reads them is refused
 (`fixtures/err_{eq,show}_unknown_witness_arguments_refused.vibe`).
+A value can hold none of an argument (`Nope`, `Cells::{ vs: [] }`). The other
+values of the call then tell it (`joined_argument_type`), and where none does the
+witness never reads it. Not so where one can be stored later: through a
+binding of a value that can change (`let c = Cells::{ vs: [] }`, `let mut p =
+Nope`, `let ps = [Nope]`), or by a function that the call also takes. That call
+is refused, and the binding needs its annotation
+(`fixtures/err_show_{empty,stored}_value_refused.vibe`).
 A dictionary reads them where a method is the comparator or the renderer that
 `derive` generates: the derived function is one for every instantiation and sees
 the field through the erased type parameter. The dictionary then holds one built
 for the concrete type (`eq_for_typed_declared_app`, `derived_show_witness`), also
-where the bound is a subtrait (`trait Key: Eq`, #4299, #4310). An inherited
+where the bound is a subtrait (`trait Key: Eq`, #4299, #4310). A type that names
+a type parameter of the caller (`same(a, b)` for `a: Cell[T]` inside `[T: Eq]`,
+#4298) gets one that reads the `T` in it through the dictionary of `T`
+(`witnessed_equals_closure`, `witnessed_show_closure`), and is refused where `T`
+has none. The bare `A` that `fn made[A](..) -> A` returns is no type parameter of
+the caller, whatever its spelling, so it has a mark of its own
+(`mark_called_formal_name`, #4315). Inside a generic body such a result is
+compared, printed and dispatched at the type that the arguments of the call tell
+(`value_part_type`), and `==` and an interpolation are refused where they tell
+none (`fixtures/err_{eq,interp}_unread_result_refused.vibe`). An inherited
 method comes from the impl of the trait that declares it
 (`inherited_impl_method`), and a dictionary is built under the name of its
 struct (`KeyDict`): its fields are found by that struct's tag, and without it
@@ -486,6 +509,10 @@ of an open one has no type to file. Pinned by
 `fixtures/applied_element_witness_test.vibe`,
 `fixtures/generic_result_witness_test.vibe`,
 `fixtures/inherited_trait_witness_test.vibe`,
+`fixtures/unannotated_value_witness_test.vibe`,
+`fixtures/eq_pattern_bound_witness_test.vibe`,
+`fixtures/formal_argument_witness_test.vibe`,
+`fixtures/generic_result_in_generic_test.vibe`,
 `fixtures/inherited_trait_method_slot_test.vibe`,
 `fixtures/derived_show_witness_test.vibe`,
 `fixtures/type_alias_collision_values_test.vibe`,

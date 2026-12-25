@@ -111,13 +111,17 @@ let dtd_map_eq_needed_keys: Array[String]
 let dtd_eq_known_types: Array[String]
 let dtd_eq_generic_types: Array[String]
 let dtd_eq_generic_structs: Array[(String, Array[String], Array[(String, TypeExpr)])]
+let dtd_mutable_generic_structs: Array[String]
 let dtd_eq_derived_generic: Array[String]
 let dtd_show_generic_structs: Array[(String, Array[String], Array[(String, TypeExpr)])]
 let dtd_show_generic_enums: Array[(String, Array[String], Array[(String, Array[TypeExpr])])]
 let dtd_struct_field_decls: Array[(String, Array[String], Array[(String, TypeExpr)])]
 let dtd_eq_enum_decls: Array[(String, Array[String], Array[(String, Array[TypeExpr])])]
 let dtd_eq_formal_witnesses: Array[(String, String)]
-let dtd_eq_witness_inline_stack: Array[String]
+let dtd_eq_witness_inline_stack: Array[(String, Int, String, String)]
+let dtd_eq_witness_recursive: Array[String]
+let dtd_eq_witness_unclosed: Array[Int]
+let dtd_show_formal_witnesses: Array[(String, String)]
 let dtd_eq_enum_payload_check_stack: Array[String]
 let dtd_eq_explicit_equals: Array[String]
 let dtd_eq_generic_source_equals: Array[String]
@@ -204,6 +208,7 @@ fn constructor_mask_key_prefix() -> String
 fn hidden_fn_mask_fact() -> String
 fn array_elem_key_prefix() -> String
 fn impl_target_var_key_prefix() -> String
+fn held_type_key_prefix() -> String
 fn local_fn_return_key_prefix() -> String
 fn lamret_key_prefix() -> String
 fn env_key_is(key: String, prefix: String, name: String) -> Bool
@@ -302,6 +307,7 @@ fn dtd_trait_entails(sub: String, super_name: String) -> Bool
 fn dtd_trait_has_self_eq_method(traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], trait_name: String, method: String) -> Bool
 fn dtd_formal_is_shadowed(_ n: String) -> Bool
 fn dtd_formal_bound_promises(traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], n: String, member: String) -> Bool
+fn dtd_formal_bound_promises_equality(traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], n: String) -> Bool
 fn dtd_formal_innermost_is_nested(_ n: String) -> Bool
 fn dtd_check_unthreaded_dispatch(resolved: Option[String], head: String, member: String, qualified: String, traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], fn_returns: Array[(String, String)]) -> Unit with Exception
 fn dtd_unthreaded_interp_msg(_ tp: String) -> String
@@ -344,6 +350,14 @@ fn first_array_elem(_ e: Expr) -> Option[Expr]
 fn array_element_target(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
 fn infer_impl_target_expr(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
 fn infer_partial_target_expr(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
+fn value_part_type(value: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
+fn formal_positions_read(part: TypeExpr, actual: TypeExpr, formal: String, constructors: Array[String]) -> Array[TypeExpr]
+fn join_values(first: Option[TypeExpr], second: Option[TypeExpr]) -> Option[TypeExpr]
+fn held_type_row_into(rows: Array[(String, String)], name: String, value: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit
+fn element_held_type_into(rows: Array[(String, String)], name: String, iter: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit
+fn pattern_held_types_into(rows: Array[(String, String)], scrut: Expr, p: Pat, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Unit
+fn lacks_written_arguments(_ t: TypeExpr) -> Bool
+fn mutable_target_row_into(rows: Array[(String, String)], name: String) -> Unit
 fn function_arg_type(arg: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
 fn dtd_builtin_witness(_ name: String) -> Option[Expr]
 fn dtd_trait_declared_anywhere(stmts: Array[Stmt], trait_name: String) -> Bool
@@ -371,7 +385,17 @@ fn method_witness_call_dicts(dict_binds: Array[(String, String, String, Array[St
 // Formal positions.
 fn unknown_marker() -> String
 fn type_with_unread_arguments(_ head: String) -> TypeExpr
+fn unread_argument() -> TypeExpr
+fn absent_argument() -> TypeExpr
+fn empty_argument() -> TypeExpr
+fn is_missing_argument(_ t: TypeExpr) -> Bool
+fn has_missing_arguments(_ t: TypeExpr) -> Bool
 fn has_unread_arguments(_ t: TypeExpr) -> Bool
+fn changeable_part(_ t: TypeExpr) -> TypeExpr
+fn bound_type(t: TypeExpr, mutable: Bool) -> TypeExpr
+fn fill_absent_arguments(_ t: TypeExpr) -> TypeExpr
+fn join_types(a: TypeExpr, b: TypeExpr) -> Option[TypeExpr]
+fn unread_where_missing(_ t: TypeExpr) -> TypeExpr
 fn drop_unread_arguments(_ t: TypeExpr) -> TypeExpr
 fn ty_mentions_name(t: TypeExpr, name: String) -> Bool
 fn collect_formal_positions(ann: TypeExpr, actual: TypeExpr, formal: String, constructors: Array[String], out: Array[TypeExpr]) -> Unit
@@ -380,10 +404,12 @@ fn collect_formal_positions(ann: TypeExpr, actual: TypeExpr, formal: String, con
 fn mentions_scope_formal(_ t: TypeExpr) -> Bool
 fn element_read_array(_ e: Expr) -> Option[Expr]
 fn array_element_type(arr: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
+fn joined_argument_type(formal: String, type_params: Array[String], param_types: Array[Option[TypeExpr]], orig_args: Array[Expr], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr]
 fn nested_recv_binding(formal: String, type_params: Array[String], nested_recvs: Array[(String, Int, TypeExpr)], orig_args: Array[Expr], heads: Bool, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> NestedBinding
 
 // Witnessed equality.
-fn dtd_eq_witnessed_compare(l: Expr, r: Expr, rl: Expr, rr: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Option[Expr] with Exception
+fn formals_in_type(_ t: TypeExpr) -> Array[String]
+fn dtd_eq_witnessed_compare(op: String, boff: Int, l: Expr, r: Expr, rl: Expr, rr: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)], dict_binds: Array[(String, String, String, Array[String])], traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])]) -> Option[Expr] with Exception
 fn dtd_eq_operand_formals(l: Expr, r: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[String]
 fn dtd_eq_projection_residual(op: String, l: Expr, r: Expr, rl: Expr, rr: Expr, boff: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Expr
 fn opt_expr_is_some(_ e: Option[Expr]) -> Bool
@@ -500,7 +526,7 @@ fn extend_constructor_var_types(var_types: Array[(String, String)], name: String
 fn extend_var_types(var_types: Array[(String, String)], name: String, inferred: Option[String]) -> Array[(String, String)]
 
 // Let environments.
-fn let_body_var_types(name: String, val: Expr, body: Expr, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)]
+fn let_body_var_types(name: String, mutable: Bool, val: Expr, body: Expr, gens: Array[DictGen], struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)]
 fn let_rec_var_types(name: String, val: Expr, var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)]
 fn railway_bind_var_types(name: String, val: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Array[(String, String)]
 
@@ -547,6 +573,7 @@ fn is_assert_eq_call(callee: Expr, args: Array[Expr]) -> Bool
 
 // Interpolation types.
 fn interp_show_target(arg: Expr, derived_only: Bool, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String
+fn generic_value_render_type(arg: Expr, off: Int, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> Option[TypeExpr] with Exception
 fn interp_missing_show_type(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String
 fn interp_unresolved_array_call(arg: Expr, struct_sets: Array[(String, Array[String])], var_types: Array[(String, String)], fn_returns: Array[(String, String)]) -> String
 fn interp_ctor_arm_var_types(arg: Expr, ctor: String, binder: String, var_types: Array[(String, String)]) -> Array[(String, String)]
@@ -613,6 +640,8 @@ fn scope_formals_push(tparams: Array[String], bounds: Array[(String, Array[Strin
 fn scope_formals_pop() -> Unit
 fn formal_in_scope(_ n: String) -> Bool
 fn mark_formal_name(_ n: String) -> String
+fn mark_called_formal_name(_ n: String) -> String
+fn is_called_formal_name(_ n: String) -> Bool
 fn is_marked_formal_name(_ n: String) -> Bool
 fn formals_contain_source_name(formals: Array[String], n: String) -> Bool
 fn unmark_formal_name(_ n: String) -> String
@@ -723,6 +752,7 @@ fn eq_derived_comparator_reads_formal(_ head: String) -> Bool
 fn eq_derived_generic_refused(op: String, head: String, off: Int) -> Expr
 fn eq_formal_payload_refused(op: String, formals: Array[String], off: Int) -> Expr
 fn eq_projection_unreadable_refused(op: String, projection: String, off: Int) -> Expr
+fn eq_unread_result_refused(op: String, off: Int) -> Expr
 
 // Typed equality.
 fn eq_for_typed(fty0: TypeExpr, lhs: Expr, rhs: Expr, known_types: Array[String]) -> Expr

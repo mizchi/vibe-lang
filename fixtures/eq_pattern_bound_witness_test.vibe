@@ -1,0 +1,124 @@
+// Inside `[T: Eq]`, a value whose type mentions `T` compares through the witness of
+// `T` also when no annotation of its own says so: the payload that a pattern binds,
+// an element, a field of either. Each was compared by identity, so two equal
+// `Float64` payloads answered `false`.
+struct Pt {
+  n: Int
+} derive (Eq)
+
+enum Pick[A] {
+  Has(A);
+  Nope
+}
+
+enum Two[A, B] {
+  Left(A);
+  Both(A, B)
+}
+
+struct Cell[A] {
+  v: A
+}
+
+fn tupled[T: Eq](_ a: Pick[T], _ b: Pick[T]) -> Bool {
+  match (a, b) {
+    (Has(x), Has(y)) => x == y,
+    _ => false
+  }
+}
+
+fn differs[T: Eq](_ a: Pick[T], _ b: Pick[T]) -> Bool {
+  match (a, b) {
+    (Has(x), Has(y)) => x != y,
+    _ => false
+  }
+}
+
+fn nested[T: Eq](_ a: Pick[T], _ b: Pick[T]) -> Bool {
+  match a {
+    Has(x) => match b {
+      Has(y) => x == y,
+      Nope => false
+    },
+    Nope => false
+  }
+}
+
+fn is_bound[T: Eq](_ a: Pick[T], _ b: T) -> Bool {
+  if a is Has(x) {
+    x == b
+  } else {
+    false
+  }
+}
+
+fn guarded[T: Eq](_ a: Pick[T], _ b: T) -> Bool {
+  match a {
+    Has(x) if x == b => true,
+    _ => false
+  }
+}
+
+fn elements[T: Eq](_ a: Array[Option[T]], _ b: Array[Option[T]]) -> Bool {
+  a[0] == b[0]
+}
+
+fn bound_elements[T: Eq](_ a: Array[Option[T]], _ b: Array[Option[T]]) -> Bool {
+  let x = a[0]
+  let y = b[0]
+  x == y
+}
+
+fn second[T: Eq](_ a: Two[Int, (T, Int)], _ b: Two[Int, (T, Int)]) -> Bool {
+  match (a, b) {
+    (Both(_, x), Both(_, y)) => x == y,
+    _ => false
+  }
+}
+
+fn counted[T: Eq](_ xs: Array[Pick[T]], _ b: T) -> Int {
+  let mut n = 0
+  for x in xs {
+    match x {
+      Has(v) => if v == b {
+        n = n + 1
+      } else {
+        ()
+      },
+      Nope => ()
+    }
+  }
+  n
+}
+
+/// `Cell[T]` inside `Cell[Cell[T]]` is a smaller type, not a recursive one, which
+/// fails closed.
+fn cells[T: Eq](_ a: Cell[Cell[T]], _ b: Cell[Cell[T]]) -> Bool {
+  a == b
+}
+
+fn answers[T: Eq](_ a: T, _ b: T) -> Array[Bool] {
+  [
+    tupled(Has(a), Has(b)),
+    nested(Has(a), Has(b)),
+    is_bound(Has(a), b),
+    guarded(Has(a), b),
+    elements([Some(a)], [Some(b)]),
+    bound_elements([Some(a)], [Some(b)]),
+    second(Both(1, (a, 1)), Both(2, (b, 1))),
+    counted([Has(a), Nope, Has(a)], b) == 2,
+    cells(Cell::{ v: Cell::{ v: a } }, Cell::{ v: Cell::{ v: b } }),
+    !differs(Has(a), Has(b))
+  ]
+}
+
+test "equal contents are equal" {
+  inspect("\{answers(1.5, 1.5)}", content = "[true, true, true, true, true, true, true, true, true, true]")
+  inspect("\{answers(Pt::{ n: 1 }, Pt::{ n: 1 })}", content = "[true, true, true, true, true, true, true, true, true, true]")
+  inspect("\{answers(1, 1)}", content = "[true, true, true, true, true, true, true, true, true, true]")
+}
+
+test "different contents are not" {
+  inspect("\{answers(1.5, 2.5)}", content = "[false, false, false, false, false, false, false, false, false, false]")
+  inspect("\{answers(Pt::{ n: 1 }, Pt::{ n: 2 })}", content = "[false, false, false, false, false, false, false, false, false, false]")
+}

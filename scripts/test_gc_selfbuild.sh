@@ -343,6 +343,10 @@ if VIBE_TEST_CLI_WASM="$CLI_WASM" VIBE_TEST_BACKEND=gc \
     fixtures/applied_element_witness_test.vibe \
     fixtures/generic_result_witness_test.vibe \
     fixtures/inherited_trait_witness_test.vibe \
+    fixtures/unannotated_value_witness_test.vibe \
+    fixtures/eq_pattern_bound_witness_test.vibe \
+    fixtures/formal_argument_witness_test.vibe \
+    fixtures/generic_result_in_generic_test.vibe \
     fixtures/inherited_trait_method_slot_test.vibe \
     fixtures/derived_show_witness_test.vibe \
     fixtures/builtin_alias_beside_formal_test.vibe \

@@ -985,13 +985,8 @@ export fn dtd_formal_is_shadowed(_ n: String) -> Bool {
   seen > 1
 }
 
-/// #2737: the bound the INNERMOST binder of `n` declared, and whether that bound
-/// promises `member`.
-///
-/// `flatten_traits` runs at this pass's entry and copies a supertrait's methods
-/// into the sub-trait's sigs, so an inherited method counts -- the same reading
-/// `dtd_bound_entails_eq` relies on (#2739).
-export fn dtd_formal_bound_promises(traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], n: String, member: String) -> Bool {
+/// #2737: the bounds the INNERMOST binder of `n` declared.
+fn innermost_bounds(_ n: String) -> Array[String] {
   let mut i = Array::length(dtd_scope_formals)
   let mut keys = empty_str_array()
   let mut found = false
@@ -1004,20 +999,26 @@ export fn dtd_formal_bound_promises(traits: Array[(String, Array[(String, Array[
       ()
     }
   }
-  let mut j = 0
-  let mut promises = false
-  while j < Array::length(keys) {
-    match lookup_trait_sigs(traits = traits, name = trait_ref_name(Array::get(keys, at = j))) {
-      Some(sigs) => if str_array_contains(arr = method_names_of_sigs(sigs), val = member) {
-        promises = true
-        j = Array::length(keys)
-      } else {
-        j = j + 1
-      },
-      None => j = j + 1
-    }
-  }
-  promises
+  keys
+}
+
+/// #2737: the bound the INNERMOST binder of `n` declared, and whether that bound
+/// promises `member`.
+///
+/// `flatten_traits` runs at this pass's entry and copies a supertrait's methods
+/// into the sub-trait's sigs, so an inherited method counts -- the same reading
+/// `dtd_bound_entails_eq` relies on (#2739).
+export fn dtd_formal_bound_promises(traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], n: String, member: String) -> Bool {
+  Array::any(innermost_bounds(n), f = (key) -> match lookup_trait_sigs(traits = traits, name = trait_ref_name(key)) {
+    Some(sigs) => str_array_contains(arr = method_names_of_sigs(sigs), val = member),
+    None => false
+  })
+}
+
+/// Whether that bound promises an equality over `Self`, not a method of its name
+/// with another signature, which no `==` goes through.
+export fn dtd_formal_bound_promises_equality(traits: Array[(String, Array[(String, Array[TypeExpr], TypeExpr)])], n: String) -> Bool {
+  Array::any(innermost_bounds(n), f = (key) -> dtd_bound_entails_eq(key) && dtd_trait_has_self_eq_method(traits = traits, trait_name = key, method = dtd_eq_witness_method()))
 }
 
 /// #2737: was the INNERMOST binder of `n` pushed by a lambda (`rewrite_expr`'s

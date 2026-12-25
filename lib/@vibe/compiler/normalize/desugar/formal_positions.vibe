@@ -7,6 +7,10 @@ import @vibe/compiler/core {
   TypeExpr
 }
 
+import @vibe/ast {
+  impl_target_key
+}
+
 import ./equality_aliases.vibe {
   declared_type_name
 }
@@ -25,18 +29,189 @@ fn unread_marker() -> String {
   "?Unread"
 }
 
+/// The argument of a type parameter that no value inside a value has: that of
+/// `Lft(1)` for the `B` of `Eith[A, B]`.
+fn absent_argument_name() -> String {
+  "?Absent"
+}
+
+/// The same, in a value that can be changed to hold one later: an empty array.
+fn empty_argument_name() -> String {
+  "?Empty"
+}
+
 export fn type_with_unread_arguments(_ head: String) -> TypeExpr {
   TyApp(head, [TyName(unread_marker())])
+}
+
+export fn unread_argument() -> TypeExpr {
+  TyName(unread_marker())
+}
+
+export fn absent_argument() -> TypeExpr {
+  TyName(absent_argument_name())
+}
+
+export fn empty_argument() -> TypeExpr {
+  TyName(empty_argument_name())
+}
+
+fn is_missing_marker(_ n: String) -> Bool {
+  n == unread_marker() || n == absent_argument_name() || n == empty_argument_name()
+}
+
+/// Whether `t` stands for an argument that is not known, or that no value is
+/// there to tell.
+export fn is_missing_argument(_ t: TypeExpr) -> Bool {
+  match t {
+    TyName(n) => is_missing_marker(n),
+    _ => false
+  }
+}
+
+/// Whether an argument in `t` is not known, or no value of it is there to tell.
+export fn has_missing_arguments(_ t: TypeExpr) -> Bool {
+  has_unread_arguments(t) || ty_mentions_name(t = t, name = absent_argument_name()) || ty_mentions_name(t = t, name = empty_argument_name())
 }
 
 export fn has_unread_arguments(_ t: TypeExpr) -> Bool {
   ty_mentions_name(t = t, name = unread_marker())
 }
 
+/// `t` as the type of a part of a value that can be changed: what it has no
+/// value of now can be stored into it later.
+export fn changeable_part(_ t: TypeExpr) -> TypeExpr {
+  replace_marker(t = t, from = absent_argument_name(), to = TyName(empty_argument_name()))
+}
+
+/// `t` as the type of a binding, which outlives the changes made to its value;
+/// with `mutable`, of one that is assigned other values.
+export fn bound_type(t: TypeExpr, mutable: Bool) -> TypeExpr {
+  let settled = replace_marker(t = t, from = empty_argument_name(), to = unread_argument())
+  if mutable {
+    replace_marker(t = settled, from = absent_argument_name(), to = unread_argument())
+  } else {
+    settled
+  }
+}
+
+/// `t` at a call that no value of its missing arguments reaches: nothing reads
+/// them, so any type does.
+export fn fill_absent_arguments(_ t: TypeExpr) -> TypeExpr {
+  replace_marker(t = changeable_part(t), from = empty_argument_name(), to = TyName("Unit"))
+}
+
+fn replace_marker(t: TypeExpr, from: String, to: TypeExpr) -> TypeExpr {
+  match t {
+    TyName(n) => if n == from {
+      to
+    } else {
+      t
+    },
+    TyApp(head, args) => TyApp(head, for arg in args {
+      replace_marker(t = arg, from = from, to = to)
+    }),
+    TyTuple(items) => TyTuple(for item in items {
+      replace_marker(t = item, from = from, to = to)
+    }),
+    TyFn(params, result, effect) => TyFn(params, replace_marker(t = result, from = from, to = to), effect),
+    TyUnit => t
+  }
+}
+
+/// The type of two values of one type, each of which can lack an argument the
+/// other tells: `Lft(1)` and `Rgt("a")`. An argument that is not read in one
+/// is the other's, but it is not absent: the first can have a value of it. None
+/// where they disagree.
+export fn join_types(a: TypeExpr, b: TypeExpr) -> Option[TypeExpr] {
+  match (a, b) {
+    (TyName(n), _) => if is_missing_marker(n) {
+      Some(join_marker(marker = n, t = b))
+    } else {
+      match b {
+        TyName(m) => if is_missing_marker(m) {
+          Some(join_marker(marker = m, t = a))
+        } else if n == m {
+          Some(a)
+        } else {
+          None
+        },
+        _ => None
+      }
+    },
+    (_, TyName(m)) => if is_missing_marker(m) {
+      Some(join_marker(marker = m, t = a))
+    } else {
+      None
+    },
+    (TyApp(h, xs), TyApp(k, ys)) => if h != k {
+      None
+    } else if only_unread(xs) {
+      Some(unread_where_missing(b))
+    } else if only_unread(ys) {
+      Some(unread_where_missing(a))
+    } else match join_each(xs = xs, ys = ys) {
+      Some(args) => Some(TyApp(h, args)),
+      None => None
+    },
+    (TyTuple(xs), TyTuple(ys)) => match join_each(xs = xs, ys = ys) {
+      Some(items) => Some(TyTuple(items)),
+      None => None
+    },
+    _ => if impl_target_key(a) == impl_target_key(b) {
+      Some(a)
+    } else {
+      None
+    }
+  }
+}
+
+fn only_unread(_ args: Array[TypeExpr]) -> Bool {
+  Array::length(args) == 1 && (match Array::get(args, at = 0) {
+    TyName(n) => n == unread_marker(),
+    _ => false
+  })
+}
+
+fn join_marker(marker: String, t: TypeExpr) -> TypeExpr {
+  if marker == absent_argument_name() {
+    t
+  } else if marker == empty_argument_name() {
+    changeable_part(t)
+  } else {
+    unread_where_missing(t)
+  }
+}
+
+/// `t` as the type of a value beside one that is not read, which can have
+/// values where this one has none.
+export fn unread_where_missing(_ t: TypeExpr) -> TypeExpr {
+  bound_type(t = t, mutable = true)
+}
+
+fn join_each(xs: Array[TypeExpr], ys: Array[TypeExpr]) -> Option[Array[TypeExpr]] {
+  let out: Array[TypeExpr] = []
+  if Array::length(xs) == Array::length(ys) {
+    for i, x in xs {
+      match join_types(a = x, b = Array::get(ys, at = i)) {
+        Some(t) => Array::push(out, value = t),
+        None => ()
+      }
+    }
+  } else {
+    ()
+  }
+  if Array::length(out) == Array::length(xs) && Array::length(xs) == Array::length(ys) {
+    Some(out)
+  } else {
+    None
+  }
+}
+
 /// `t` with the types whose arguments are not known spelled by their name.
 export fn drop_unread_arguments(_ t: TypeExpr) -> TypeExpr {
   match t {
-    TyApp(head, args) => if Array::length(args) == 1 && has_unread_arguments(t) && (Array::get(args, at = 0) is TyName(_)) {
+    TyApp(head, args) => if Array::any(args, f = is_missing_argument) {
       TyName(head)
     } else {
       TyApp(head, for arg in args {
@@ -121,9 +296,9 @@ export fn collect_formal_positions(ann: TypeExpr, actual: TypeExpr, formal: Stri
           i = i + 1
         }
       } else {
-        collect_unknown_positions(ann = ann, formal = formal, out = out)
+        collect_unread_positions(ann = ann, actual = actual, formal = formal, out = out)
       },
-      _ => collect_unknown_positions(ann = ann, formal = formal, out = out)
+      _ => collect_unread_positions(ann = ann, actual = actual, formal = formal, out = out)
     },
     TyTuple(xs) => match actual {
       TyTuple(ys) => if Array::length(xs) == Array::length(ys) {
@@ -133,24 +308,30 @@ export fn collect_formal_positions(ann: TypeExpr, actual: TypeExpr, formal: Stri
           i = i + 1
         }
       } else {
-        collect_unknown_positions(ann = ann, formal = formal, out = out)
+        collect_unread_positions(ann = ann, actual = actual, formal = formal, out = out)
       },
-      _ => collect_unknown_positions(ann = ann, formal = formal, out = out)
+      _ => collect_unread_positions(ann = ann, actual = actual, formal = formal, out = out)
     },
     // A function's RESULT is read; its parameters carry no value of the
     // formal into the callee (`find_nested_recv_indices`). A function
     // argument is never absent: it can always be called.
     TyFn(_, aret, _) => match actual {
       TyFn(_, bret, _) => collect_formal_positions(ann = aret, actual = bret, formal = formal, constructors = constructors, out = out),
-      _ => collect_unknown_positions(ann = aret, formal = formal, out = out)
+      _ => collect_unread_positions(ann = aret, actual = actual, formal = formal, out = out)
     },
     _ => ()
   }
 }
 
-fn collect_unknown_positions(ann: TypeExpr, formal: String, out: Array[TypeExpr]) -> Unit {
+/// The positions of `formal` in `ann` where `actual` has another shape. A
+/// missing argument (`[]` for an `Array[Option[T]]`) is missing at each of them.
+fn collect_unread_positions(ann: TypeExpr, actual: TypeExpr, formal: String, out: Array[TypeExpr]) -> Unit {
   if ty_mentions_name(t = ann, name = formal) {
-    Array::push(out, value = TyName(unknown_marker()))
+    Array::push(out, value = if is_missing_argument(actual) {
+      actual
+    } else {
+      TyName(unknown_marker())
+    })
   } else {
     ()
   }

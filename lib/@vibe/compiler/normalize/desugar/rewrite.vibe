@@ -162,6 +162,7 @@ import ./inspect_rewrite.vibe {
 
 import ./interpolation_types.vibe {
   dtd_erased_top_formal_head,
+  generic_value_render_type,
   interp_arg_is_bool,
   interp_arg_is_char,
   interp_arg_is_double,
@@ -1356,6 +1357,18 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         // its one derived `to_string` erases the formals.
         // #3434: the type queries below read a masked name as unknown.
         let cvt = render_classify_var_types(var_types = var_types, arg = Array::get(args, at = 0))
+        match generic_value_render_type(arg = Array::get(args, at = 0), off = off, struct_sets = struct_sets, var_types = cvt, fn_returns = fn_returns) {
+          Some(t) => {
+            let v = show_tmp_name()
+            let bound = rewrite_expr(expr = Array::get(args, at = 0), gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
+            return ELet(v, bound, rewrite_expr(expr = ECall(callee, [
+              EIdent(v, -1)
+            ], off, callee_resolution), gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = seed_var_types(params = [
+              (v, Some(t))
+            ], tparams = dtd_scope_formals, base = var_types), fn_returns = fn_returns), -1)
+          },
+          None => ()
+        }
         let generic_syn_sh = interp_shape(infer_shape(e = Array::get(args, at = 0), struct_sets = struct_sets, var_types = cvt, fn_returns = fn_returns))
         // #3074: the checker's render row supplies the instantiation where the
         // syntax does not (a call result, a binder it never recorded).
@@ -1904,7 +1917,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       let new_val = rewrite_expr(expr = val, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
       // The binding's rows are appended to `var_types` in place.
       let mark = Array::length(var_types)
-      let body_vars = let_body_var_types(name = name, val = val, body = body, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      let body_vars = let_body_var_types(name = name, mutable = false, val = val, body = body, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       local_show_shim_enter(name = name, val = val)
       let new_body = rewrite_expr(expr = body, gens = body_gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
       local_show_shim_pop()
@@ -1927,7 +1940,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
       let new_val = rewrite_expr(expr = val, gens = gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = var_types, fn_returns = fn_returns)
       // The binding's rows are appended to `var_types` in place.
       let mark = Array::length(var_types)
-      let body_vars = let_body_var_types(name = name, val = val, body = body, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
+      let body_vars = let_body_var_types(name = name, mutable = true, val = val, body = body, gens = gens, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns)
       local_show_shim_enter(name = name, val = val)
       let new_body = rewrite_expr(expr = body, gens = body_gens, traits = traits, struct_sets = struct_sets, dict_binds = dict_binds, var_types = body_vars, fn_returns = fn_returns)
       local_show_shim_pop()
@@ -2100,7 +2113,7 @@ fn rewrite_expr(expr: Expr, gens: Array[DictGen], traits: Array[(String, Array[(
         let witnessed = if empty_lit_l || empty_lit_r {
           None
         } else {
-          dtd_eq_witnessed_compare(l = l, r = r, rl = rl, rr = rr, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits)
+          dtd_eq_witnessed_compare(op = op, boff = boff, l = l, r = r, rl = rl, rr = rr, struct_sets = struct_sets, var_types = var_types, fn_returns = fn_returns, dict_binds = dict_binds, traits = traits)
         }
         if empty_lit_l || empty_lit_r {
           // An empty LITERAL decides the answer on its own: the array it is

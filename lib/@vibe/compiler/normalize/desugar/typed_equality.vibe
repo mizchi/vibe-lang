@@ -5,7 +5,7 @@ import @vibe/compiler/core {
 }
 
 import @vibe/ast {
-  builtin_ref
+  builtin_ref, impl_target_key
 }
 
 import @vibe/core {
@@ -71,6 +71,8 @@ import ./state.vibe {
   dtd_eq_invisible_nominals,
   dtd_eq_type_owners,
   dtd_eq_witness_inline_stack,
+  dtd_eq_witness_recursive,
+  dtd_eq_witness_unclosed,
   dtd_scope_formals
 }
 
@@ -191,7 +193,7 @@ fn eq_component_type(_ t: TypeExpr) -> TypeExpr {
 ///     separate function the dictionary parameter is not in scope of;
 ///   - a declared generic enum or struct expands inline for the same reason,
 ///     with each payload or field substituted; a type met again inside its own
-///     expansion (`List[T]`) fails closed, as its specialization does;
+///     expansion (`List[T]`) calls the comparison being generated;
 ///   - a `Map` keyed or valued by the formal fails closed: its helper cannot
 ///     reach the dictionary either.
 ///
@@ -212,7 +214,7 @@ fn eq_for_typed_witnessed(fty: TypeExpr, lhs: Expr, rhs: Expr, known_types: Arra
     } else if head == "Array" && Array::length(args) == 1 {
       Some(eq_inline_array_witnessed(elem = Array::get(args, at = 0), lhs = lhs, rhs = rhs, known_types = known_types))
     } else if head == "Map" || head == "StringMap" {
-      Some(eq_trap())
+      Some(eq_witness_unclosed())
     } else if (head == "Option" || head == "Result") && eq_builtin_enum_arm_applies(head) && !eq_builtin_head_owned_by_nonenum(head) {
       None
     } else if eq_has_explicit_equals(head) {
@@ -247,22 +249,42 @@ fn eq_inline_array_witnessed(elem: TypeExpr, lhs: Expr, rhs: Expr, known_types: 
   ELet(la, lhs, ELet(lb, rhs, body, -1), -1)
 }
 
+fn names_in_type(_ t: TypeExpr) -> Int {
+  let mut count = 0
+  let _ = rename_type_names(t = t, rename = (n) -> {
+    count = count + 1
+    n
+  })
+  count
+}
+
+/// The comparison of two values of a generic type whose arguments name a type
+/// parameter with a witness. A recursive type (`List[T]`) compares through a
+/// local recursive function. One whose arguments grow at each step (`Nest[T]`
+/// holding a `Nest[Array[T]]`) needs a new comparator for each, and fails
+/// closed.
 fn eq_inline_generic_witnessed(head: String, args: Array[TypeExpr], lhs: Expr, rhs: Expr, known_types: Array[String]) -> Expr {
-  let mut on_stack = false
-  for h in dtd_eq_witness_inline_stack {
-    if h == head {
-      on_stack = true
+  let size = names_in_type(TyApp(head, args))
+  let key = impl_target_key(TyApp(head, args))
+  let mut smaller = 0
+  for entry in dtd_eq_witness_inline_stack {
+    if entry.2 == key {
+      Array::push(dtd_eq_witness_recursive, value = entry.3)
+      return ECall(EIdent(entry.3, -1), [lhs, rhs], -1, [])
+    } else if entry.0 == head && entry.1 < size {
+      smaller = smaller + 1
     } else {
       ()
     }
   }
-  if on_stack {
-    eq_trap()
+  if smaller >= 3 {
+    eq_witness_unclosed()
   } else {
-    Array::push(dtd_eq_witness_inline_stack, value = head)
     let uid = idx_str(eq_tuple_uid_next())
     let ln = String::concat("__weq_l", uid)
     let rn = String::concat("__weq_r", uid)
+    let comparator = String::concat("__weq_f", uid)
+    Array::push(dtd_eq_witness_inline_stack, value = (head, size, key, comparator))
     let mut body = eq_trap()
     for decl in dtd_eq_generic_structs {
       let (sname, formals, fields) = decl
@@ -319,8 +341,22 @@ fn eq_inline_generic_witnessed(head: String, args: Array[TypeExpr], lhs: Expr, r
       }
     }
     Array::truncate(dtd_eq_witness_inline_stack, length = Array::length(dtd_eq_witness_inline_stack) - 1)
-    ELet(ln, lhs, ELet(rn, rhs, body, -1), -1)
+    if str_array_contains(arr = dtd_eq_witness_recursive, val = comparator) {
+      ELetRec(comparator, EFn([], [], [(ln, None), (rn, None)], Some(TyName("Bool")), None, body), ECall(EIdent(comparator, -1), [
+        lhs,
+        rhs
+      ], -1, []))
+    } else {
+      ELet(ln, lhs, ELet(rn, rhs, body, -1), -1)
+    }
   }
+}
+
+/// A comparison under a witness that has no comparator, for a caller that can
+/// refuse it (`dtd_eq_witness_unclosed`).
+fn eq_witness_unclosed() -> Expr {
+  Array::set(dtd_eq_witness_unclosed, at = 0, value = Array::get(dtd_eq_witness_unclosed, at = 0) + 1)
+  eq_trap()
 }
 
 fn eq_for_typed_plain(fty0: TypeExpr, lhs: Expr, rhs: Expr, known_types: Array[String]) -> Expr {

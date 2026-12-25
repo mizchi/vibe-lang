@@ -513,14 +513,38 @@ ur_refused fixtures/err_eq_erased_constructor_witness_refused.vibe 'the type par
 ur_refused fixtures/err_eq_erased_constructor_witness_refused.vibe 'the type parameter `F` is erased here, so there is no `Eq` witness that compares a `Cell[F[Int]]` by content' 'compare at a concrete type, or take the comparison as a parameter' gc 'fixtures/err_eq_erased_constructor_witness_refused.vibe: line 12:3'
 # #4284: the value is known by the name of its type only, without the arguments
 # that its witness reads.
-ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 19:6'
-ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 19:6'
+ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 24:6'
+ur_refused fixtures/err_eq_unknown_witness_arguments_refused.vibe 'the type needed for `Eq` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_eq_unknown_witness_arguments_refused.vibe: line 24:6'
 # #4310: the same for the renderer that `derive (Show)` generates, and for a
 # field whose own type has none.
-ur_refused fixtures/err_show_unknown_witness_arguments_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_show_unknown_witness_arguments_refused.vibe: line 23:18'
-ur_refused fixtures/err_show_unknown_witness_arguments_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_show_unknown_witness_arguments_refused.vibe: line 23:18'
+ur_refused fixtures/err_show_unknown_witness_arguments_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_show_unknown_witness_arguments_refused.vibe: line 28:18'
+ur_refused fixtures/err_show_unknown_witness_arguments_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_show_unknown_witness_arguments_refused.vibe: line 28:18'
 ur_refused fixtures/err_show_witness_field_without_renderer_refused.vibe 'a value of type `Plain`: it has no Show renderer' 'add `derive(Show)` to `Plain`' linear 'fixtures/err_show_witness_field_without_renderer_refused.vibe: line 21:18'
 ur_refused fixtures/err_show_witness_field_without_renderer_refused.vibe 'a value of type `Plain`: it has no Show renderer' 'add `derive(Show)` to `Plain`' gc 'fixtures/err_show_witness_field_without_renderer_refused.vibe: line 21:18'
+# #4310: a value that holds none of its type argument. What is stored in it later
+# does not say so to the call, which printed the address of the stored value.
+ur_refused fixtures/err_show_empty_value_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_show_empty_value_refused.vibe: line 19:18'
+ur_refused fixtures/err_show_empty_value_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_show_empty_value_refused.vibe: line 19:18'
+ur_refused fixtures/err_show_stored_value_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' linear 'fixtures/err_show_stored_value_refused.vibe: line 17:18'
+ur_refused fixtures/err_show_stored_value_refused.vibe 'the type needed for `Show` is not available here' 'add an explicit type annotation to the argument binding' gc 'fixtures/err_show_stored_value_refused.vibe: line 17:18'
+# #4315: the bare type parameter that a called generic function returns is not the
+# caller's of the same name.
+ur_refused fixtures/err_show_called_type_parameter_refused.vibe 'the type `T` stands for is needed for its `Show` witness and is not available here' 'annotate the argument this call reads `T` from' linear 'fixtures/err_show_called_type_parameter_refused.vibe: line 26:24'
+ur_refused fixtures/err_show_called_type_parameter_refused.vibe 'the type `T` stands for is needed for its `Show` witness and is not available here' 'annotate the argument this call reads `T` from' gc 'fixtures/err_show_called_type_parameter_refused.vibe: line 26:24'
+# #4315: `==` and an interpolation of such a result, where the arguments of the
+# call do not tell its type: they compared by identity and printed an address.
+ur_refused fixtures/err_eq_unread_result_refused.vibe 'this `==` compares a value that a generic function returned' 'bind the compared values with their complete type first (`let a: <type> = ...`)' linear 'fixtures/err_eq_unread_result_refused.vibe: line 12:6'
+ur_refused fixtures/err_eq_unread_result_refused.vibe 'this `==` compares a value that a generic function returned' 'bind the compared values with their complete type first (`let a: <type> = ...`)' gc 'fixtures/err_eq_unread_result_refused.vibe: line 12:6'
+ur_refused fixtures/err_interp_unread_result_refused.vibe 'a generic function returned it, and the arguments of that call do not tell its type here' 'bind the interpolated value with its complete type first (`let v: <type> = ...`)' linear 'fixtures/err_interp_unread_result_refused.vibe: line 14:4'
+ur_refused fixtures/err_interp_unread_result_refused.vibe 'a generic function returned it, and the arguments of that call do not tell its type here' 'bind the interpolated value with its complete type first (`let v: <type> = ...`)' gc 'fixtures/err_interp_unread_result_refused.vibe: line 14:4'
+ur_refused fixtures/err_interp_shadowed_result_refused.vibe 'the renderer of this value cannot be chosen between them' 'rename the nested type parameter `T`' linear 'fixtures/err_interp_shadowed_result_refused.vibe: line 35:6'
+ur_refused fixtures/err_interp_shadowed_result_refused.vibe 'the renderer of this value cannot be chosen between them' 'rename the nested type parameter `T`' gc 'fixtures/err_interp_shadowed_result_refused.vibe: line 35:6'
+# #4298: a dictionary for a type that names the caller's type parameter, which has
+# no dictionary of its own or no comparison that can be generated.
+ur_refused fixtures/err_eq_formal_argument_unbounded_refused.vibe 'the `Eq` witness of a `Cell[T]` reads a value of `T`, which is erased here' 'write `[T: Eq]` where the type parameter `T` is declared' linear 'fixtures/err_eq_formal_argument_unbounded_refused.vibe: line 12:3'
+ur_refused fixtures/err_eq_formal_argument_unbounded_refused.vibe 'the `Eq` witness of a `Cell[T]` reads a value of `T`, which is erased here' 'write `[T: Eq]` where the type parameter `T` is declared' gc 'fixtures/err_eq_formal_argument_unbounded_refused.vibe: line 12:3'
+ur_refused fixtures/err_eq_formal_argument_no_comparator_refused.vibe 'no `Eq` witness can be built for a `Cell[T]` whose type parameter is erased here' 'compare at a concrete type, or take the comparison as a parameter' linear 'fixtures/err_eq_formal_argument_no_comparator_refused.vibe: line 12:3'
+ur_refused fixtures/err_eq_formal_argument_no_comparator_refused.vibe 'no `Eq` witness can be built for a `Cell[T]` whose type parameter is erased here' 'compare at a concrete type, or take the comparison as a parameter' gc 'fixtures/err_eq_formal_argument_no_comparator_refused.vibe: line 12:3'
 # #4265: and for a call through a local of unknown type that hides a top-level function, which
 # that function's result used to type.
 ur_refused fixtures/err_shadowed_function_witness_refused.vibe 'the type `F` stands for is needed for its `Tag` witness and is not available here' 'annotate the argument this call reads `F` from' linear 'fixtures/err_shadowed_function_witness_refused.vibe: line 33:3'
@@ -545,8 +569,8 @@ ur_refused fixtures/err_eq_projection_unreadable_refused.vibe 'a field its struc
 # position by reference (each answered `false` for equal values), so the build
 # is refused at the operator with the annotation edit. The annotated twins
 # answer by content in fixtures/eq_derived_generic_annotated_witness_test.vibe.
-ur_refused fixtures/err_eq_derived_generic_struct_refused.vibe 'the derived `Box::equals` compares a field or payload typed by a type parameter by reference' 'annotate the compared values with their complete type (`let a: Box[<type>] = ...`)' linear 'fixtures/err_eq_derived_generic_struct_refused.vibe: line 23:5'
-ur_refused fixtures/err_eq_derived_generic_struct_refused.vibe 'the derived `Box::equals` compares a field or payload typed by a type parameter by reference' 'annotate the compared values with their complete type (`let a: Box[<type>] = ...`)' gc 'fixtures/err_eq_derived_generic_struct_refused.vibe: line 23:5'
+ur_refused fixtures/err_eq_derived_generic_struct_refused.vibe 'the derived `Box::equals` compares a field or payload typed by a type parameter by reference' 'annotate the compared values with their complete type (`let a: Box[<type>, <type>] = ...`)' linear 'fixtures/err_eq_derived_generic_struct_refused.vibe: line 25:5'
+ur_refused fixtures/err_eq_derived_generic_struct_refused.vibe 'the derived `Box::equals` compares a field or payload typed by a type parameter by reference' 'annotate the compared values with their complete type (`let a: Box[<type>, <type>] = ...`)' gc 'fixtures/err_eq_derived_generic_struct_refused.vibe: line 25:5'
 ur_refused fixtures/err_eq_derived_generic_enum_refused.vibe 'the derived `Wr::equals` compares a field or payload typed by a type parameter by reference' 'annotate the compared values with their complete type (`let a: Wr[<type>, <type>] = ...`)' linear 'fixtures/err_eq_derived_generic_enum_refused.vibe: line 20:5'
 ur_refused fixtures/err_eq_formal_payload_refused.vibe 'compares values with a payload typed by `T`' 'annotate the compared values with their complete type' linear 'fixtures/err_eq_formal_payload_refused.vibe: line 25:5'
 ur_refused fixtures/err_eq_formal_payload_refused.vibe 'compares values with a payload typed by `T`' 'annotate the compared values with their complete type' gc 'fixtures/err_eq_formal_payload_refused.vibe: line 25:5'
