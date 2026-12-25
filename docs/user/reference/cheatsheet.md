@@ -1941,8 +1941,10 @@ uses: a field, a payload, an operation, or a type this file does not import.
 An effect repeated with the same operations is accepted, in any order; for a
 standard effect such as `Fs`, only the operations both files list are compared.
 A type that an imported signature names directly is to be imported, not repeated.
-An effect that the imported function handles itself is not in its row, so it does
-not count.
+What counts is what the import's signature or declaration names. An effect that a
+function handles itself is not in its row and does not count, but one in the row
+of its callback parameter does. An effect that this file imports and then
+replaces with its own counts only where another import uses it.
 
 An exception kind may not name a type parameter of its declaration
 (`with Exception[T]`, #3002): a row is never substituted at a call site, so throw

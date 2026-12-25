@@ -1419,6 +1419,28 @@ fn engine_local_declaration_names(_ stmts: Array[Stmt]) -> Array[String] {
   }
   out
 }
+/// The names this module declares an `effect` by.
+fn engine_local_effect_names(_ stmts: Array[Stmt]) -> Array[String] {
+  let out: Array[String] = []
+  for stmt in stmts {
+    match stmt {
+      SEffectDef(_, name, _, _, _) => Array::push(out, value = name),
+      _ => ()
+    }
+  }
+  out
+}
+/// Whether this module's own `effect` replaces the one `item` selects. A type
+/// or an effect set of the name does not: the operations stay in reach.
+fn engine_import_is_replaced_effect(def: TypeDef, item: ImportItem, local_effects: Array[String]) -> Bool {
+  match def {
+    TDEffect(_, _, _, _, _) => contains_str(arr = local_effects, target = match item.alias {
+      Some(alias) => alias,
+      None => item.name
+    }),
+    _ => false
+  }
+}
 fn engine_foreign_declaration_listed(foreign: Array[(String, Type)], name: String) -> Bool {
   let mut listed = false
   for row in foreign {
@@ -1432,14 +1454,16 @@ fn engine_foreign_declaration_listed(foreign: Array[(String, Type)], name: Strin
 /// dependency are written in terms of, when they are: a type or effect an
 /// imported value's signature, declaration or trait names, or one those name in
 /// turn. Selecting a declaration is not a use of it, so `import ./a { Dice }`
-/// beside this module's own `Dice` stays a shadowed name (#2292). Whether the
+/// beside this module's own `Dice` stays a shadowed name (#2292), and an effect
+/// that one of `local_effects` replaces brings in none of the names its
+/// operations use: no code here reaches them through it. Whether the
 /// two are the same declaration is the checker's to say, once this module's own
 /// is resolved (`foreign_declaration_errors`). A name is listed once: two
 /// imports that mean different declarations by it are refused on their own.
 ///
 /// A contract's generated type stub is exempt, as in
 /// `engine_foreign_type_name_collisions`.
-fn engine_note_foreign_declarations(view: DependencyInterfaceView, raw_path: String, resolved: String, names: Array[ImportItem], local_names: Array[String], foreign: Array[(String, Type)]) -> Unit {
+fn engine_note_foreign_declarations(view: DependencyInterfaceView, raw_path: String, resolved: String, names: Array[ImportItem], local_names: Array[String], local_effects: Array[String], foreign: Array[(String, Type)]) -> Unit {
   let wanted: Array[String] = []
   if !engine_is_vpkg_types_stub_path(resolved) {
     for name in local_names {
@@ -1457,8 +1481,10 @@ fn engine_note_foreign_declarations(view: DependencyInterfaceView, raw_path: Str
       }
       if contains_str(arr = view.selectable, target = item.name) {
         match find_typedef(defs = view.defs, name = item.name) {
-          Some(def) => for name in engine_typedef_reference_names(def) {
-            Array::push(roots, value = name)
+          Some(def) => if !engine_import_is_replaced_effect(def = def, item = item, local_effects = local_effects) {
+            for name in engine_typedef_reference_names(def) {
+              Array::push(roots, value = name)
+            }
           },
           None => ()
         }
@@ -2182,10 +2208,11 @@ export fn engine_build_import_envs_using_interfaces(stmts: Array[Stmt], base_dir
   let trait_claims = array_empty()
   let local_types = engine_local_declared_type_names(stmts)
   let local_names = engine_local_declaration_names(stmts)
+  let local_effects = engine_local_effect_names(stmts)
   let foreign: Array[(String, Type)] = []
   let note_foreign = (raw_path: String, resolved: String, names: Array[ImportItem]) -> {
     match engine_dependency_interface_lookup(interfaces = interfaces, path = resolved) {
-      Some(view) => engine_note_foreign_declarations(view = view, raw_path = raw_path, resolved = resolved, names = names, local_names = local_names, foreign = foreign),
+      Some(view) => engine_note_foreign_declarations(view = view, raw_path = raw_path, resolved = resolved, names = names, local_names = local_names, local_effects = local_effects, foreign = foreign),
       None => ()
     }
   }
