@@ -221,13 +221,22 @@ test "perceus: while-body binding is dropped in the loop" {
   assert(count_drops(plan = plan, name = "t") == 1)
 }
 
-/// A for-in element binding only borrowed in the body is dropped per iteration.
-test "perceus: for-in element binding is dropped" {
+/// A for-in element is a view into the iterable, which releases it (#4294).
+test "perceus: for-in element binding has no drop" {
   // for x in xs { x.0 }
   let body = EDot(EIdent("x", -1), "0", -1, -1)
   let forin = EForIn("x", None, EIdent("xs", -1), body, -1)
   let plan = build_perceus_plan(forin)
-  assert(count_drops(plan = plan, name = "x") == 1)
+  assert(count_drops(plan = plan, name = "x") == 0)
+}
+
+/// Another name for the element takes no reference, so it drops none.
+test "perceus: an alias of a for-in element has no drop" {
+  // for x in xs { let r = x; r.0 }
+  let body = ELet("r", EIdent("x", -1), EDot(EIdent("r", -1), "0", -1, -1), -1)
+  let forin = EForIn("x", None, EIdent("xs", -1), body, -1)
+  let plan = build_perceus_plan(forin)
+  assert(count_drops(plan = plan, name = "r") == 0)
 }
 
 /// A closure environment duplicates its heap captures, so the defining

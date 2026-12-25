@@ -663,7 +663,7 @@ export fn md_consume_count_pre(e: Expr, name: String, bfns: Array[String], bmask
 /// Count only consumes for which codegen has not already emitted a retain at
 /// the occurrence. A store-dup row is keyed by both name and source offset.
 export fn md_consume_count_pre_store(e: Expr, name: String, bfns: Array[String], bmasks_zeroed: Array[Int], store_names: Array[String], store_offs: Array[Int]) -> Int {
-  md_cc_go_store(e = e, name = name, bfns = bfns, bmasks = bmasks_zeroed, store_names = store_names, store_offs = store_offs, view = false)
+  md_cc_go_store(e = e, name = name, bfns = bfns, bmasks = bmasks_zeroed, store_names = store_names, store_offs = store_offs, view = MdOwning)
 }
 
 /// md_consume_count_pre for a name that is a borrowed VIEW nothing in the
@@ -675,19 +675,24 @@ export fn md_consume_count_pre_store(e: Expr, name: String, bfns: Array[String],
 /// Perceus plan counts it too. Counting it here dup'd the view once per call
 /// with nothing to release that reference, so a closure reading `p.y` leaked
 /// `p`'s block on every invocation, and `Wrap(q) => q.y` leaked `q`'s.
+/// The array that a `for` runs over is read in the same way.
 ///
 /// The owning count (md_consume_count_pre) is unchanged: its predicate
 /// callers -- param heap inference, the self-assignment release, slot
 /// retains -- read a projection as a use that keeps the name alive.
 export fn md_view_consume_count_pre(e: Expr, name: String, bfns: Array[String], bmasks_zeroed: Array[Int]) -> Int {
   md_cc_go_store(e = e, name = name, bfns = bfns, bmasks = bmasks_zeroed, store_names = [
-  ], store_offs = [], view = true)
+  ], store_offs = [], view = MdReadsInPlace)
 }
 
 /// md_view_consume_count_pre that skips occurrences codegen already retained
 /// (the md_consume_count_pre_store rows).
+///
+/// The array that a `for` runs over does count here: the arm may assign to the
+/// variable that owns it (`match o { Some(xs) => for x in xs { o = None } }`),
+/// so the bind keeps a reference, and `mpr_compile_arm` releases it.
 export fn md_view_consume_count_pre_store(e: Expr, name: String, bfns: Array[String], bmasks_zeroed: Array[Int], store_names: Array[String], store_offs: Array[Int]) -> Int {
-  md_cc_go_store(e = e, name = name, bfns = bfns, bmasks = bmasks_zeroed, store_names = store_names, store_offs = store_offs, view = true)
+  md_cc_go_store(e = e, name = name, bfns = bfns, bmasks = bmasks_zeroed, store_names = store_names, store_offs = store_offs, view = MdRetained)
 }
 
 /// md_consume_count with the USER borrow-param set threaded through the
@@ -714,15 +719,25 @@ fn md_store_dup_occurrence(name: String, off: Int, store_names: Array[String], s
   found
 }
 
+/// Which count md_cc_go_store takes.
+enum MdCount {
+  // The name owns its value.
+  MdOwning;
+  // The name is a view that is retained once for each use counted.
+  MdRetained;
+  // The name is a view of a value that stays alive as long as the body runs.
+  MdReadsInPlace
+}
+
 fn md_cc_go(e: Expr, name: String, bfns: Array[String], bmasks: Array[Int]) -> Int {
   md_cc_go_store(e = e, name = name, bfns = bfns, bmasks = bmasks, store_names = [
-  ], store_offs = [], view = false)
+  ], store_offs = [], view = MdOwning)
 }
 
 /// An operator's operand: a bare name is read in place, anything else is
 /// walked for the consumes inside it. #3629: an operand the desugar marked as
 /// a float is read through the mark, as `pc_operand_count` reads it.
-fn md_cc_operand_store(e_in: Expr, name: String, bfns: Array[String], bmasks: Array[Int], store_names: Array[String], store_offs: Array[Int], view: Bool) -> Int {
+fn md_cc_operand_store(e_in: Expr, name: String, bfns: Array[String], bmasks: Array[Int], store_names: Array[String], store_offs: Array[Int], view: MdCount) -> Int {
   let e = float_operand_unmarked(e_in)
   match e {
     EIdent(_, _) => 0,
@@ -730,7 +745,7 @@ fn md_cc_operand_store(e_in: Expr, name: String, bfns: Array[String], bmasks: Ar
   }
 }
 
-fn md_cc_go_store(e: Expr, name: String, bfns: Array[String], bmasks: Array[Int], store_names: Array[String], store_offs: Array[Int], view: Bool) -> Int {
+fn md_cc_go_store(e: Expr, name: String, bfns: Array[String], bmasks: Array[Int], store_names: Array[String], store_offs: Array[Int], view: MdCount) -> Int {
   match e {
     EInt(_) => 0,
     EFloat(_) => 0,
@@ -834,7 +849,16 @@ fn md_cc_go_store(e: Expr, name: String, bfns: Array[String], bmasks: Array[Int]
       }
       acc
     },
-    EForIn(_, _, it, b, _) => md_cc_go_store(e = it, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view) + md_cc_go_store(e = b, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view),
+    EForIn(_, _, it, b, _) => {
+      // The loop reads a named array and leaves it to its owner
+      // (compile_forin_loop).
+      let iterable = if (view is MdReadsInPlace) && (it is EIdent(_, _)) {
+        0
+      } else {
+        md_cc_go_store(e = it, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view)
+      }
+      iterable + md_cc_go_store(e = b, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view)
+    },
     ECall(callee, args, _, _) => {
       let bmask = match callee {
         EIdent(f, _) => md_borrow_mask_of(f = f, bfns = bfns, bmasks = bmasks),
@@ -876,18 +900,18 @@ fn md_cc_go_store(e: Expr, name: String, bfns: Array[String], bmasks: Array[Int]
     // borrow too (`pc_operand_count`).
     EBinOp(_, l, r, _) => md_cc_operand_store(e_in = l, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view) + md_cc_operand_store(e_in = r, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view),
     EUnaryOp(_, x) => md_cc_operand_store(e_in = x, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view),
-    EFn(_, _, _, _, _, body) => if view {
+    EFn(_, _, _, _, _, body) => if !(view is MdOwning) {
       // The closure owns its capture, and its prologue retains it for each
       // consuming use in the body. The enclosing view pays for neither.
       0
     } else {
-      md_cc_go_store(e = body, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = false)
+      md_cc_go_store(e = body, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = MdOwning)
     },
     // A projection off a VIEW (`view`, see md_view_consume_count_pre) reads
     // the field in place and releases nothing, as the Perceus plan counts it
     // (pc_emit's EDot arm). The owning count keeps calling it a consume.
     EDot(x, _, _, _) => match x {
-      EIdent(_, _) => if view {
+      EIdent(_, _) => if !(view is MdOwning) {
         0
       } else {
         md_cc_go_store(e = x, name = name, bfns = bfns, bmasks = bmasks, store_names = store_names, store_offs = store_offs, view = view)

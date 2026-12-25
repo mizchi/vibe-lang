@@ -205,7 +205,7 @@ import @vibe/compiler/codegen/wasm_emit {
 }
 
 import ./compile_call_cc_ladder_names.vibe {
-  cc_is_borrowed_projection, cc_is_owned_temp, cc_iter_tails_owned, cc_retain_view_tails_unlogged
+  cc_is_borrowed_projection, cc_is_owned_temp, cc_iter_tails_owned, cc_retain_stored_view_tails, cc_retain_view_tails_unlogged
 }
 
 import ./compile_call.vibe {
@@ -696,9 +696,10 @@ export fn compile_forin_loop(buf: Bytes, expr: Expr, local_names: Array[String],
   // branch, a block or an assignment's continuation (`for x in xs { if c {
   // fresh(x) } else { x } }`) was pushed unretained: the result shared the
   // element with the iterable, and releasing the iterable freed it. Retain
-  // each view tail of a compound body (the result spine `rs_map` walks).
+  // each view tail of a compound body (the result spine `rs_map` walks), and
+  // each that reads a view through a name the body binds.
   let body_c = if collect && ctx.enable_rc {
-    cc_retain_view_tails_unlogged(e = body, local_names = local_names, ctx = ctx)
+    cc_retain_stored_view_tails(e = body, local_names = local_names, ctx = ctx)
   } else {
     body
   }
@@ -771,12 +772,12 @@ export fn compile_forin_loop(buf: Bytes, expr: Expr, local_names: Array[String],
 }
 
 /// #4141: a tuple or array literal item with the views on its result path
-/// retained (`cc_retain_view_tails_unlogged`); the item itself on a lane
+/// retained (`cc_retain_stored_view_tails`); the item itself on a lane
 /// with no reference counts, and for a bare item, which the literal's
 /// per-site check retains.
 fn cet2_retain_item_tails(e: Expr, local_names: Array[String], ctx: CompileCtx) -> Expr {
   if ctx.enable_rc && ctx.rc_dup_func_idx >= 0 {
-    cc_retain_view_tails_unlogged(e = e, local_names = local_names, ctx = ctx)
+    cc_retain_stored_view_tails(e = e, local_names = local_names, ctx = ctx)
   } else {
     e
   }

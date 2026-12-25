@@ -18,7 +18,7 @@ import @vibe/compiler/codegen/common_analysis {
 }
 
 import @vibe/compiler/codegen/common_base {
-  CompileCtx, emit_rc_path_drop, func_table_builtin_pos_of, func_table_user_index_of, is_ctor_call
+  CompileCtx, emit_rc_path_drop, func_table_builtin_pos_of, func_table_user_index_of, is_ctor_call, slot_is_intish
 }
 
 import @vibe/compiler/codegen/common_extractors {
@@ -266,7 +266,9 @@ fn mpr_min(a: Int, b: Int) -> Int {
 
 /// The occurrences of `name` that `md_view_consume_count_pre_store` counts,
 /// pushed to `offs` by source offset (-1 for a missing offset), and the fewest of them any path through
-/// `e` runs. The walk is that count's, case for case; only the combination
+/// `e` runs. The walk is that count's, case for case, but for the array that a
+/// `for` runs over: it has a reference and spends none, so it is not pushed.
+/// Otherwise only the combination
 /// differs -- alternatives take the MINIMUM, and a loop body or a handler
 /// arm, which may run no time at all, adds nothing to it. The minimum only
 /// decides whether the arm needs a release; under-estimating it costs a
@@ -345,7 +347,7 @@ fn mpr_walk(e: Expr, name: String, bmasks: Array[Int], ctx: CompileCtx, offs: Ar
       acc
     },
     EForIn(_, _, it, b, _) => {
-      let a = mpr_walk(e = it, name = name, bmasks = bmasks, ctx = ctx, offs = offs)
+      let a = mpr_walk_scrutinee(s = it, name = name, bmasks = bmasks, ctx = ctx, offs = offs)
       let _ = mpr_walk(e = b, name = name, bmasks = bmasks, ctx = ctx, offs = offs)
       a
     },
@@ -427,7 +429,8 @@ fn mpr_walk_fields(fields: Array[(String, Expr)], name: String, bmasks: Array[In
   acc
 }
 
-/// A bare `match name` / `handle` body ident is read, not consumed.
+/// A bare name that is matched, handled or run over by a `for` is read, not
+/// consumed.
 fn mpr_walk_scrutinee(s: Expr, name: String, bmasks: Array[Int], ctx: CompileCtx, offs: Array[Int]) -> Int {
   match s {
     EIdent(_, _) => 0,
@@ -463,8 +466,10 @@ fn mpr_store_dup(ctx: CompileCtx, name: String, off: Int) -> Bool {
 /// allocation made at the site, or a call to a named function whose declared
 /// result is a scalar or a heap value it neither borrows nor may view
 /// (`path_value_owned`'s rule). An ordinary call through a lexical local
-/// uses the owning callback ABI. Other leaves, including an unclassified
-/// call, a projection or a bare name, remain conservative.
+/// uses the owning callback ABI. A loop gives `Unit`, or an array that owns what
+/// was collected into it (compile_forin_loop), and a variable that holds an
+/// integer or a boolean is no view. Other leaves, including an unclassified
+/// call, a projection or any other name, remain conservative.
 fn mpr_tail_safe(e: Expr, local_names: Array[String], bound: Array[String], ctx: CompileCtx) -> Bool {
   match e {
     EInt(_) => true,
@@ -472,6 +477,7 @@ fn mpr_tail_safe(e: Expr, local_names: Array[String], bound: Array[String], ctx:
     EString(_, _) => true,
     EBool(_) => true,
     EUnit => true,
+    EIdent(n, _) => mpr_names_immediate(name = n, local_names = local_names, bound = bound, ctx = ctx),
     EStringInterp(_) => true,
     EBinOp(_, _, _, _) => true,
     EUnaryOp(_, _) => true,
@@ -531,13 +537,45 @@ fn mpr_tail_safe(e: Expr, local_names: Array[String], bound: Array[String], ctx:
       EIdent(ret, _) => ret == n && mpr_tail_safe(e = v, local_names = local_names, bound = bound, ctx = ctx),
       _ => mpr_tail_under(n = n, b = b, local_names = local_names, bound = bound, ctx = ctx)
     },
-    ELetMut(n, _, b, _) => mpr_tail_under(n = n, b = b, local_names = local_names, bound = bound, ctx = ctx),
+    ELetMut(n, v, b, _) => mpr_tail_under(n = if (v is EInt(_)) || (v is EBool(_)) {
+      mpr_immediate_mark(n)
+    } else {
+      n
+    }, b = b, local_names = local_names, bound = bound, ctx = ctx),
     ELetRec(n, _, b) => mpr_tail_under(n = n, b = b, local_names = local_names, bound = bound, ctx = ctx),
     ESeq(_, b) => mpr_tail_safe(e = b, local_names = local_names, bound = bound, ctx = ctx),
     EAssign(_, _, b, _) => mpr_tail_safe(e = b, local_names = local_names, bound = bound, ctx = ctx),
+    EForIn(_, _, _, _, _) => true,
+    EWhile(_, _) => true,
     EAssignOp(_, _, _, b, _) => mpr_tail_safe(e = b, local_names = local_names, bound = bound, ctx = ctx),
     _ => false
   }
+}
+
+/// The entry of `bound` for a `let mut` whose first value is an integer or a
+/// boolean literal, so that every value it takes is an immediate.
+fn mpr_immediate_mark(_ name: String) -> String {
+  "#immediate:" + name
+}
+
+/// Is `name` a variable that holds an integer or a boolean? `bound` has the
+/// names that the arm binds around it, and a name bound outside of the arm is in
+/// `local_names`.
+fn mpr_names_immediate(name: String, local_names: Array[String], bound: Array[String], ctx: CompileCtx) -> Bool {
+  let mut i = Array::length(bound) - 1
+  while i >= 0 {
+    let entry = Array::get(bound, at = i)
+    if entry == name {
+      return false
+    } else if entry == mpr_immediate_mark(name) {
+      return true
+    } else {
+      ()
+    }
+    i = i - 1
+  }
+  let slot = mpr_binder_slot(local_names = local_names, from = 0, name = name)
+  slot >= 0 && slot_is_intish(ctx = ctx, slot = slot)
 }
 
 /// For `Some(row) => row`, bind_match_pat retains the field for its one
