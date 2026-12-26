@@ -176,6 +176,19 @@ check "a release without a runner for this host is refused, naming the targets" 
 VIBE_RELEASE_URL="$RELEASE_URL" "$VIBE" self update 7.7.7 > "$WORK/update7.log" 2>&1 && rc=0 || rc=$?
 check "an unpublished version is refused" "yes" "$([ "$rc" != 0 ] && grep -q 'is 7.7.7 a published release' "$WORK/update7.log" && echo yes || echo no)"
 
+# The historical stable release has a manifest but no installable toolchain.
+mkdir -p "$REL/download/v0.0.1"
+printf '{\n  "version": "0.0.1"\n}\n' > "$REL/download/v0.0.1/release-manifest.json"
+cp "$REL/download/v0.0.1/release-manifest.json" "$REL/latest/download/release-manifest.json"
+mk_release 0.1.0-rc.3
+legacy_home="$WORK/legacy-home"
+( cd "$WORK" && env -i PATH="$lean" HOME="$WORK/fakehome" TMPDIR="$WORK/tmp" VIBE_HOME="$legacy_home" VIBE_RELEASE_URL="$RELEASE_URL" \
+    bash "$ROOT_DIR/install/install.sh" --version latest --no-modify-path --no-link ) > "$WORK/legacy-latest.log" 2>&1 && rc=0 || rc=$?
+check "latest reports and installs the candidate when v0.0.1 has no bundle" "yes" "$([ "$rc" = 0 ] && grep -q 'installing prerelease v0.1.0-rc.3' "$WORK/legacy-latest.log" && [ -e "$legacy_home/toolchains/0.1.0-rc.3/manifest.json" ] && echo yes || echo no)"
+( cd "$WORK" && env -i PATH="$lean" HOME="$WORK/fakehome" TMPDIR="$WORK/tmp" VIBE_HOME="$WORK/explicit-legacy" VIBE_RELEASE_URL="$RELEASE_URL" \
+    bash "$ROOT_DIR/install/install.sh" --version 0.0.1 --no-modify-path --no-link ) > "$WORK/legacy-explicit.log" 2>&1 && rc=0 || rc=$?
+check "an explicit historical version is refused with an installable alternative" "yes" "$([ "$rc" != 0 ] && grep -q 'release v0.0.1 has no toolchain bundle; use --version latest' "$WORK/legacy-explicit.log" && [ ! -e "$WORK/explicit-legacy/toolchains" ] && echo yes || echo no)"
+
 # A flat home is refused by release mode as well.
 flat="$WORK/flat"
 mkdir -p "$flat/bin" "$flat/lib"

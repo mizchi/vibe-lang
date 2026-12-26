@@ -1,11 +1,11 @@
 //# Imports
 
 import @vibe/compiler/checker {
-  check_program, typed_lowering_binop_anchor, validate_source_file_exports, validate_source_file_owned_heads
+  check_program, collect_referenced_names_stmts, typed_lowering_binop_anchor, validate_source_file_exports, validate_source_file_owned_heads
 }
 
 import @vibe/core {
-  array_empty
+  array_empty, sha256
 }
 
 import @vibe/compiler/codegen/wasi {
@@ -23,13 +23,14 @@ import @vibe/compiler/core {
   contains_name,
   dir_of_path,
   is_builtin_iterator_serialized_boundary_path,
+  is_contract_ext,
   is_owned_head_source_location_fs,
-  loader_physical_text,
   loader_prepended_prefix_bytes,
   merged_offset_space_add,
   merged_offset_space_reset,
   path_to_module_name,
   resolve_import_path,
+  resolve_import_path_probe_fs,
   restore_call_placements,
   restore_resolved_callees
 }
@@ -177,7 +178,7 @@ fn append_stmt_array(dst: Array[Stmt], src: Array[Stmt]) -> Unit {
 /// codegen scans, making `prefer_bound_call` a global-namespace check instead
 /// of a caller-scoped one (false-positive shadowing, e.g. leb128's bare
 /// scalar `eq` mistakenly routed to a bound-call fallback).
-fn collect_direct_dep_paths(entry_stmts: Array[Stmt], entry_dir: String) -> (Array[String], Array[Array[String]]) {
+fn collect_direct_dep_paths(entry_stmts: Array[Stmt], resolve: (String) -> String with Env + Fs, inherited_count: Int, referenced: Array[String]) -> (Array[String], Array[Array[String]]) with Env + Exception + Fs {
   let dep_paths = array_empty()
   let dep_wanted_names = array_empty()
   let dep_path_names_for: (String) -> Array[String] = (resolved) -> {
@@ -204,18 +205,34 @@ fn collect_direct_dep_paths(entry_stmts: Array[Stmt], entry_dir: String) -> (Arr
   while ei < Array::length(entry_stmts) {
     match Array::get(entry_stmts, at = ei) {
       SImport(raw_path, items) => if Array::length(items) > 0 && !is_builtin_iterator_serialized_boundary_path(raw_path) {
-        let resolved = resolve_import_path(base_dir = entry_dir, raw_path = raw_path)
-        let names = dep_path_names_for(resolved)
+        let inherited = ei < inherited_count
+        let scoped = String::starts_with(raw_path, prefix = "@")
+        let found = array_empty()
         let mut ii = 0
         while ii < Array::length(items) {
-          let iname = Array::get(items, at = ii).name
-          Array::push(names, value = iname)
+          let item = Array::get(items, at = ii)
+          let local = match item.alias {
+            Some(alias) => alias,
+            None => item.name
+          }
+          if !inherited || contains_name(items = referenced, name = local) {
+            if local != item.name && (inherited || scoped) {
+              throw("build without --debug, or import `" + item.name + "` without the alias `" + local + "`: the linked debug build cannot bind this alias from `" + raw_path + "`")
+            }
+            Array::push(found, value = item.name)
+          }
           ii = ii + 1
+        }
+        if Array::length(found) > 0 {
+          let names = dep_path_names_for(resolve(raw_path))
+          for name in found {
+            Array::push(names, value = name)
+          }
         }
       }
       ,
       SReExport(raw_path, items) => {
-        let resolved = resolve_import_path(base_dir = entry_dir, raw_path = raw_path)
+        let resolved = resolve(raw_path)
         let names = dep_path_names_for(resolved)
         let mut ii = 0
         while ii < Array::length(items) {
@@ -247,21 +264,33 @@ fn linked_file_ships_owned_heads(_ path: String) -> Bool with Fs {
 /// A `SReExport` found INSIDE a dep file (that file itself re-exporting a
 /// third file) is filtered the same way before recursing, so a transitive
 /// re-export chain cannot re-introduce an unwanted name either.
-fn collect_linked_dep_artifacts(dep_paths: Array[String], wanted_names: Array[Array[String]]) -> (Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)]) with Exception + Fs {
+fn collect_linked_dep_artifacts(dep_paths: Array[String], wanted_names: Array[Array[String]], cfg: TargetCfg, checked_error_row: Bool) -> (Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)]) with Env + Exception + Fs {
   let linked_imports = array_empty()
   let linked_dep_specs = array_empty()
   let resolved_type_stmts = array_empty()
   let mut di = 0
   while di < Array::length(dep_paths) {
     let dep_path = Array::get(dep_paths, at = di)
-    let dep_stmts = read_program(dep_path)
+    let contract = is_contract_ext(dep_path)
+    let dep_stmts = if contract {
+      let facade = ingest_source_text_fs_with_config(path = dep_path, raw = Fs::read_file(dep_path), cfg = cfg, checked_error_row = checked_error_row)
+      parse_program_located_shared_with_config(path = dep_path, source = facade, cfg = cfg)
+    } else {
+      read_program(dep_path)
+    }
     // #2808: each dep is a user source file too, and this lane never reaches
     // `collect_parsed_sources_recursive`.
     validate_source_file_exports(path = dep_path, stmts = dep_stmts)
     // #3551 review: and the region-first head spelling, while the path says
     // whether this file is the module that ships it.
     validate_source_file_owned_heads(path = dep_path, ships_owned_heads = linked_file_ships_owned_heads(dep_path), stmts = dep_stmts)
-    let module_name = path_to_module_name(dep_path)
+    // The contract filename is shared by every package. Use the resolved path
+    // as its identity and a filename-safe name for the emitted library.
+    let module_name = if contract {
+      "package-" + sha256(dep_path)
+    } else {
+      path_to_module_name(dep_path)
+    }
     let dep_dir = dir_of_path(dep_path)
     let wanted = Array::get(wanted_names, at = di)
     let mut has_linked = false
@@ -333,12 +362,14 @@ fn collect_linked_dep_artifacts(dep_paths: Array[String], wanted_names: Array[Ar
 /// check_linked_file, which needs a RECOVERING parse for diagnostics — see its
 /// doc comment) can reuse the dep-resolution logic without re-parsing the
 /// entry file via this module's non-recovering parser.
-export fn collect_linked_dep_inputs_for_stmts(entry_path: String, entry_stmts: Array[Stmt]) -> (Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)]) with Exception + Fs {
-  let (dep_paths, dep_wanted_names) = collect_direct_dep_paths(entry_stmts = entry_stmts, entry_dir = dir_of_path(entry_path))
-  collect_linked_dep_artifacts(dep_paths = dep_paths, wanted_names = dep_wanted_names)
+export fn collect_linked_dep_inputs_for_stmts(entry_path: String, entry_stmts: Array[Stmt]) -> (Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)]) with Env + Exception + Fs {
+  let entry_dir = dir_of_path(entry_path)
+  let (dep_paths, dep_wanted_names) = collect_direct_dep_paths(entry_stmts = entry_stmts, resolve = (raw_path) -> resolve_import_path(base_dir = entry_dir, raw_path = raw_path), inherited_count = 0, referenced = [
+  ])
+  collect_linked_dep_artifacts(dep_paths = dep_paths, wanted_names = dep_wanted_names, cfg = target_cfg_ambient(), checked_error_row = true)
 }
 
-export fn collect_linked_compile_inputs(_ entry_path: String) -> (Array[Stmt], Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)]) with Exception + Fs {
+export fn collect_linked_compile_inputs(_ entry_path: String) -> (Array[Stmt], Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)]) with Env + Exception + Fs {
   let (entry_stmts, resolved_type_stmts, linked_imports, linked_dep_specs, _) = collect_linked_compile_inputs_with_rows(entry_path)
   (entry_stmts, resolved_type_stmts, linked_imports, linked_dep_specs)
 }
@@ -347,7 +378,7 @@ export fn collect_linked_compile_inputs(_ entry_path: String) -> (Array[Stmt], A
 /// what the import-resolving check answered for exactly that text
 /// (`linked_entry_checked_rows`), for `desugar_linked_entry` and
 /// `compile_linked_entry_module`.
-export fn collect_linked_compile_inputs_with_rows(_ entry_path: String) -> (Array[Stmt], Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)], Option[(Array[Int], Array[Int], Array[String])]) with Exception + Fs {
+export fn collect_linked_compile_inputs_with_rows(_ entry_path: String) -> (Array[Stmt], Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)], Option[(Array[Int], Array[Int], Array[String])]) with Env + Exception + Fs {
   linked_inputs_for_entry(entry_path = entry_path, entry_source = Fs::read_file(entry_path), cfg = target_cfg_ambient(), checked_error_row = None)
 }
 
@@ -366,7 +397,7 @@ export fn collect_checked_linked_inputs(entry_path: String, checked_source: Stri
   }
 }
 
-fn linked_inputs_for_entry(entry_path: String, entry_source: String, cfg: TargetCfg, checked_error_row: Option[Bool]) -> (Array[Stmt], Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)], Option[(Array[Int], Array[Int], Array[String])]) with Exception + Fs {
+fn linked_inputs_for_entry(entry_path: String, entry_source: String, cfg: TargetCfg, checked_error_row: Option[Bool]) -> (Array[Stmt], Array[Stmt], Array[(String, String, Int, Int)], Array[(String, String)], Option[(Array[Int], Array[Int], Array[String])]) with Env + Exception + Fs {
   let entry_stmts = parse_program_located_shared_with_config(path = entry_path, source = entry_source, cfg = cfg)
   merged_offset_space_reset()
   merged_offset_space_add(path = entry_path, source = entry_source, base = 0)
@@ -376,17 +407,26 @@ fn linked_inputs_for_entry(entry_path: String, entry_source: String, cfg: Target
   // `collect_linked_dep_artifacts`, where that file's statements are parsed.
   validate_source_file_exports(path = entry_path, stmts = entry_stmts)
   validate_source_file_owned_heads(path = entry_path, ships_owned_heads = linked_file_ships_owned_heads(entry_path), stmts = entry_stmts)
-  // The debug linker emits this file's explicit link edges. A loader prefix
-  // is package scope, not another set of standalone Wasm library artifacts.
-  // Only link discovery reads the unprefixed view: every offset-bearing pass
-  // operates on entry_stmts, in the exact source space the checker used.
-  let link_stmts = if checked_error_row != None && loader_prepended_prefix_bytes(entry_source) > 0 {
-    let local_source = loader_physical_text(entry_source)
-    parse_program_located_shared_with_config(path = entry_path, source = local_source, cfg = cfg)
-  } else {
-    entry_stmts
+  let (resolved_type_stmts, linked_imports, linked_dep_specs) = match checked_error_row {
+    None => collect_linked_dep_inputs_for_stmts(entry_path = entry_path, entry_stmts = entry_stmts),
+    Some(policy) => {
+      // Package scope can expose many names a sibling never uses. Emit link
+      // edges for references in the entry while keeping all checked offsets.
+      let referenced = array_empty()
+      let prefix_bytes = loader_prepended_prefix_bytes(entry_source)
+      let inherited_count = if prefix_bytes > 0 {
+        collect_referenced_names_stmts(stmts = entry_stmts, out = referenced)
+        let prefix = entry_source[0: prefix_bytes]
+        Array::length(parse_program_located_shared_with_config(path = entry_path, source = prefix, cfg = cfg))
+      } else {
+        0
+      }
+      let entry_dir = dir_of_path(entry_path)
+      let resolve = (raw_path: String) -> resolve_import_path_probe_fs(base_dir = entry_dir, raw_path = raw_path, self_path = entry_path)
+      let (paths, wanted) = collect_direct_dep_paths(entry_stmts = entry_stmts, resolve = resolve, inherited_count = inherited_count, referenced = referenced)
+      collect_linked_dep_artifacts(dep_paths = paths, wanted_names = wanted, cfg = cfg, checked_error_row = policy)
+    }
   }
-  let (resolved_type_stmts, linked_imports, linked_dep_specs) = collect_linked_dep_inputs_for_stmts(entry_path = entry_path, entry_stmts = link_stmts)
   let checked = match checked_error_row {
     None => linked_entry_checked_rows(path = entry_path, source = entry_source),
     Some(policy) => {

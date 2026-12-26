@@ -39,10 +39,10 @@ marks any tag carrying a SemVer pre-release suffix as a GitHub **pre-release**,
 so a candidate never becomes the "Latest release" the README's installer
 resolves to.
 
-The launcher's version names a build in preparation; it is not evidence of a
-published release. The README's unversioned installer still selects the last
-stable release, `v0.0.1`. Until a new release is published, use an explicit
-published candidate version for a prebuilt install. Acceptance evidence must
+The launcher's version names a build in preparation. The README's installer
+checks the latest stable release first. The historical `v0.0.1` has no toolchain,
+so the installer reports that condition and installs the published
+`v0.1.0-rc.3` candidate. Acceptance evidence must
 name the source commit and compiler hash being shipped: the rc.3 results in
 [#2834](https://github.com/mizchi/vibe-lang/issues/2834) do not validate a later
 tree. Recheck the release pinned by `bootstrap/seed.json` too; a successful

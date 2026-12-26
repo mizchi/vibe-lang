@@ -10,12 +10,11 @@ original MoonBit host was retired in #594).
 
 vibe ships as a small wasmtime runner (`viberun`) plus a portable compiler
 wasm; the installer AOT-compiles the compiler for your machine at install time.
-Building the runner from source needs `git`, `bash`, and `cargo`; pass
-`--runner PATH` to use a prebuilt one instead. See
-[docs/user/getting-started/install.md](docs/user/getting-started/install.md) for the full prerequisite list.
+The command below installs a prebuilt toolchain. Until a stable toolchain is
+published, it reports and installs the published `v0.1.0-rc.3` candidate.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mizchi/vibe-lang/main/install/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mizchi/vibe-lang/main/install/install.sh | bash -s -- --version latest
 . "$HOME/.vibe/env"   # or restart the shell — ~/.vibe/bin is the PATH entry
 vibe version
 echo 'fn main allows Console { println("42") }' > hello.vibex

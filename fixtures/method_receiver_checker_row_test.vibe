@@ -11,11 +11,19 @@ import ./modules/method_receiver_row_provider.vibe {
 }
 
 struct Counter {
-  n: Int
+  mut n: Int
 }
 
 fn Counter::size(self: Counter) -> Int {
   self.n
+}
+
+fn Counter::add(_ self: Counter, k: Int) -> Int {
+  self.n + k
+}
+
+struct Operation {
+  add: (Int) -> Int
 }
 
 fn counters() -> Array[Counter] {
@@ -64,6 +72,26 @@ test "an imported struct" {
   }
   let one: Gauge = Array::get(gauges(), at = 0)
   inspect(t + one.read(), content = "60")
+}
+
+fn folded_counter() -> Int {
+  let cell = Counter::{ n: 0 }
+  let xs = [Counter::{ n: 1 }]
+  cell.n = Array::fold(xs, init = 0, f = (acc, c) -> acc + c.add(k = 10))
+  cell.n
+}
+
+fn folded_operation() -> Int {
+  let ops = [Operation::{ add: (x) -> x + 3 }]
+  Array::fold(ops, init = 1, f = (acc, op) -> acc + op.add(7))
+}
+
+test "a fold callback whose receiver resolves after checking its body" {
+  assert_eq(folded_counter(), 11)
+}
+
+test "a deferred receiver can call a function stored in a field" {
+  assert_eq(folded_operation(), 11)
 }
 
 test "control: an annotated binding" {
