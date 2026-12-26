@@ -2898,6 +2898,18 @@ kinds. Selective re-exports use the same rules.
 A later migration will make qualifiers mandatory for non-value imports. Bare
 value imports will stay bare.
 
+### An import cannot rename an effect (#4327)
+
+`import ./dice.vibe { effect Dice as Die }` is refused, and so is a re-export
+that renames one: ``drop `as Die` after the effect `Dice` ``. A row and a
+handler arm know an effect by the name it was declared with, so `with Die` and
+`Die::Roll(..)` would not be the `Dice` that an imported function performs. Two
+effects of one name cannot be kept apart by renaming one import; rename one of
+the declarations. An uppercase item without a keyword that names both an effect
+and another declaration of the module (`struct State` beside `effect State`)
+gives the new name to the other one: `State as S` is the struct, and `S::Get`
+is an unknown effect.
+
 ### Same-named traits from two packages are rejected (#1910)
 
 When one compile unit can see two **different** `trait` definitions with the
